@@ -6,7 +6,7 @@ import { pathIsInside, realPathOrNearestSync } from "./agent-inspector";
 import { claudeProjectsDir } from "./claude-env";
 import type { Session } from "./extension";
 import { output } from "./host-context";
-import { SESSION_ID_RE, type ImageAttachment, type SessionImageRef } from "./protocol";
+import { ALLOWED_IMAGE_MEDIA_TYPES, SESSION_ID_RE, type ImageAttachment, type SessionImageRef } from "./protocol";
 import { formatCustomTitleRecord } from "./session-display-title";
 import { sessionRecordId } from "./session-record";
 import { extractHumanUserPrompt } from "./session-transcript";
@@ -121,7 +121,7 @@ export async function resolveSessionImage(
       (e) => e.generation === ref.generation && e.seq === ref.seq && e.kind === "user_message"
     );
     const img = ev && ev.kind === "user_message" && ev.images ? ev.images[ref.index] : undefined;
-    if (img && ["image/png", "image/jpeg", "image/gif", "image/webp"].includes(img.mediaType)) {
+    if (img && ALLOWED_IMAGE_MEDIA_TYPES.includes(img.mediaType)) {
       return { mediaType: img.mediaType, data: img.data };
     }
     return { error: "not-found" };
@@ -158,7 +158,7 @@ export async function resolveSessionImage(
                 if (
                   source?.type === "base64" &&
                   typeof source.media_type === "string" &&
-                  ["image/png", "image/jpeg", "image/gif", "image/webp"].includes(source.media_type) &&
+                  ALLOWED_IMAGE_MEDIA_TYPES.includes(source.media_type as ImageAttachment["mediaType"]) &&
                   typeof source.data === "string"
                 ) {
                   foundImage = {

@@ -1,8 +1,9 @@
 import { isComposingKey } from "./composing";
 import * as l10n from "@vscode/l10n";
+import { base64LengthOfBytes, decodedMegabytesText } from "../image-limits";
 import {
-  IMAGE_MAX_BASE64_LEN,
   TODO_DETAIL_SECTIONS,
+  TODO_IMAGE_MAX_BASE64_LEN,
   TODO_USER_MEMO_MAX,
   type TodoDetailItem,
   type TodoDetailMessage,
@@ -269,14 +270,14 @@ export class TodoDetail {
     const id = this.id;
     const type = file.type;
     if (id === null || !isImageType(type)) return;
-    const tooLarge = l10n.t("The image is larger than {0} MB.", Math.floor(IMAGE_MAX_BASE64_LEN * 3 / 4 / 1_000_000));
-    if (Math.ceil(file.size / 3) * 4 > IMAGE_MAX_BASE64_LEN) {
+    const tooLarge = l10n.t("The image is larger than {0} MB.", decodedMegabytesText(TODO_IMAGE_MAX_BASE64_LEN));
+    if (base64LengthOfBytes(file.size) > TODO_IMAGE_MAX_BASE64_LEN) {
       this.host.notify(tooLarge);
       return;
     }
     this.expanded.add("docs");
     void readImageAsBase64(file).then(data => {
-      if (data.length > IMAGE_MAX_BASE64_LEN) this.host.notify(tooLarge);
+      if (data.length > TODO_IMAGE_MAX_BASE64_LEN) this.host.notify(tooLarge);
       else this.edit({ kind: "addImage", id, mediaType: type, data });
     }, () => this.host.notify(l10n.t("The image could not be read.")));
   }

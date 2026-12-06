@@ -583,6 +583,21 @@ function isCopiedRecordLine(line: string): boolean {
   return COPIED_RECORD_TAIL_RE.test(line.length > COPIED_RECORD_TAIL_SCAN ? line.slice(-COPIED_RECORD_TAIL_SCAN) : line);
 }
 
+export const CLI_ROUTE_METADATA_TYPE = "api-request-route";
+
+function isCliRouteMetadataLine(line: string): boolean {
+  if (!line.includes(CLI_ROUTE_METADATA_TYPE)) return false;
+  return recordOf(lineValue(line))?.type === CLI_ROUTE_METADATA_TYPE;
+}
+
+export function copiedRecordsEnd(lines: readonly string[]): number {
+  let first = 0;
+  while (first < lines.length && isCliRouteMetadataLine(lines[first])) first++;
+  let end = first;
+  while (end < lines.length && isCopiedRecordLine(lines[end])) end++;
+  return end === first ? 0 : end;
+}
+
 function isCompactBoundaryRecord(record: Record<string, unknown>): boolean {
   return record.type === "system" && record.subtype === COMPACT_BOUNDARY_SUBTYPE;
 }
@@ -593,8 +608,7 @@ function earlierGenerationEnd(
   sessionId: string | undefined
 ): number {
   if (sessionId === undefined || sessionId.length === 0) return 0;
-  let end = 0;
-  while (end < lines.length && isCopiedRecordLine(lines[end])) end++;
+  const end = copiedRecordsEnd(lines);
   if (end === 0) return 0;
   let compacted = false;
   for (let i = end; i < lines.length; i++) {

@@ -614,6 +614,8 @@ export async function handleConversationMessage(
         if (images !== undefined && !target!.closed) {
           pendingAttachments.restore(target!.tabId, images);
           postAttachments(st, target!.tabId);
+        } else if (images !== undefined) {
+          pendingAttachments.settle(target!.tabId, images);
         }
         disposition("rejected");
       };
@@ -659,6 +661,7 @@ export async function handleConversationMessage(
             }
           }
         }
+        if (images !== undefined) pendingAttachments.settle(target!.tabId, images);
         msg.images = images;
         const messageUuid = randomUUID();
         const sentAt = Date.now();

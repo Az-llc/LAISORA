@@ -18,6 +18,9 @@ export interface WelcomeUiNames { menuGlyph: string; handoffItem: string; appear
 
 export function welcomeNews(): Readonly<Record<string, readonly WelcomeNewsItem[]>> {
   return {
+    "1.20.1": [
+      { kind: "new", text: l10n.t("A message can carry as many images as the Claude API accepts, instead of four. An image the API would refuse is turned away when you attach it, with the reason.") },
+    ],
     "1.20.0": [
       { kind: "new", text: l10n.t("Beta: the work stage shows Claude and its delegates as animals working in a room in the chat. It is turned off at first; turn it on in the LAISORA settings, where you also choose the room and the characters.") },
     ],

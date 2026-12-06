@@ -1,14 +1,7 @@
-import {
-  ALLOWED_IMAGE_MEDIA_TYPES,
-  IMAGE_MAX_BASE64_LEN,
-  IMAGE_MAX_COUNT,
-  type ImageAttachment,
-  type PendingAttachmentInfo,
-} from "./protocol";
+import { imageAttachRejection, imageDimensions, pendingImageTotals, type ImageAttachRejection, type PendingImageTotals } from "./image-limits";
+import { type ImageAttachment, type PendingAttachmentInfo } from "./protocol";
 
-export type AttachRejection = "unsupported-media-type" | "oversize" | "slots-full";
-
-export type AttachOutcome = { ok: true; id: string } | { ok: false; reason: AttachRejection };
+export type AttachOutcome = { ok: true; item: PendingAttachmentInfo } | { ok: false; reason: ImageAttachRejection };
 
 interface Slot {
   id: string;
@@ -18,25 +11,28 @@ interface Slot {
 
 export class PendingAttachmentStore {
   private readonly byTab = new Map<string, Slot[]>();
+  private readonly inFlight = new Map<string, Set<readonly ImageAttachment[]>>();
   private seq = 0;
 
   attach(tabId: string, mediaType: string, data: string): AttachOutcome {
-    if (!ALLOWED_IMAGE_MEDIA_TYPES.includes(mediaType as ImageAttachment["mediaType"])) {
-      return { ok: false, reason: "unsupported-media-type" };
-    }
-    if (typeof data !== "string" || data.length === 0 || data.length > IMAGE_MAX_BASE64_LEN) {
-      return { ok: false, reason: "oversize" };
-    }
+    const reason = imageAttachRejection(
+      { mediaType, base64Length: data.length, dimensions: imageDimensions(Buffer.from(data, "base64"), mediaType) },
+      this.totals(tabId),
+    );
+    if (reason !== undefined) return { ok: false, reason };
+    const item = { id: `att-${++this.seq}`, mediaType: mediaType as ImageAttachment["mediaType"], data };
     const slots = this.byTab.get(tabId) ?? [];
-    if (slots.length >= IMAGE_MAX_COUNT) return { ok: false, reason: "slots-full" };
-    const id = `att-${++this.seq}`;
-    slots.push({ id, mediaType: mediaType as ImageAttachment["mediaType"], data });
+    slots.push(item);
     this.byTab.set(tabId, slots);
-    return { ok: true, id };
+    return { ok: true, item: { ...item } };
   }
 
   infos(tabId: string): PendingAttachmentInfo[] {
     return (this.byTab.get(tabId) ?? []).map((s) => ({ id: s.id, mediaType: s.mediaType, data: s.data }));
+  }
+
+  totals(tabId: string): PendingImageTotals {
+    return pendingImageTotals([...(this.byTab.get(tabId) ?? []), ...[...(this.inFlight.get(tabId) ?? [])].flat()]);
   }
 
   count(tabId: string): number {
@@ -57,16 +53,29 @@ export class PendingAttachmentStore {
     const slots = this.byTab.get(tabId);
     if (!slots || slots.length === 0) return undefined;
     this.byTab.delete(tabId);
-    return slots.map((s) => ({ mediaType: s.mediaType, data: s.data }));
+    const images = slots.map((s) => ({ mediaType: s.mediaType, data: s.data }));
+    const flying = this.inFlight.get(tabId) ?? new Set();
+    flying.add(images);
+    this.inFlight.set(tabId, flying);
+    return images;
+  }
+
+  settle(tabId: string, images: readonly ImageAttachment[]): boolean {
+    const flying = this.inFlight.get(tabId);
+    if (!flying?.delete(images)) return false;
+    if (flying.size === 0) this.inFlight.delete(tabId);
+    return true;
   }
 
   restore(tabId: string, images: readonly ImageAttachment[]): void {
+    if (!this.settle(tabId, images)) return;
     const restored = images.map((im) => ({ id: `att-${++this.seq}`, mediaType: im.mediaType, data: im.data }));
     this.byTab.set(tabId, [...restored, ...(this.byTab.get(tabId) ?? [])]);
   }
 
   release(tabId: string): void {
     this.byTab.delete(tabId);
+    this.inFlight.delete(tabId);
   }
 
   sweep(liveTabIds: ReadonlySet<string>): string[] {
@@ -76,6 +85,7 @@ export class PendingAttachmentStore {
       this.byTab.delete(tabId);
       dropped.push(tabId);
     }
+    for (const tabId of [...this.inFlight.keys()]) if (!liveTabIds.has(tabId)) this.inFlight.delete(tabId);
     return dropped;
   }
 

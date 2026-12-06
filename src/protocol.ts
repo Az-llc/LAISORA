@@ -576,9 +576,12 @@ export interface PendingAttachmentInfo {
   data: string;
 }
 export const ATTACHMENT_ID_RE = /^att-[0-9]+$/;
-export const IMAGE_MAX_COUNT = 4;
+export const IMAGE_MAX_COUNT = 600;
 export const RENAME_TITLE_MAX = 2000;
-export const IMAGE_MAX_BASE64_LEN = 8_000_000;
+export const IMAGE_MAX_BASE64_LEN = 10_000_000;
+export const IMAGE_MAX_SIDE_PX = 8000;
+export const IMAGE_SEND_MAX_BASE64_TOTAL = 128_000_000;
+export const TODO_IMAGE_MAX_BASE64_LEN = 8_000_000;
 export const SEND_TEXT_MAX_LEN = 1_000_000;
 export const SESSION_ID_RE = /^[A-Za-z0-9._-]+$/;
 export const PICKED_FILE_MAX_COUNT = 20;
@@ -1324,7 +1327,7 @@ export type WebviewToHost =
   | { type: "setModel"; tabId: string; model: string | null }
   | { type: "setEffort"; tabId: string; effort: string | null }
   | { type: "queryFiles"; tabId: string; reqId: number; query: string }
-  | { type: "pickFiles"; reqId: number; imageSlots: number }
+  | { type: "pickFiles"; reqId: number; tabId: string }
   | { type: "openFile"; tabId: string; target: string }
   | { type: "openEditDiff"; tabId: string; firstToolUseId: string; lastToolUseId: string }
   | { type: "copyFilePath"; tabId: string; target: string; reqId: number }
@@ -3597,9 +3600,11 @@ export type HostToWebview =
   | { type: "effortChanged"; tabId: string; effort: string | null; notice?: string }
   | { type: "configuredEffortChanged"; tabId: string; effort: string | null; model?: string | null; defaultEffort?: string | null; appliedModel?: string | null; appliedEffort?: string | null }
   | { type: "files"; reqId: number; rows: FileSuggestRow[] }
-  | { type: "pickedFiles"; reqId: number; paths: string[]; images: ImageAttachment[] }
+  | { type: "pickedFiles"; reqId: number; paths: string[] }
   | { type: "copyFilePathResult"; reqId: number; ok: boolean }
   | { type: "attachments"; tabId: string; items: PendingAttachmentInfo[] }
+  | { type: "attachmentAdded"; tabId: string; item: PendingAttachmentInfo }
+  | { type: "attachmentRemoved"; tabId: string; attachmentId: string }
   | { type: "sessions"; source?: "laisora" | "claude"; showHidden?: boolean; nextCursor?: string; append?: boolean; requestId: number; sessions: SessionListItem[]; complete: boolean; degraded?: SessionScanDegradation }
   | { type: "sessionRenamed"; sessionId: string; title: string; requestId?: string }
   | { type: "sessionHiddenChanged"; sessionId: string; hidden: boolean }
@@ -4252,13 +4257,11 @@ export function isWebviewToHost(v: unknown): v is WebviewToHost {
     );
   }
   if (t === "pickFiles") {
-    const slots = (v as { imageSlots?: unknown }).imageSlots;
+    const message = v as Record<string, unknown>;
     return (
-      typeof (v as { reqId?: unknown }).reqId === "number" &&
-      typeof slots === "number" &&
-      Number.isInteger(slots) &&
-      slots >= 0 &&
-      slots <= IMAGE_MAX_COUNT
+      hasOnlyKeys(message, ["type", "reqId", "tabId"]) &&
+      typeof message.reqId === "number" &&
+      typeof tabId === "string"
     );
   }
   if (t === "closeTab") return typeof tabId === "string";
@@ -4845,7 +4848,7 @@ function isTodoEdit(value: unknown): value is TodoEdit {
         && isTodoLinkTarget(edit.target) && (edit.label === undefined || isTodoDocLabel(edit.label));
     case "addImage":
       return hasOnlyKeys(edit, ["kind", "id", "mediaType", "data", "label"]) && isTodoId(edit.id) && isTodoImageMediaType(edit.mediaType)
-        && typeof edit.data === "string" && edit.data.length > 0 && edit.data.length <= IMAGE_MAX_BASE64_LEN
+        && typeof edit.data === "string" && edit.data.length > 0 && edit.data.length <= TODO_IMAGE_MAX_BASE64_LEN
         && (edit.label === undefined || isTodoDocLabel(edit.label));
     case "removeDoc":
       return hasOnlyKeys(edit, ["kind", "id", "docId"]) && isTodoId(edit.id) && isTodoId(edit.docId);
@@ -5287,18 +5290,22 @@ export function isHostToWebview(v: unknown): v is HostToWebview {
   }
   if (t === "pickedFiles") {
     const paths = (v as { paths?: unknown }).paths;
-    const images = (v as { images?: unknown }).images;
     return (
+      hasOnlyKeys(v as Record<string, unknown>, ["type", "reqId", "paths"]) &&
       typeof (v as { reqId?: unknown }).reqId === "number" &&
       Array.isArray(paths) &&
       paths.length <= PICKED_FILE_MAX_COUNT &&
-      (paths as unknown[]).every((p) => typeof p === "string" && p.length > 0) &&
-      Array.isArray(images) &&
-      images.length <= IMAGE_MAX_COUNT &&
-      (images as unknown[]).every(
-        isPickedImageAttachment
-      )
+      (paths as unknown[]).every((p) => typeof p === "string" && p.length > 0)
     );
+  }
+  if (t === "attachmentAdded") {
+    const m = v as Record<string, unknown>;
+    return hasOnlyKeys(m, ["type", "tabId", "item"]) && typeof tabId === "string" && isPendingAttachmentInfo(m.item);
+  }
+  if (t === "attachmentRemoved") {
+    const m = v as Record<string, unknown>;
+    return hasOnlyKeys(m, ["type", "tabId", "attachmentId"]) && typeof tabId === "string"
+      && typeof m.attachmentId === "string" && ATTACHMENT_ID_RE.test(m.attachmentId);
   }
   if (t === "attachments") {
     const items = (v as { items?: unknown }).items;
@@ -5437,7 +5444,7 @@ export function isHostToWebview(v: unknown): v is HostToWebview {
     if (!isTodoImageName(m.name)) return false;
     if (m.missing !== undefined) return m.missing === true && hasOnlyKeys(m, ["type", "name", "missing"]);
     return hasOnlyKeys(m, ["type", "name", "mediaType", "data"]) && isTodoImageMediaType(m.mediaType)
-      && typeof m.data === "string" && m.data.length > 0 && m.data.length <= IMAGE_MAX_BASE64_LEN;
+      && typeof m.data === "string" && m.data.length > 0 && m.data.length <= TODO_IMAGE_MAX_BASE64_LEN;
   }
   if (t === "todoLog") {
     const m = v as Record<string, unknown>;
@@ -5957,16 +5964,6 @@ function isFileSuggestRow(value: unknown): boolean {
     typeof row.text === "string" && row.text.length > 0 &&
     typeof row.workspaceRelative === "string" &&
     typeof row.insideCwd === "boolean";
-}
-
-function isPickedImageAttachment(value: unknown): boolean {
-  if (typeof value !== "object" || value === null) return false;
-  const row = value as Record<string, unknown>;
-  return (
-    ["image/png", "image/jpeg", "image/gif", "image/webp"].includes(row.mediaType as string) &&
-    typeof row.data === "string" &&
-    row.data.length <= IMAGE_MAX_BASE64_LEN
-  );
 }
 
 function isPendingAttachmentInfo(value: unknown): boolean {

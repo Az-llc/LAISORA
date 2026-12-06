@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.20.1
+
+- **More images per message.** A message can carry as many images as the Claude API accepts,
+  instead of four. An image the API would refuse (too large, too many pixels on a side, or over
+  the total for one message) is turned away when you attach or paste it, with the reason.
+- Updated the Claude Agent SDK to 0.3.337 (Claude Code 2.1.337).
+
 ## 1.20.0
 
 - **Work stage (beta).** The chat can show the conversation as a small room where Claude and its

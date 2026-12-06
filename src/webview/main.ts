@@ -26,7 +26,7 @@ import type {
   UsageSnapshot,
   WorkModelPayload,
 } from "../protocol";
-import { ACCOUNT_USAGE_REPLY_WAIT_MS, clearDuringTurnText, fallbackUnresolved, handoffSendLockedText, renameUsageText, IMAGE_MAX_COUNT, isCurrentAccountUsageRow, isHistoryEvent, PROTOCOL_VERSION, RENAME_TITLE_MAX, isHostToWebview, transcriptWriteLockedText, withLocalEventDrop } from "../protocol";
+import { ACCOUNT_USAGE_REPLY_WAIT_MS, ALLOWED_IMAGE_MEDIA_TYPES, clearDuringTurnText, fallbackUnresolved, handoffSendLockedText, renameUsageText, isCurrentAccountUsageRow, isHistoryEvent, PROTOCOL_VERSION, RENAME_TITLE_MAX, isHostToWebview, transcriptWriteLockedText, withLocalEventDrop } from "../protocol";
 import { composerActionState, composerLockOf, type ComposerLockReason } from "./composer-action";
 import { hasSessionRecord } from "../session-record";
 import { followsDirectly, historyAnchorIndex, transcriptAnchorUuids, windowEvents } from "../event-window";
@@ -103,6 +103,7 @@ import { initTodoApp } from "./todo-app";
 import { TodoDrawer } from "./todo-drawer";
 import { DrawerSlot } from "./drawer-slot";
 import { WorkStageDrawer } from "./work-stage-drawer";
+import { base64LengthOfBytes, imageAttachRejectionText, imageSizeRejection, pendingImageTotals, type ImageAttachRejection, type PendingImageTotals } from "../image-limits";
 import { openTodoMenu, readImageAsBase64, type TodoMenuEntry, type TodoMenuHandle } from "./todo-edit";
 import { TODO_TAB_LABEL, TodoTab } from "./todo-view";
 import { receiveTodoChanges, refreshTodoSplitCards, refreshTodoToolCards, todoSplitCard } from "./todo-chat";
@@ -2729,7 +2730,7 @@ function initMessageBus(): void {
         break;
       }
       case "pickedFiles": {
-        onPickedFiles(msg.reqId, msg.paths, msg.images);
+        onPickedFiles(msg.reqId, msg.paths);
         break;
       }
       case "copyFilePathResult": {
@@ -2737,9 +2738,15 @@ function initMessageBus(): void {
         break;
       }
       case "attachments": {
-        if (msg.items.length === 0) attachmentsByTab.delete(msg.tabId);
-        else attachmentsByTab.set(msg.tabId, msg.items);
-        if (activeTabId === msg.tabId) renderAttachments();
+        setAttachments(msg.tabId, msg.items);
+        break;
+      }
+      case "attachmentAdded": {
+        appendAttachment(msg.tabId, msg.item);
+        break;
+      }
+      case "attachmentRemoved": {
+        dropAttachment(msg.tabId, msg.attachmentId);
         break;
       }
       case "sessions": {
@@ -2858,8 +2865,62 @@ function initMessageBus(): void {
 
 const attachmentsByTab = new Map<string, PendingAttachmentInfo[]>();
 
+function setAttachments(tabId: string, items: PendingAttachmentInfo[]): void {
+  if (items.length === 0) attachmentsByTab.delete(tabId);
+  else attachmentsByTab.set(tabId, items);
+  if (activeTabId === tabId) renderAttachments();
+}
+
 function attachmentsOf(tabId: string | null): PendingAttachmentInfo[] {
   return tabId ? attachmentsByTab.get(tabId) ?? [] : [];
+}
+
+function appendAttachment(tabId: string, item: PendingAttachmentInfo): void {
+  const pending = attachmentsByTab.get(tabId) ?? [];
+  if (pending.some((im) => im.id === item.id)) return;
+  pending.push(item);
+  attachmentsByTab.set(tabId, pending);
+  reportComposerDrafts();
+  if (activeTabId !== tabId) return;
+  reflowComposer((settle) => {
+    attachmentsEl.appendChild(attachmentElement(tabId, item, pending.length, settle));
+  });
+}
+
+function dropAttachment(tabId: string, attachmentId: string): void {
+  const pending = attachmentsByTab.get(tabId);
+  const at = pending?.findIndex((im) => im.id === attachmentId) ?? -1;
+  if (pending === undefined || at < 0) return;
+  pending.splice(at, 1);
+  if (pending.length === 0) attachmentsByTab.delete(tabId);
+  reportComposerDrafts();
+  if (activeTabId !== tabId) return;
+  reflowComposer(() => {
+    attachmentsEl.children[at]?.remove();
+    Array.from(attachmentsEl.querySelectorAll<HTMLImageElement>(".attachment img")).forEach((img, idx) => {
+      img.alt = l10n.t("Attachment {0}", idx + 1);
+    });
+  });
+}
+
+function attachmentElement(tabId: string, im: PendingAttachmentInfo, position: number, settle: () => void): HTMLElement {
+  const wrap = document.createElement("div");
+  wrap.className = "attachment";
+  const img = document.createElement("img");
+  const settleAfterLayout = (): void => { setTimeout(settle, 0); };
+  img.onload = settleAfterLayout;
+  img.onerror = settleAfterLayout;
+  img.src = `data:${im.mediaType};base64,${im.data}`;
+  img.alt = l10n.t("Attachment {0}", position);
+  const rm = document.createElement("button");
+  rm.className = "attachment-remove";
+  rm.textContent = CLOSE_GLYPH;
+  rm.title = l10n.t("Remove attachment");
+  rm.onclick = () => {
+    vscode.postMessage({ type: "removeAttachment", tabId, attachmentId: im.id });
+  };
+  wrap.append(img, rm);
+  return wrap;
 }
 
 function renderAttachments(): void {
@@ -2867,71 +2928,40 @@ function renderAttachments(): void {
   reflowComposer((settle) => {
     attachmentsEl.textContent = "";
     const tabId = activeTabId;
-    attachmentsOf(tabId).forEach((im, idx) => {
-      const wrap = document.createElement("div");
-      wrap.className = "attachment";
-      const img = document.createElement("img");
-      const settleAfterLayout = (): void => { setTimeout(settle, 0); };
-      img.onload = settleAfterLayout;
-      img.onerror = settleAfterLayout;
-      img.src = `data:${im.mediaType};base64,${im.data}`;
-      img.alt = l10n.t("Attachment {0}", idx + 1);
-      const rm = document.createElement("button");
-      rm.className = "attachment-remove";
-      rm.textContent = CLOSE_GLYPH;
-      rm.title = l10n.t("Remove attachment");
-      rm.onclick = () => {
-        if (!tabId) return;
-        vscode.postMessage({ type: "removeAttachment", tabId, attachmentId: im.id });
-      };
-      wrap.append(img, rm);
-      attachmentsEl.appendChild(wrap);
-    });
+    if (!tabId) return;
+    attachmentsOf(tabId).forEach((im, idx) => attachmentsEl.appendChild(attachmentElement(tabId, im, idx + 1, settle)));
   });
 }
 
-const ALLOWED_IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
-
-function addImageFile(file: File, mediaType: string): void {
-  if (!ALLOWED_IMAGE_TYPES.includes(mediaType)) return;
+function addImageFile(file: File, mediaType: string, totals: PendingImageTotals): ImageAttachRejection | undefined {
   const tabId = activeTabId;
-  if (!tabId) return;
-  if (attachmentsOf(tabId).length >= IMAGE_MAX_COUNT) return;
+  if (!tabId) return undefined;
+  const base64Length = base64LengthOfBytes(file.size);
+  const rejection = imageSizeRejection({ mediaType, base64Length }, totals);
+  if (rejection !== undefined) return rejection;
+  totals.count++;
+  totals.base64Total += base64Length;
   void readImageAsBase64(file).then((data) => vscode.postMessage({
     type: "attachImage",
     tabId,
     mediaType: mediaType as ImageAttachment["mediaType"],
     data,
   }));
+  return undefined;
 }
 
 let pickFilesSeq = 0;
 let latestPickFilesReqId = -1;
-let pickFilesTabId: string | null = null;
 
 function openFilePicker(): void {
+  if (!activeTabId) return;
   const reqId = ++pickFilesSeq;
   latestPickFilesReqId = reqId;
-  pickFilesTabId = activeTabId;
-  vscode.postMessage({
-    type: "pickFiles",
-    reqId,
-    imageSlots: Math.max(0, IMAGE_MAX_COUNT - attachmentsOf(activeTabId).length),
-  });
+  vscode.postMessage({ type: "pickFiles", reqId, tabId: activeTabId });
 }
 
-function onPickedFiles(reqId: number, paths: string[], images: ImageAttachment[]): void {
+function onPickedFiles(reqId: number, paths: string[]): void {
   if (reqId !== latestPickFilesReqId) return;
-  if (pickFilesTabId) {
-    for (const im of images) {
-      vscode.postMessage({
-        type: "attachImage",
-        tabId: pickFilesTabId,
-        mediaType: im.mediaType,
-        data: im.data,
-      });
-    }
-  }
   insertFilePaths(paths);
 }
 
@@ -2959,15 +2989,18 @@ function initComposer(): void {
   inputEl.addEventListener("paste", (e) => {
     const items = e.clipboardData?.items;
     if (!items) return;
+    const rejections = new Set<ImageAttachRejection>();
+    const tabId = activeTabId;
+    const totals = pendingImageTotals(attachmentsOf(tabId));
     for (const item of Array.from(items)) {
-      if (!item.type.startsWith("image/")) continue;
-      if (!ALLOWED_IMAGE_TYPES.includes(item.type)) continue;
-      if (attachmentsOf(activeTabId).length >= IMAGE_MAX_COUNT) break;
+      if (!ALLOWED_IMAGE_MEDIA_TYPES.includes(item.type as ImageAttachment["mediaType"])) continue;
       const file = item.getAsFile();
       if (!file) continue;
       e.preventDefault();
-      addImageFile(file, item.type);
+      const rejection = addImageFile(file, item.type, totals);
+      if (rejection !== undefined) rejections.add(rejection);
     }
+    if (tabId) for (const rejection of rejections) tabs.get(tabId)?.addBlock("system", imageAttachRejectionText(rejection));
   });
 
   convPrevBtn.onclick = () => {

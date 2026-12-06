@@ -23,8 +23,8 @@ import {
 } from "./file-link-target";
 import { artifactServer, output, setArtifactServer } from "./host-context";
 import { configuredDisplayName } from "./claude-settings";
+import { base64LengthOfBytes, imageAttachRejectionText, imageSizeRejection, type ImageAttachRejection } from "./image-limits";
 import {
-  IMAGE_MAX_BASE64_LEN,
   PICKED_FILE_MAX_COUNT,
   isHistoryEvent,
   type FileSuggestRow,
@@ -260,31 +260,40 @@ const PICK_IMAGE_MEDIA_TYPES: Record<string, ImageAttachment["mediaType"]> = {
   ".webp": "image/webp",
 };
 
-async function pickComposerFiles(
-  imageSlots: number,
-  cwd: string | undefined
-): Promise<{ paths: string[]; images: ImageAttachment[] }> {
+async function pickComposerFiles(st: SessionStore, tabId: string, cwd: string | undefined): Promise<string[]> {
   const uris = await vscode.window.showOpenDialog({
     canSelectMany: true,
     defaultUri: cwd ? vscode.Uri.file(cwd) : undefined,
   });
   const paths: string[] = [];
-  const images: ImageAttachment[] = [];
+  const rejections = new Set<ImageAttachRejection>();
   for (const uri of uris ?? []) {
     const mediaType = PICK_IMAGE_MEDIA_TYPES[extname(uri.fsPath).toLowerCase()];
-    if (mediaType !== undefined && images.length < imageSlots) {
+    if (mediaType !== undefined) {
       try {
-        const data = Buffer.from(await vscode.workspace.fs.readFile(uri)).toString("base64");
-        if (data.length <= IMAGE_MAX_BASE64_LEN) {
-          images.push({ mediaType, data });
-          continue;
-        }
+        const { size } = await vscode.workspace.fs.stat(uri);
+        const reason = imageSizeRejection({ mediaType, base64Length: base64LengthOfBytes(size) }, pendingAttachments.totals(tabId))
+          ?? attachImage(st, tabId, mediaType, Buffer.from(await vscode.workspace.fs.readFile(uri)).toString("base64"));
+        if (reason === undefined) continue;
+        rejections.add(reason);
       } catch {}
     }
     if (paths.length >= PICKED_FILE_MAX_COUNT) continue;
     paths.push(uri.fsPath);
   }
-  return { paths, images };
+  for (const reason of rejections) noticeImageRejection(st, tabId, reason);
+  return paths;
+}
+
+function attachImage(st: SessionStore, tabId: string, mediaType: string, data: string): ImageAttachRejection | undefined {
+  const outcome = pendingAttachments.attach(tabId, mediaType, data);
+  if (!outcome.ok) return outcome.reason;
+  st.post({ type: "attachmentAdded", tabId, item: outcome.item });
+  return undefined;
+}
+
+function noticeImageRejection(st: SessionStore, tabId: string, reason: ImageAttachRejection): void {
+  st.post({ type: "tabNotice", tabId, text: imageAttachRejectionText(reason) });
 }
 
 export function postAttachments(st: SessionStore, tabId: string): void {
@@ -595,13 +604,13 @@ export async function handleComposerMessage(
 ): Promise<void> {
   switch (msg.type) {
     case "attachImage": {
-      pendingAttachments.attach(msg.tabId, msg.mediaType, msg.data);
-      postAttachments(st, msg.tabId);
+      const reason = attachImage(st, msg.tabId, msg.mediaType, msg.data);
+      if (reason !== undefined) noticeImageRejection(st, msg.tabId, reason);
       break;
     }
     case "removeAttachment": {
       pendingAttachments.remove(msg.tabId, msg.attachmentId);
-      postAttachments(st, msg.tabId);
+      st.post({ type: "attachmentRemoved", tabId: msg.tabId, attachmentId: msg.attachmentId });
       break;
     }
     case "queryFiles": {
@@ -610,8 +619,8 @@ export async function handleComposerMessage(
       break;
     }
     case "pickFiles": {
-      const picked = await pickComposerFiles(msg.imageSlots, target?.cwd);
-      st.post({ type: "pickedFiles", reqId: msg.reqId, ...picked });
+      const paths = await pickComposerFiles(st, msg.tabId, target!.cwd);
+      void st.postTo(sender, { type: "pickedFiles", reqId: msg.reqId, paths });
       break;
     }
     case "openFile": {
