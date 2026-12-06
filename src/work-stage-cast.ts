@@ -1,4 +1,5 @@
 import { normalizeDisplayName } from "./display-name";
+import { isObjectRecord } from "./object-record";
 
 export const WORK_STAGE_CAST_RESTS = ["random", "order"] as const;
 export type WorkStageCastRest = (typeof WORK_STAGE_CAST_RESTS)[number];
@@ -27,27 +28,26 @@ export interface WorkStageMountCast {
   room?: string;
 }
 
-const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 const isStringList = (value: unknown): value is string[] => Array.isArray(value) && value.every((item) => typeof item === "string");
-const isStringRecord = (value: unknown): value is Record<string, string> => isRecord(value) && Object.values(value).every((item) => typeof item === "string");
+const isStringRecord = (value: unknown): value is Record<string, string> => isObjectRecord(value) && Object.values(value).every((item) => typeof item === "string");
 
 export const isWorkStageCastRest = (value: unknown): value is WorkStageCastRest => (WORK_STAGE_CAST_RESTS as readonly unknown[]).includes(value);
 
 function choicesOf(group: unknown, nameOf: (entry: Record<string, unknown>) => unknown): WorkStageChoice[] {
-  return Object.entries(isRecord(group) ? group : {}).flatMap(([id, entry]) => {
-    if (id === "" || !isRecord(entry)) return [];
+  return Object.entries(isObjectRecord(group) ? group : {}).flatMap(([id, entry]) => {
+    if (id === "" || !isObjectRecord(entry)) return [];
     const name = normalizeDisplayName(nameOf(entry));
     return [{ id, name: name || id }];
   });
 }
 
 export function workStageCharactersOf(manifest: unknown): WorkStageChoice[] {
-  return choicesOf(isRecord(manifest) ? manifest.chars : undefined, (entry) => entry.name);
+  return choicesOf(isObjectRecord(manifest) ? manifest.chars : undefined, (entry) => entry.name);
 }
 
 export function workStageRoomsOf(manifest: unknown, language: string): WorkStageChoice[] {
   const base = language.split("-")[0] ?? language;
-  return choicesOf(isRecord(manifest) ? manifest.rooms : undefined, (entry) => {
+  return choicesOf(isObjectRecord(manifest) ? manifest.rooms : undefined, (entry) => {
     const names = isStringRecord(entry.name) ? entry.name : {};
     return names[language] ?? names[base] ?? names.en;
   });
@@ -68,7 +68,7 @@ function castValueOf(setting: WorkStageCastSetting, value: unknown, known: Known
     case "favourites": return Array.isArray(value) ? [...new Set(value.filter((id): id is string => typeof id === "string" && known.characters.has(id)))] : undefined;
     case "rest": return isWorkStageCastRest(value) ? value : undefined;
     case "names":
-      return isRecord(value)
+      return isObjectRecord(value)
         ? Object.fromEntries(Object.entries(value).flatMap(([id, name]) => {
           const kept = normalizeDisplayName(name);
           return known.characters.has(id) && kept ? [[id, kept]] : [];
@@ -108,7 +108,7 @@ export function workStageCastWrite(setting: WorkStageCastSetting, value: unknown
 }
 
 export function isWorkStageCast(value: unknown): value is WorkStageCast {
-  if (!isRecord(value) || !Object.keys(value).every((key) => (WORK_STAGE_CAST_SETTINGS as readonly string[]).includes(key))) return false;
+  if (!isObjectRecord(value) || !Object.keys(value).every((key) => (WORK_STAGE_CAST_SETTINGS as readonly string[]).includes(key))) return false;
   return (value.conductor === undefined || typeof value.conductor === "string")
     && isStringList(value.favourites)
     && (value.rest === undefined || isWorkStageCastRest(value.rest))
@@ -117,7 +117,7 @@ export function isWorkStageCast(value: unknown): value is WorkStageCast {
 }
 
 export function isWorkStageChoice(value: unknown): value is WorkStageChoice {
-  return isRecord(value) && Object.keys(value).every((key) => key === "id" || key === "name") && typeof value.id === "string" && typeof value.name === "string";
+  return isObjectRecord(value) && Object.keys(value).every((key) => key === "id" || key === "name") && typeof value.id === "string" && typeof value.name === "string";
 }
 
 export function isWorkStageCastSettingValue(setting: unknown, value: unknown): boolean {

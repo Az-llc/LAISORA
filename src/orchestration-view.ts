@@ -3,6 +3,7 @@ import type { AgentRunRecord, TokenUsage } from "./orchestration-external";
 import { orchestrationVariants, type ExternalRow, type OrchestrationRow } from "./orchestration-roster";
 import type { ClaudeConversation, ClaudeHostOptions } from "./claudeHost";
 import type { RosterEvidence } from "./roster-evidence";
+import { isObjectRecord } from "./object-record";
 
 export interface OrchestrationView {
   roster: {
@@ -72,7 +73,7 @@ export function projectOrchestrationView(
 }
 
 function object(value: unknown, keys: string[]): value is Record<string, unknown> {
-  return !!value && typeof value === "object" && !Array.isArray(value)
+  return isObjectRecord(value)
     && Object.keys(value).length === keys.length && Object.keys(value).every((key) => keys.includes(key));
 }
 function finite(value: unknown): value is number { return typeof value === "number" && Number.isFinite(value) && value >= 0; }
@@ -81,7 +82,7 @@ function isoTimestampShape(value: unknown): boolean {
 }
 function nullableMetadata(value: unknown): boolean { return value === null || metadata(value); }
 function usageShape(value: unknown): boolean {
-  return value === null || (!!value && typeof value === "object" && !Array.isArray(value)
+  return value === null || (isObjectRecord(value)
     && Object.entries(value).length > 0 && Object.entries(value).every(([key, count]) => USAGE_KEYS.includes(key) && finite(count)));
 }
 function executor(value: unknown): boolean { return isExternalExecutorId(value); }

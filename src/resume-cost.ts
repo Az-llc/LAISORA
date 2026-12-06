@@ -1,3 +1,5 @@
+import { isObjectRecord } from "./object-record";
+
 export interface UsageTurn {
   at: string;
   gapMs: number;
@@ -14,10 +16,6 @@ export const DEFAULT_RESUME_THRESHOLDS = Object.freeze({ pauseMs: 60 * 60 * 1000
 export type ResumeThresholds = typeof DEFAULT_RESUME_THRESHOLDS;
 export type TurnKind = "resume-cold" | "resume-warm" | "cold" | "warm";
 
-function recordValue(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 export function parseUsageTurns(lines: Iterable<string>): UsageTurns {
   const turns: UsageTurns = Object.assign([], { malformedLines: 0 });
   let previous: number | undefined;
@@ -30,14 +28,14 @@ export function parseUsageTurns(lines: Iterable<string>): UsageTurns {
       turns.malformedLines++;
       continue;
     }
-    if (!recordValue(record)) {
+    if (!isObjectRecord(record)) {
       turns.malformedLines++;
       continue;
     }
-    if (record.type !== "assistant" || !recordValue(record.message) || record.message.usage == null) continue;
+    if (record.type !== "assistant" || !isObjectRecord(record.message) || record.message.usage == null) continue;
     const usage = record.message.usage;
     const atMs = typeof record.timestamp === "string" ? Date.parse(record.timestamp) : NaN;
-    if (!recordValue(usage) || !Number.isFinite(atMs) ||
+    if (!isObjectRecord(usage) || !Number.isFinite(atMs) ||
         !["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"]
           .every(key => usage[key] === undefined || (typeof usage[key] === "number" && Number.isFinite(usage[key]) && usage[key] >= 0))) {
       turns.malformedLines++;

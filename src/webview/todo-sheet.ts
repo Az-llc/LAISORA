@@ -19,7 +19,7 @@ import {
 } from "./todo-edit";
 import { todoInsertPosition, type TodoInsertSlot } from "./todo-rows";
 import { MARKS } from "./marks";
-import { element as el } from "./element";
+import { element as el, labelledElement, textInput } from "./element";
 
 export interface TodoSheetDraft {
   title: string;
@@ -79,9 +79,7 @@ export class TodoAddSheet {
   private pending = false;
 
   constructor(private readonly host: TodoSheetHost) {
-    this.root = el("aside", "todo-sheet");
-    this.root.setAttribute("role", "dialog");
-    this.root.setAttribute("aria-label", l10n.t("Add an item"));
+    this.root = labelledElement("aside", "todo-sheet", "dialog", l10n.t("Add an item"));
     this.root.hidden = true;
     this.root.addEventListener("keydown", (e) => this.onKey(e));
   }
@@ -162,13 +160,8 @@ export class TodoAddSheet {
 
     const titleLabel = el("label", "todo-sheet-field");
     const titleCaption = el("span", "todo-fl", l10n.t("Title"));
-    const title = el("input", "todo-sheet-title");
-    title.type = "text";
+    const title = textInput("todo-sheet-title", { maxLength: TODO_TITLE_MAX, placeholder: todoNewTitlePlaceholder(), autocomplete: "off" });
     title.value = draft.title;
-    title.maxLength = TODO_TITLE_MAX;
-    title.spellcheck = false;
-    title.autocomplete = "off";
-    title.placeholder = todoNewTitlePlaceholder();
     title.dataset.sheetKey = "title";
     title.addEventListener("input", () => {
       draft.title = title.value;

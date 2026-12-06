@@ -9,7 +9,7 @@ import { goalLabel } from "./ask-view";
 import { todoAgentLabel, todoAgentText } from "./todo-links";
 import { measuredSumNote } from "./term";
 import { MARKS, foldGlyph } from "./marks";
-import { textElement as node } from "./element";
+import { buttonElement, textElement as node } from "./element";
 
 type PlanLaneLabel = (lane: PlanLane) => HTMLElement | null;
 
@@ -235,8 +235,7 @@ function planGroup(goal: string, declared: boolean, items: HTMLElement[]): HTMLE
 function laneFold(lanes: readonly PlanLane[], openLanes: Set<string>, key: string, laneLabel?: PlanLaneLabel): HTMLElement[] {
   const list = node("div", "plan-lanes");
   list.append(...lanes.map(lane => renderLane(lane, laneSlots(lane, laneLabel))));
-  const toggle = node("button", "plan-lane-toggle");
-  toggle.type = "button";
+  const toggle = buttonElement("plan-lane-toggle");
   toggle.dataset.foldKey = key;
   const running = lanes.filter(planLaneRunning).length;
   const failed = lanes.filter(lane => lane.status === "failed").length;

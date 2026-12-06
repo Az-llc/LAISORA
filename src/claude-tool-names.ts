@@ -1,5 +1,6 @@
 import { isExternalRunTool } from "./orchestration-executors";
 import { isChildCall } from "./spans";
+import { isObjectRecord } from "./object-record";
 
 export const DELEGATION_TOOL_NAMES: ReadonlySet<string> = new Set(["Agent", "Task"]);
 export const TASK_TOOL_NAMES: ReadonlySet<string> = new Set(["TodoWrite", "TaskCreate", "TaskUpdate"]);
@@ -9,8 +10,8 @@ export function isDelegationTool(toolName: string): boolean {
 }
 
 export function delegateForegroundInput(agentId: string | undefined, toolInput: unknown): Record<string, unknown> | undefined {
-  if (!agentId || !toolInput || typeof toolInput !== "object" || Array.isArray(toolInput)) return undefined;
-  const input = toolInput as Record<string, unknown>;
+  if (!agentId || !isObjectRecord(toolInput)) return undefined;
+  const input = toolInput;
   return input.run_in_background === true ? { ...input, run_in_background: false } : undefined;
 }
 

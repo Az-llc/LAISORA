@@ -1,7 +1,7 @@
 import * as l10n from "@vscode/l10n";
 import { closeGlyphButton } from "./close-button";
 import type { DrawerOccupant, DrawerSlot } from "./drawer-slot";
-import { element as el } from "./element";
+import { element as el, buttonElement, decorativeIcon, labelledElement } from "./element";
 import { sameStageFacts, sentCommandIds, stageFactsOf, type StageSource } from "./work-stage-facts";
 import type { StageFactsPort, StageHandlePort, StageModulePort } from "./work-stage-port";
 import { workStageMountCast, type WorkStageCast } from "../work-stage-cast";
@@ -100,17 +100,14 @@ export class WorkStageDrawer implements DrawerOccupant {
 
   constructor(private readonly host: WorkStageDrawerHost, private readonly slot: DrawerSlot, savedOpen: boolean) {
     this.wantOpen = savedOpen;
-    this.button = el("button", "work-stage-btn");
-    this.button.type = "button";
+    this.button = buttonElement("work-stage-btn");
     this.button.id = "workstagebtn";
     this.button.hidden = true;
     this.button.setAttribute("aria-haspopup", "dialog");
     this.button.setAttribute("aria-expanded", "false");
     this.button.setAttribute("aria-controls", "workstagedrawer");
     this.button.setAttribute("aria-label", l10n.t("Work stage"));
-    const icon = el("span", "l-icon l-icon-room");
-    icon.setAttribute("aria-hidden", "true");
-    this.button.append(icon);
+    this.button.append(decorativeIcon("room"));
     this.button.addEventListener("click", () => this.toggle());
     this.syncButton();
   }
@@ -183,10 +180,8 @@ export class WorkStageDrawer implements DrawerOccupant {
   private ensureDrawer(): { root: HTMLElement; head: HTMLElement; body: HTMLElement } {
     if (this.drawer) return this.drawer;
     const title = l10n.t("Work stage");
-    const root = el("aside", "work-stage-drawer");
+    const root = labelledElement("aside", "work-stage-drawer", "dialog", title);
     root.id = "workstagedrawer";
-    root.setAttribute("role", "dialog");
-    root.setAttribute("aria-label", title);
     root.hidden = true;
     root.addEventListener("keydown", (event) => {
       if (event.key !== "Escape" || event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
@@ -197,8 +192,7 @@ export class WorkStageDrawer implements DrawerOccupant {
     const head = el("header", "work-stage-drawer-head");
     const heading = el("h2", "work-stage-drawer-title", title);
     heading.append(" ", el("span", "work-stage-beta", l10n.t("Beta")));
-    const close = closeGlyphButton(el("button", "work-stage-drawer-close"), l10n.t("Close the drawer (Esc)"));
-    close.type = "button";
+    const close = closeGlyphButton(buttonElement("work-stage-drawer-close"), l10n.t("Close the drawer (Esc)"));
     close.setAttribute("aria-keyshortcuts", "Escape");
     close.addEventListener("click", () => this.close());
     head.append(heading, close);

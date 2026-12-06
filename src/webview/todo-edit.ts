@@ -6,7 +6,7 @@ import { isComposingKey } from "./composing";
 import { formatDateTime, uiLocale } from "./l10n";
 import { addDaysKey, dateOfKey, localDateKey } from "./todo-rows";
 import { MARKS } from "./marks";
-import { element as todoEl } from "./element";
+import { element as todoEl, buttonElement, labelledElement, textInput } from "./element";
 import { todoGroupLabel } from "../todo-labels";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -71,8 +71,7 @@ export function todoMenuToggle(className: string, label: string, open: (button: 
 }
 
 export function todoButton(className: string, text: string, onPress: () => void, title?: string): HTMLButtonElement {
-  const button = todoEl("button", className, text);
-  button.type = "button";
+  const button = buttonElement(className, text);
   if (title) button.title = title;
   button.addEventListener("click", (e) => {
     e.stopPropagation();
@@ -259,20 +258,13 @@ export function todoMenuMatches(entries: readonly TodoMenuEntry[], query: string
 export function openTodoMenu(anchor: HTMLElement, entries: readonly TodoMenuEntry[], label: string, options: TodoMenuOptions = {}): TodoMenuHandle {
   closeOpenMenu?.();
   const dismissOf = new WeakMap<HTMLButtonElement, NonNullable<TodoMenuEntry["dismiss"]>>();
-  const menu = todoEl("div", "todo-popmenu");
+  const menu = labelledElement("div", "todo-popmenu", "menu", label);
   if (options.className) menu.classList.add(options.className);
-  menu.setAttribute("role", "menu");
-  menu.setAttribute("aria-label", label);
   const stack: MenuLevel[] = [{ title: label, entries }];
   if (options.title) menu.append(todoEl("div", "todo-popmenu-title", options.title));
-  const filter = options.filter ? todoEl("input", "todo-popmenu-filter") : null;
+  const filter = options.filter ? textInput("todo-popmenu-filter", { placeholder: l10n.t("Type to filter"), label: l10n.t("Filter the menu"), autocomplete: "off" }) : null;
   const body = todoEl("div", "todo-popmenu-body");
   if (filter) {
-    filter.type = "text";
-    filter.spellcheck = false;
-    filter.autocomplete = "off";
-    filter.placeholder = l10n.t("Type to filter");
-    filter.setAttribute("aria-label", l10n.t("Filter the menu"));
     filter.addEventListener("input", () => render(false));
     menu.append(filter);
   }
@@ -311,8 +303,7 @@ export function openTodoMenu(anchor: HTMLElement, entries: readonly TodoMenuEntr
     return true;
   };
   const item = (text: string, entry: TodoMenuEntry) => {
-    const button = todoEl("button", `todo-popmenu-item${entry.children ? " has-sub" : ""}`);
-    button.type = "button";
+    const button = buttonElement(`todo-popmenu-item${entry.children ? " has-sub" : ""}`);
     const name = todoEl("span", "todo-popmenu-label", entry.render ? undefined : entry.input ? `${text}…` : text);
     if (entry.render) {
       name.append(entry.render());
@@ -346,8 +337,7 @@ export function openTodoMenu(anchor: HTMLElement, entries: readonly TodoMenuEntr
     const dismiss = entry.dismiss;
     dismissOf.set(button, dismiss);
     if (!entry.keys) button.setAttribute("aria-keyshortcuts", "Delete");
-    const remove = closeGlyphButton(todoEl("button", "todo-popmenu-dismiss"), dismiss.label, dismiss.label);
-    remove.type = "button";
+    const remove = closeGlyphButton(buttonElement("todo-popmenu-dismiss"), dismiss.label, dismiss.label);
     remove.tabIndex = -1;
     remove.setAttribute("aria-hidden", "true");
     remove.addEventListener("click", (e) => {
@@ -380,11 +370,7 @@ export function openTodoMenu(anchor: HTMLElement, entries: readonly TodoMenuEntr
         body.append(up);
       }
       if ("input" in level) {
-        const input = todoEl("input", "todo-popmenu-input");
-        input.type = "text";
-        input.spellcheck = false;
-        input.placeholder = level.input.placeholder ?? "";
-        input.setAttribute("aria-label", level.title);
+        const input = textInput("todo-popmenu-input", { placeholder: level.input.placeholder ?? "", label: level.title });
         const preview = todoEl("div", "todo-popmenu-preview");
         preview.setAttribute("role", "status");
         const submit = () => { if (level.input.submit(input.value)) close(true); };
@@ -473,9 +459,7 @@ export function openTodoMenu(anchor: HTMLElement, entries: readonly TodoMenuEntr
 }
 
 export function todoSegment<T extends string>(label: string, options: ReadonlyArray<readonly [T, string, string?]>, current: T, choose: (value: T) => void): HTMLElement {
-  const group = todoEl("span", "todo-seg");
-  group.setAttribute("role", "radiogroup");
-  group.setAttribute("aria-label", label);
+  const group = labelledElement("span", "todo-seg", "radiogroup", label);
   for (const [value, text, title] of options) {
     const button = todoButton(value === current ? "on" : "", text, () => { if (value !== current) choose(value); }, title);
     button.setAttribute("role", "radio");
@@ -517,13 +501,8 @@ export function todoSelect(label: string, options: ReadonlyArray<readonly [strin
 }
 
 export function todoTextField(label: string, value: string, maxLength: number, placeholder: string, change: (value: string) => void, commit?: (value: string) => void): HTMLInputElement {
-  const input = todoEl("input", "todo-group-in");
-  input.type = "text";
+  const input = textInput("todo-group-in", { maxLength, placeholder, label });
   input.value = value;
-  input.maxLength = maxLength;
-  input.spellcheck = false;
-  input.placeholder = placeholder;
-  input.setAttribute("aria-label", label);
   input.addEventListener("input", () => change(input.value));
   if (commit) {
     input.addEventListener("change", () => commit(input.value));
@@ -552,12 +531,7 @@ export function todoGroupSelect(value: string | undefined, groups: readonly stri
   option(NEW_GROUP, l10n.t("＋ New group…"));
   select.value = value ?? "";
   const ask = () => {
-    const input = todoEl("input", "todo-group-in");
-    input.type = "text";
-    input.maxLength = TODO_GROUP_MAX;
-    input.spellcheck = false;
-    input.placeholder = l10n.t("New group name");
-    input.setAttribute("aria-label", l10n.t("New group name"));
+    const input = textInput("todo-group-in", { maxLength: TODO_GROUP_MAX, placeholder: l10n.t("New group name"), label: l10n.t("New group name") });
     let done = false;
     const finish = (save: boolean) => {
       if (done) return;

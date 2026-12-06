@@ -3,6 +3,7 @@ import type { Session } from "./session";
 import { extensionContext, output } from "./host-context";
 import * as l10n from "@vscode/l10n";
 import { CLAUDE_MODEL_FAMILIES, claudeModelParts, isMajorMinorVersion } from "./model-display-name";
+import { isObjectRecord } from "./object-record";
 
 export const ADDITIONAL_MODELS_KEY = "laisora.additionalClaudeModels.v1";
 export const LAST_DISCOVERED_MODELS_KEY = "laisora.lastDiscoveredClaudeModels.v1";
@@ -68,8 +69,8 @@ export function recomputeModelRows(s: Session): void {
 type DiscoveredModel = Session["discoveredModels"][number];
 
 function storedDiscoveredModel(value: unknown): DiscoveredModel | undefined {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
-  const v = value as Record<string, unknown>;
+  if (!isObjectRecord(value)) return undefined;
+  const v = value;
   if (typeof v.id !== "string" || v.id.length === 0 || typeof v.label !== "string" || typeof v.description !== "string") return undefined;
   if (v.resolvedModel !== undefined && typeof v.resolvedModel !== "string") return undefined;
   if (v.supportsEffort !== undefined && typeof v.supportsEffort !== "boolean") return undefined;

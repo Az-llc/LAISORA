@@ -43,6 +43,7 @@ import { accountErrorText, type AccountAuthSource } from "./account-error";
 import { fileRowMatchesQuery } from "./file-query";
 import { composerFileReference, insideCwdReference } from "./composer-file-reference";
 import { HOST_FILE_LINK_PLATFORM } from "./host-platform";
+import { enabledUnlessFalse } from "./setting-enabled";
 
 function fileLinkRefusedText(): string {
   return l10n.t("LAISORA: This file link cannot be opened.");
@@ -457,8 +458,8 @@ async function resolveConversationFileLink(
     const outsideRoots = !roots.some((root) => pathIsInside(root.real, realOutside));
     return statResolvedFileLink(realOutside, parsed, outsideRoots
       ? {
-          confirm: config.get<boolean>("fileLinks.confirmOutsideWorkspace")! !== false,
-          readOnly: config.get<boolean>("fileLinks.openOutsideReadOnly")! !== false,
+          confirm: enabledUnlessFalse(config.get<boolean>("fileLinks.confirmOutsideWorkspace")),
+          readOnly: enabledUnlessFalse(config.get<boolean>("fileLinks.openOutsideReadOnly")),
         }
       : null, !outsideRoots);
   }
@@ -581,7 +582,7 @@ async function openResolvedFile(
   }
   if (outside !== null) return;
   if (!fromEditorPanel) return;
-  if (vscode.workspace.getConfiguration("laisora").get<boolean>("fileLinks.revealInExplorer")! === false) return;
+  if (!enabledUnlessFalse(vscode.workspace.getConfiguration("laisora").get<boolean>("fileLinks.revealInExplorer"))) return;
 
   try {
     await vscode.commands.executeCommand("revealInExplorer", uri);

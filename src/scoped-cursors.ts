@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { evictOldestOver } from "./evict-oldest";
 
 export interface CursorPosition<P> {
   scopeKey: string;
@@ -22,18 +23,23 @@ export function createScopedCursors<R, P extends string | number>(cursorMax: num
   const cursors = new Map<string, CursorPosition<P>>();
   const cursorTokens = new Map<string, string>();
   const dedupeKey = (scopeKey: string, position: P): string => `${scopeKey} ${position}`;
-  const dropCursor = (token: string): void => {
-    const state = cursors.get(token);
-    cursors.delete(token);
-    if (state === undefined) return;
+  const forgetCursorToken = (token: string, state: CursorPosition<P>): void => {
     const key = dedupeKey(state.scopeKey, state.position);
     if (cursorTokens.get(key) === token) cursorTokens.delete(key);
   };
-  const dropScope = (scopeKey: string): void => {
-    scopes.delete(scopeKey);
+  const dropCursor = (token: string): void => {
+    const state = cursors.get(token);
+    cursors.delete(token);
+    if (state !== undefined) forgetCursorToken(token, state);
+  };
+  const dropScopeCursors = (scopeKey: string): void => {
     for (const [token, state] of cursors) {
       if (state.scopeKey === scopeKey) dropCursor(token);
     }
+  };
+  const dropScope = (scopeKey: string): void => {
+    scopes.delete(scopeKey);
+    dropScopeCursors(scopeKey);
   };
   return {
     scopes,
@@ -41,11 +47,7 @@ export function createScopedCursors<R, P extends string | number>(cursorMax: num
     register(scopeKey, registration, scopeMax) {
       scopes.delete(scopeKey);
       scopes.set(scopeKey, registration);
-      while (scopes.size > scopeMax) {
-        const oldest = scopes.keys().next().value as string | undefined;
-        if (oldest === undefined) break;
-        dropScope(oldest);
-      }
+      evictOldestOver(scopes, scopeMax, dropScopeCursors);
     },
     release: dropScope,
     has: (scopeKey) => scopes.has(scopeKey),
@@ -63,11 +65,7 @@ export function createScopedCursors<R, P extends string | number>(cursorMax: num
       const token = randomUUID();
       cursors.set(token, { scopeKey, position });
       cursorTokens.set(key, token);
-      while (cursors.size > cursorMax) {
-        const oldest = cursors.keys().next().value as string | undefined;
-        if (oldest === undefined) break;
-        dropCursor(oldest);
-      }
+      evictOldestOver(cursors, cursorMax, forgetCursorToken);
       return token;
     },
     cursorAt: (token) => cursors.get(token),

@@ -20,6 +20,7 @@ import type { Session } from "./extension";
 import type * as ClaudeCodeSdk from "@anthropic-ai/claude-agent-sdk" with { "resolution-mode": "import" };
 
 import { readClaudeCodeSettings, invalidateClaudeCodeSettingsCache, notifyAutoContinueSettingChange } from "./claude-code-settings";
+import { isObjectRecord } from "./object-record";
 export { readClaudeCodeSettings, invalidateClaudeCodeSettingsCache, onAutoContinueSettingChange } from "./claude-code-settings";
 
 type SettingsPatch = { [key: string]: string | boolean | null | undefined | SettingsPatch };
@@ -29,8 +30,7 @@ function mergeSettingsPatch(current: Record<string, unknown>, patch: SettingsPat
     if (value === null || value === undefined) delete current[key];
     else if (typeof value === "object") {
       const previous = current[key];
-      const nested = previous && typeof previous === "object" && !Array.isArray(previous)
-        ? { ...previous as Record<string, unknown> } : {};
+      const nested = isObjectRecord(previous) ? { ...previous } : {};
       mergeSettingsPatch(nested, value);
       Object.defineProperty(current, key, { value: nested, enumerable: true, configurable: true, writable: true });
     } else Object.defineProperty(current, key, { value, enumerable: true, configurable: true, writable: true });
@@ -223,16 +223,12 @@ export function configuredEffortSnapshotOf(effective: ResolvedClaudeSettings): C
     ? configuredEffort((env as Record<string, unknown>).CLAUDE_CODE_EFFORT_LEVEL)
     : undefined;
   const rawModelSettings = effective.modelSettings;
-  const hasModelSettings =
-    typeof rawModelSettings === "object" &&
-    rawModelSettings !== null &&
-    !Array.isArray(rawModelSettings) &&
-    Object.keys(rawModelSettings).length > 0;
+  const hasModelSettings = isObjectRecord(rawModelSettings) && Object.keys(rawModelSettings).length > 0;
   const modelEfforts: Record<string, ConfiguredEffort> = {};
   if (hasModelSettings) {
-    for (const [model, rawRow] of Object.entries(rawModelSettings as Record<string, unknown>)) {
-      if (typeof rawRow !== "object" || rawRow === null || Array.isArray(rawRow)) continue;
-      const effort = configuredEffort((rawRow as Record<string, unknown>).effortLevel);
+    for (const [model, rawRow] of Object.entries(rawModelSettings)) {
+      if (!isObjectRecord(rawRow)) continue;
+      const effort = configuredEffort(rawRow.effortLevel);
       if (effort !== undefined) modelEfforts[model] = effort;
     }
   }

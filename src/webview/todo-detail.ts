@@ -62,7 +62,7 @@ import {
 import { todoMoveSteps } from "./todo-organize";
 import { localDateKey, todoRootGroup } from "./todo-rows";
 import { MARKS } from "./marks";
-import { element as todoEl } from "./element";
+import { element as todoEl, labelledElement, textInput } from "./element";
 import { todoGroupLabel } from "../todo-labels";
 
 export interface TodoGroupPlaces {
@@ -458,12 +458,8 @@ export class TodoDetail {
       });
       return title;
     }
-    const input = todoEl("input", "todo-dlg-title-in");
-    input.type = "text";
+    const input = textInput("todo-dlg-title-in", { maxLength: TODO_TITLE_MAX, label: todoTitleLabel() });
     input.value = item.title;
-    input.maxLength = TODO_TITLE_MAX;
-    input.spellcheck = false;
-    input.setAttribute("aria-label", todoTitleLabel());
     let done = false;
     const finish = (save: boolean) => {
       if (done) return;
@@ -799,12 +795,7 @@ export class TodoDetail {
     if (item.docs.length === 0) wrap.append(todoEl("p", "todo-note", l10n.t("None yet")));
     const actions = todoEl("div", "todo-doc-actions");
     if (this.addingLink) {
-      const input = todoEl("input", "todo-doc-in");
-      input.type = "text";
-      input.maxLength = TODO_DOC_TARGET_MAX;
-      input.spellcheck = false;
-      input.placeholder = l10n.t("A web address or a workspace file");
-      input.setAttribute("aria-label", l10n.t("Add a link"));
+      const input = textInput("todo-doc-in", { maxLength: TODO_DOC_TARGET_MAX, placeholder: l10n.t("A web address or a workspace file"), label: l10n.t("Add a link") });
       let done = false;
       const finish = (save: boolean) => {
         if (done) return;
@@ -852,13 +843,8 @@ export class TodoDetail {
       const label = todoButton("todo-link todo-doc-label", doc.label ?? empty, () => { this.editingDoc = doc.id; this.render(); }, l10n.t("Press to edit the caption"));
       return label;
     }
-    const input = todoEl("input", "todo-doc-in");
-    input.type = "text";
+    const input = textInput("todo-doc-in", { maxLength: TODO_DOC_LABEL_MAX, placeholder: doc.kind === "image" ? l10n.t("Caption") : l10n.t("Name shown for the link"), label: doc.kind === "image" ? l10n.t("Caption") : l10n.t("Link name") });
     input.value = doc.label ?? "";
-    input.maxLength = TODO_DOC_LABEL_MAX;
-    input.spellcheck = false;
-    input.placeholder = doc.kind === "image" ? l10n.t("Caption") : l10n.t("Name shown for the link");
-    input.setAttribute("aria-label", doc.kind === "image" ? l10n.t("Caption") : l10n.t("Link name"));
     let done = false;
     const finish = (save: boolean) => {
       if (done) return;
@@ -884,9 +870,7 @@ export class TodoDetail {
     if (this.viewer === null || images.length === 0) return null;
     const index = Math.max(0, Math.min(this.viewer, images.length - 1));
     const doc = images[index];
-    const wrap = todoEl("div", "todo-viewer");
-    wrap.setAttribute("role", "dialog");
-    wrap.setAttribute("aria-label", l10n.t("Image {0} of {1}", index + 1, images.length));
+    const wrap = labelledElement("div", "todo-viewer", "dialog", l10n.t("Image {0} of {1}", index + 1, images.length));
     wrap.tabIndex = -1;
     const go = (step: number, keepFocus = false) => {
       this.viewer = (index + step + images.length) % images.length;

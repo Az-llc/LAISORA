@@ -38,6 +38,7 @@
   "config.laisora.welcome.showNews.description": "新しい会話に、この版の LAISORA のお知らせ（新機能と追加された設定）を閉じるまで表示します。",
   "config.laisora.welcome.showTips.description": "新しい会話に、LAISORA の使い方のヒントを 1 つ表示します。新しい会話を開くたびに次のヒントを出します。",
   "config.laisora.editSummary.enabled.description": "各返信の終わりに、そのターンで Claude が編集したファイルと追加・削除した行数を表示します。ファイルをクリックすると、ターンの前と後を比較できます。",
+  "config.laisora.replyFigures.enabled.description": "（ベータ）Claude の返答のうち、状態の一覧・変更前後・選択肢の比較・手順の流れの書き方をした箇条書きと表を図で描きます。返答の文字とコピーの中身は変わりません。",
   "config.laisora.handoff.auto.enabled.description": "会話が手番を終えて待ちになったとき、コンテキストの量が laisora.handoff.auto.mode で決めた閾値に達していれば、新しい会話へ自動で引き継ぎます。背景の担当・背景のコマンド・外部の実行が動いておらず、送信待ちの発言が無く、入力欄が空のときだけ始め、1 つの会話で 1 回までです。",
   "config.laisora.handoff.auto.mode.description": "自動の引き継ぎを始めるコンテキストの量の決め方です。",
   "config.laisora.handoff.auto.mode.ratio": "Claude Code が会話を自動で compact する量の laisora.handoff.auto.percent %（70 なら 70%）の量。",

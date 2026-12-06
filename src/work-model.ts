@@ -13,6 +13,8 @@ import { redactAbsolutePaths, redactOptional } from "./path-redaction";
 import { planStepKey, planWorkTaskKey, TASK_KEY_PREFIX, TASK_PENDING_KEY_PREFIX, TODO_KEY_PREFIX } from "./plan-steps";
 import { childActivity, childUsageCounts, descendantStopAt, isChildCall, launchedUnder, launcherOwning, resumedRunStop, unfinishedCallEnd, closeRun, currentRunStart, delegationRuns, insertSpan, measureSpans, runElapsedMs, runEnd, unionSpans,
   moreRuns, type ChildTranscriptSpan, type RecordedRuns, type RunStop, type Span } from "./spans";
+import { isObjectRecord } from "./object-record";
+import { capOldest } from "./evict-oldest";
 
 export const MAX_PHASES = 256;
 
@@ -368,10 +370,9 @@ function reconcileRequestCommands(d: Draft, turnId: string, text: string): void 
       previous.failCount += current.failCount;
       previous.incomplete ||= current.incomplete;
       previous.revision = d.next.revision;
-      if (previous.turnIds.length > MAX_PHASE_REFS) {
-        previous.incomplete = true;
-        previous.turnIds = previous.turnIds.slice(-MAX_PHASE_REFS);
-      }
+      const turnRefs = capOldest(previous.turnIds, MAX_PHASE_REFS);
+      if (turnRefs.dropped > 0) previous.incomplete = true;
+      previous.turnIds = turnRefs.items;
     } else {
       merged.push({ ...current, number: String(offset + merged.length + 1).padStart(2, "0") });
     }
@@ -505,8 +506,8 @@ export function createWorkModelState(): WorkModelState {
 function parseToolInput(text: string): Record<string, unknown> | null {
   try {
     const parsed: unknown = JSON.parse(text);
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return null;
-    return parsed as Record<string, unknown>;
+    if (!isObjectRecord(parsed)) return null;
+    return parsed;
   } catch {
     return null;
   }
@@ -654,6 +655,17 @@ function beginDraft(previousState: WorkModelState): Draft {
   };
 }
 
+type DraftCopyFlag = { [K in keyof Draft]: Draft[K] extends boolean ? K : never }[keyof Draft];
+
+function draftField<K extends keyof WorkModelState>(d: Draft, field: K, flag: DraftCopyFlag,
+  copy: (value: WorkModelState[K]) => WorkModelState[K]): WorkModelState[K] {
+  if (!d[flag]) {
+    d.next[field] = copy(d.next[field]);
+    d[flag] = true;
+  }
+  return d.next[field];
+}
+
 function withoutKey<T>(source: Record<string, T>, omitted: string): Record<string, T> {
   const target: Record<string, T> = {};
   for (const key in source) {
@@ -694,11 +706,7 @@ function findSegment(state: WorkModelState, segmentId: string | undefined): Work
 }
 
 function draftPhases(d: Draft): WorkPhase[] {
-  if (!d.phasesCopied) {
-    d.next.phases = d.next.phases.slice();
-    d.phasesCopied = true;
-  }
-  return d.next.phases;
+  return draftField(d, "phases", "phasesCopied", (value) => value.slice());
 }
 
 function draftPhase(d: Draft, phaseId: string | undefined): WorkPhase | undefined {
@@ -733,11 +741,7 @@ function draftAgent(d: Draft, phase: WorkPhase, agentId: string | undefined): Wo
 }
 
 function draftSegments(d: Draft): WorkSegment[] {
-  if (!d.segmentsCopied) {
-    d.next.segments = d.next.segments.slice();
-    d.segmentsCopied = true;
-  }
-  return d.next.segments;
+  return draftField(d, "segments", "segmentsCopied", (value) => value.slice());
 }
 
 function draftSegment(d: Draft, segmentId: string | undefined): WorkSegment | undefined {
@@ -757,11 +761,7 @@ function draftSegment(d: Draft, segmentId: string | undefined): WorkSegment | un
 }
 
 function draftTasks(d: Draft): WorkTask[] {
-  if (!d.tasksCopied) {
-    d.next.tasks = d.next.tasks.slice();
-    d.tasksCopied = true;
-  }
-  return d.next.tasks;
+  return draftField(d, "tasks", "tasksCopied", (value) => value.slice());
 }
 
 function draftTask(d: Draft, taskKey: string | undefined): WorkTask | undefined {
@@ -777,11 +777,7 @@ function draftTask(d: Draft, taskKey: string | undefined): WorkTask | undefined 
 }
 
 function draftPlacementIndex(d: Draft): ToolPlacementIndex {
-  if (!d.placementsCopied) {
-    d.next.toolPlacements = { buckets: d.next.toolPlacements.buckets.slice(), size: d.next.toolPlacements.size };
-    d.placementsCopied = true;
-  }
-  return d.next.toolPlacements;
+  return draftField(d, "toolPlacements", "placementsCopied", (value) => ({ buckets: value.buckets.slice(), size: value.size }));
 }
 
 function draftBucket(d: Draft, bucket: number): Record<string, WorkTool> {
@@ -802,43 +798,23 @@ function draftPlacement(d: Draft, toolUseId: string): WorkTool | undefined {
 }
 
 function draftApprovals(d: Draft): Record<string, PhaseRef> {
-  if (!d.approvalsCopied) {
-    d.next.approvalPlacements = { ...d.next.approvalPlacements };
-    d.approvalsCopied = true;
-  }
-  return d.next.approvalPlacements;
+  return draftField(d, "approvalPlacements", "approvalsCopied", (value) => ({ ...value }));
 }
 
 function draftPhaseByTaskKey(d: Draft): Record<string, string> {
-  if (!d.phaseByTaskKeyCopied) {
-    d.next.phaseByTaskKey = { ...d.next.phaseByTaskKey };
-    d.phaseByTaskKeyCopied = true;
-  }
-  return d.next.phaseByTaskKey;
+  return draftField(d, "phaseByTaskKey", "phaseByTaskKeyCopied", (value) => ({ ...value }));
 }
 
 function draftRunningAgents(d: Draft): string[] {
-  if (!d.runningAgentsCopied) {
-    d.next.runningAgentToolUseIds = d.next.runningAgentToolUseIds.slice();
-    d.runningAgentsCopied = true;
-  }
-  return d.next.runningAgentToolUseIds;
+  return draftField(d, "runningAgentToolUseIds", "runningAgentsCopied", (value) => value.slice());
 }
 
 function draftRunningTools(d: Draft): string[] {
-  if (!d.runningToolsCopied) {
-    d.next.runningToolUseIds = d.next.runningToolUseIds.slice();
-    d.runningToolsCopied = true;
-  }
-  return d.next.runningToolUseIds;
+  return draftField(d, "runningToolUseIds", "runningToolsCopied", (value) => value.slice());
 }
 
 function draftBackgroundTasks(d: Draft): Record<string, BackgroundTaskEntry> {
-  if (!d.backgroundTasksCopied) {
-    d.next.backgroundTasks = { ...d.next.backgroundTasks };
-    d.backgroundTasksCopied = true;
-  }
-  return d.next.backgroundTasks;
+  return draftField(d, "backgroundTasks", "backgroundTasksCopied", (value) => ({ ...value }));
 }
 
 function draftRollup(d: Draft): WorkRollup | undefined {
@@ -852,17 +828,20 @@ function draftRollup(d: Draft): WorkRollup | undefined {
 }
 
 function draftCoverage(d: Draft): WorkCoverage {
-  if (!d.coverageCopied) {
-    d.next.coverage = { ...d.next.coverage };
-    d.coverageCopied = true;
-  }
-  return d.next.coverage;
+  return draftField(d, "coverage", "coverageCopied", (value) => ({ ...value }));
+}
+
+type CoverageCount = { [K in keyof WorkCoverage]-?: WorkCoverage[K] extends number | undefined ? K : never }[keyof WorkCoverage];
+
+function addCoverageCount(d: Draft, key: CoverageCount, amount = 1): void {
+  const coverage = draftCoverage(d);
+  coverage[key] = (coverage[key] ?? 0) + amount;
 }
 
 function markDetailsTruncated(d: Draft, omittedTools = 0): void {
   const coverage = draftCoverage(d);
   coverage.details = "prefix-truncated";
-  if (omittedTools > 0) coverage.omittedToolCount = (coverage.omittedToolCount ?? 0) + omittedTools;
+  if (omittedTools > 0) addCoverageCount(d, "omittedToolCount", omittedTools);
 }
 
 function markSummaryTruncated(d: Draft): void {
@@ -952,8 +931,8 @@ function parseTodoIntent(input: Record<string, unknown>): TaskIntent | undefined
   if (!Array.isArray(todos)) return undefined;
   const items: Omit<TodoIntentItem, "taskKey">[] = [];
   for (const raw of todos) {
-    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
-    const item = raw as Record<string, unknown>;
+    if (!isObjectRecord(raw)) return undefined;
+    const item = raw;
     const content = readString(item, "content");
     const status = readTaskStatus(item.status);
     if (content === undefined || status === undefined) return undefined;
@@ -1510,8 +1489,7 @@ function evictOldestPlacement(d: Draft): void {
     const taskId = victim.background.taskId;
     const entry = d.next.backgroundTasks[taskId];
     if (entry !== undefined && entry.terminal === undefined) {
-      const coverage = draftCoverage(d);
-      coverage.untrackedBackgroundCount = (coverage.untrackedBackgroundCount ?? 0) + 1;
+      addCoverageCount(d, "untrackedBackgroundCount");
       if (victim.agentId === undefined && victim.stale !== true) {
         const target = draftTotals(d, victim.phaseRef);
         if (target) target.totals.backgroundRunningCount = Math.max(0, (target.totals.backgroundRunningCount ?? 0) - 1);
@@ -1615,8 +1593,7 @@ function handleToolStart(d: Draft, e: ToolStartedSignal): void {
     }
     d.next.unparsedInputCount++;
     markSummaryTruncated(d);
-    const coverage = draftCoverage(d);
-    coverage.unparsedTaskInputCount = (coverage.unparsedTaskInputCount ?? 0) + 1;
+    addCoverageCount(d, "unparsedTaskInputCount");
   }
   const state = d.next;
   const operation = classifyOperation(e);
@@ -1902,8 +1879,7 @@ function reopenBackground(d: Draft, taskId: string, timestamp: number): void {
   if (entry.kind !== "agent") return;
   const placement = draftPlacement(d, entry.toolUseId);
   if (!placement) {
-    const coverage = draftCoverage(d);
-    coverage.untrackedBackgroundCount = (coverage.untrackedBackgroundCount ?? 0) + 1;
+    addCoverageCount(d, "untrackedBackgroundCount");
     return;
   }
   draftBackgroundTasks(d)[taskId] = { toolUseId: entry.toolUseId, kind: entry.kind };
@@ -2398,8 +2374,7 @@ function untrackApproval(d: Draft, requestId: string): void {
   const evicted = draftTotals(d, phaseRef);
   if (evicted) evicted.totals.pendingApprovalCount--;
   markDetailsTruncated(d);
-  const coverage = draftCoverage(d);
-  coverage.untrackedApprovalCount = (coverage.untrackedApprovalCount ?? 0) + 1;
+  addCoverageCount(d, "untrackedApprovalCount");
 }
 
 function handleApprovalRequest(d: Draft, e: Extract<NormalizedEvent, { kind: "approval_request" }>): void {

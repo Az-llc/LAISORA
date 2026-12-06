@@ -57,18 +57,26 @@ import { WORK_STAGE_ENABLED_SETTING, workStageCastSettingKey, workStageChoices, 
 import { workStageCastOf, workStageCastWrite, type WorkStageCast, type WorkStageCastSetting } from "./work-stage-cast";
 import { todoFeatureEnabled } from "./todo-surface";
 import { EDIT_SUMMARY_SETTING } from "./edit-summary";
+import { replyShapeStatus } from "./reply-shape-host";
 import { REMOTE_CONTROL_CARD_SETTING } from "./remote-control";
 import { IMPROVEMENT_MENU_SETTING } from "./improvement-brief";
 import { GUARD_ENABLED_SETTING, MEMORY_BLOCK_PROJECT_TYPE_SETTING, placementOf, placementSettingsOf } from "./placement-line";
 import { welcomeNews, welcomeTips } from "./welcome-content";
 import { laterWelcomeVersion, nextWelcomeTip, welcomeNewsVersion } from "./welcome-rules";
+import { enabledUnlessFalse } from "./setting-enabled";
 
 export function editSummarySettingEnabled(): boolean {
   return getLaisoraConfiguration().get<boolean>(EDIT_SUMMARY_SETTING) === true;
 }
 
+export const REPLY_FIGURES_SETTING = "replyFigures.enabled";
+
+export function replyFiguresEnabled(): boolean {
+  return getLaisoraConfiguration().get<boolean>(REPLY_FIGURES_SETTING) === true;
+}
+
 export function improvementMenuEnabled(): boolean {
-  return getLaisoraConfiguration().get<boolean>(IMPROVEMENT_MENU_SETTING) !== false;
+  return enabledUnlessFalse(getLaisoraConfiguration().get<boolean>(IMPROVEMENT_MENU_SETTING));
 }
 
 function workStageEnabled(): boolean {
@@ -82,7 +90,7 @@ function workStageCast(): WorkStageCast {
 }
 
 export function remoteControlCardEnabled(): boolean {
-  return getLaisoraConfiguration().get<boolean>(REMOTE_CONTROL_CARD_SETTING) !== false;
+  return enabledUnlessFalse(getLaisoraConfiguration().get<boolean>(REMOTE_CONTROL_CARD_SETTING));
 }
 
 export function waitNotifyGate(): WaitNotifyGate {
@@ -112,7 +120,7 @@ export function welcomeSettingChanged(affects: (key: string) => boolean): boolea
 
 export function welcomeSettings(): WelcomeSettings {
   const cfg = getLaisoraConfiguration();
-  return { showNews: cfg.get<boolean>(WELCOME_SETTING_KEYS.showNews) !== false, showTips: cfg.get<boolean>(WELCOME_SETTING_KEYS.showTips) !== false };
+  return { showNews: enabledUnlessFalse(cfg.get<boolean>(WELCOME_SETTING_KEYS.showNews)), showTips: enabledUnlessFalse(cfg.get<boolean>(WELCOME_SETTING_KEYS.showTips)) };
 }
 
 function dismissedNewsVersion(): string | undefined {
@@ -185,6 +193,7 @@ export function userSettingsMessage(): Extract<HostToWebview, { type: "userSetti
     composerSendKey: normalizeComposerSendKey(getLaisoraConfiguration().get<string>("composer.sendKey")!),
     askQualityCheck: getLaisoraConfiguration().get<boolean>("claude.askQualityCheck") === true,
     editSummaryEnabled: editSummarySettingEnabled(),
+    replyFiguresEnabled: replyFiguresEnabled(),
     remoteControlCard: remoteControlCardEnabled(),
     waitNotify: waitNotifySettings().enabled,
     improvementMenu: improvementMenuEnabled(),
@@ -358,6 +367,8 @@ export function settingsStateMessage(): Extract<HostToSettingsPage, { type: "set
     ...(workStagePresent() ? { workStage: { enabled: workStageEnabled(), cast: workStageCast(), characters: [...workStageChoices().characters], rooms: [...workStageChoices().rooms] } } : {}),
     reloadNeeded: settingsReloadNeeded(cfg),
     editSummaryEnabled: editSummarySettingEnabled(),
+    replyFiguresEnabled: replyFiguresEnabled(),
+    replyShape: replyShapeStatus(),
     remoteControlCard: remoteControlCardEnabled(),
     improvementMenu: improvementMenuEnabled(),
     welcome: welcomeSettings(),
@@ -376,16 +387,16 @@ export function settingsStateMessage(): Extract<HostToSettingsPage, { type: "set
     transcriptRetentionFallback: transcriptRetentionFallback(cfg.get<string[]>("claude.settingSources")!, claudeCodeSettings.cleanupPeriodDays),
     initialModel: cfg.get<string>("claude.initialModel")!.trim(),
     autoContinueAtUsageLimit: claudeCodeSettings.autoContinueAtUsageLimit !== false,
-    fileLinkInstruction: cfg.get<boolean>(FILE_LINK_SETTING_KEYS.fileLinkInstruction)! !== false,
-    planInstruction: cfg.get<boolean>(FILE_LINK_SETTING_KEYS.planInstruction)! !== false,
+    fileLinkInstruction: enabledUnlessFalse(cfg.get<boolean>(FILE_LINK_SETTING_KEYS.fileLinkInstruction)),
+    planInstruction: enabledUnlessFalse(cfg.get<boolean>(FILE_LINK_SETTING_KEYS.planInstruction)),
     closingSummary: closingSummaryEnabled((key) => cfg.get<unknown>(key)),
     chromeIntegration: chromeIntegrationEnabled((key) => cfg.get<unknown>(key)),
     mcpElicitation: mcpElicitationEnabled((key) => cfg.get<unknown>(key)),
     writesLostNotice: writesLostNoticeOn(),
-    revealInExplorer: cfg.get<boolean>(FILE_LINK_SETTING_KEYS.revealInExplorer)! !== false,
+    revealInExplorer: enabledUnlessFalse(cfg.get<boolean>(FILE_LINK_SETTING_KEYS.revealInExplorer)),
     allowOutsideWorkspace: cfg.get<boolean>(FILE_LINK_SETTING_KEYS.allowOutsideWorkspace)! === true,
-    confirmOutsideWorkspace: cfg.get<boolean>(FILE_LINK_SETTING_KEYS.confirmOutsideWorkspace)! !== false,
-    openOutsideReadOnly: cfg.get<boolean>(FILE_LINK_SETTING_KEYS.openOutsideReadOnly)! !== false,
+    confirmOutsideWorkspace: enabledUnlessFalse(cfg.get<boolean>(FILE_LINK_SETTING_KEYS.confirmOutsideWorkspace)),
+    openOutsideReadOnly: enabledUnlessFalse(cfg.get<boolean>(FILE_LINK_SETTING_KEYS.openOutsideReadOnly)),
   };
 }
 
@@ -486,6 +497,10 @@ export async function writeWorkStageCastSetting(setting: WorkStageCastSetting, v
 
 export async function writeEditSummaryEnabled(enabled: boolean): Promise<SettingWriteFailure | undefined> {
   return updateUserSetting(EDIT_SUMMARY_SETTING, enabled);
+}
+
+export async function writeReplyFiguresEnabled(enabled: boolean): Promise<SettingWriteFailure | undefined> {
+  return updateUserSetting(REPLY_FIGURES_SETTING, enabled);
 }
 
 export async function writeImprovementMenu(enabled: boolean): Promise<SettingWriteFailure | undefined> {

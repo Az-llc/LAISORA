@@ -12,6 +12,7 @@ import { redactAbsolutePaths } from "./path-redaction";
 import { isRejectedBeforeRun } from "./tool-result-signals";
 import { createTimeBucketState, foldTimeBuckets, type TimeBucketState } from "./time-buckets";
 import { createExecLogMarkState, foldExecLogMarks, type ExecLogMarkState } from "./exec-log-marks";
+import { capOldest } from "./evict-oldest";
 
 export const MAX_TODO_TRANSITIONS = 2000;
 export const MAX_PROGRESS_TRANSITIONS = 2000;
@@ -316,12 +317,7 @@ function applyIntentAtFinish(
     }
   }
 
-  let todoTransitions = [...index.todoTransitions, ...newTransitions];
-  let droppedTodo = 0;
-  if (todoTransitions.length > MAX_TODO_TRANSITIONS) {
-    droppedTodo = todoTransitions.length - MAX_TODO_TRANSITIONS;
-    todoTransitions = todoTransitions.slice(droppedTodo);
-  }
+  const { items: todoTransitions, dropped: droppedTodo } = capOldest([...index.todoTransitions, ...newTransitions], MAX_TODO_TRANSITIONS);
   const pendingIntents = { ...index.pendingIntents };
   delete pendingIntents[toolUseId];
 
@@ -371,10 +367,7 @@ function nextOpenSidechain(
 ): readonly string[] {
   if (event.kind === "tool_call_started") {
     if (!isChildCall(event.parentToolUseId) || open.includes(event.toolUseId)) return open;
-    const added = [...open, event.toolUseId];
-    return added.length > MAX_OPEN_SIDECHAIN_TOOLS
-      ? added.slice(added.length - MAX_OPEN_SIDECHAIN_TOOLS)
-      : added;
+    return capOldest([...open, event.toolUseId], MAX_OPEN_SIDECHAIN_TOOLS).items;
   }
   if (event.kind === "tool_call_finished") {
     const i = open.indexOf(event.toolUseId);
@@ -456,14 +449,10 @@ function foldGapScan(
   }
 
   if (recorded === undefined) return { ...index, gapScan: nextScan };
-  let longGaps = [...index.longGaps, recorded];
+  const allGaps = [...index.longGaps, recorded];
+  const { items: longGaps, dropped: droppedCount } = capOldest(allGaps, MAX_LONG_GAPS);
   let droppedMs = 0;
-  let droppedCount = 0;
-  if (longGaps.length > MAX_LONG_GAPS) {
-    droppedCount = longGaps.length - MAX_LONG_GAPS;
-    for (let i = 0; i < droppedCount; i++) droppedMs += longGaps[i].durationMs;
-    longGaps = longGaps.slice(droppedCount);
-  }
+  for (let i = 0; i < droppedCount; i++) droppedMs += allGaps[i].durationMs;
   return {
     ...index,
     longGaps,
@@ -558,10 +547,7 @@ function foldEvidenceBody(
     if (isPureCommandWrapper(event.text)) {
       return index;
     }
-    let humanMessageTimes = [...index.humanMessageTimes, event.timestamp];
-    if (humanMessageTimes.length > MAX_HUMAN_MESSAGE_TIMES) {
-      humanMessageTimes = humanMessageTimes.slice(humanMessageTimes.length - MAX_HUMAN_MESSAGE_TIMES);
-    }
+    const humanMessageTimes = capOldest([...index.humanMessageTimes, event.timestamp], MAX_HUMAN_MESSAGE_TIMES).items;
     let firstHumanMessageLine = index.firstHumanMessageLine;
     let firstHumanMessageText = index.firstHumanMessageText;
     let firstHumanMessageUuid = index.firstHumanMessageUuid;
@@ -655,27 +641,9 @@ function foldEvidenceBody(
   }
 
   const todoTransitions = index.todoTransitions;
-  let delegations = newDelegation ? [...index.delegations, newDelegation] : index.delegations;
-  let artifactAccesses = [...index.artifactAccesses, ...newArtifactAccesses];
-  let effectGaps = [...index.effectGaps, ...newEffectGaps];
-
-  let droppedDelegations = 0;
-  if (delegations.length > MAX_DELEGATIONS) {
-    droppedDelegations = delegations.length - MAX_DELEGATIONS;
-    delegations = delegations.slice(droppedDelegations);
-  }
-
-  let droppedArtifacts = 0;
-  if (artifactAccesses.length > MAX_ARTIFACT_ACCESSES) {
-    droppedArtifacts = artifactAccesses.length - MAX_ARTIFACT_ACCESSES;
-    artifactAccesses = artifactAccesses.slice(droppedArtifacts);
-  }
-
-  let droppedGaps = 0;
-  if (effectGaps.length > MAX_EFFECT_GAPS) {
-    droppedGaps = effectGaps.length - MAX_EFFECT_GAPS;
-    effectGaps = effectGaps.slice(droppedGaps);
-  }
+  const { items: delegations, dropped: droppedDelegations } = capOldest(newDelegation ? [...index.delegations, newDelegation] : index.delegations, MAX_DELEGATIONS);
+  const { items: artifactAccesses, dropped: droppedArtifacts } = capOldest([...index.artifactAccesses, ...newArtifactAccesses], MAX_ARTIFACT_ACCESSES);
+  const { items: effectGaps, dropped: droppedGaps } = capOldest([...index.effectGaps, ...newEffectGaps], MAX_EFFECT_GAPS);
 
   const coverage: EvidenceCoverage = {
     todoTransitions: index.coverage.todoTransitions,
@@ -714,10 +682,7 @@ function foldEvidenceBody(
         ...(pe.evidence !== undefined ? { evidenceDecl: pe.evidence } : {}),
         ...(pe.next !== undefined ? { next: pe.next } : {}),
       };
-      progressTransitions = [...progressTransitions, rec];
-      if (progressTransitions.length > MAX_PROGRESS_TRANSITIONS) {
-        progressTransitions = progressTransitions.slice(progressTransitions.length - MAX_PROGRESS_TRANSITIONS);
-      }
+      progressTransitions = capOldest([...progressTransitions, rec], MAX_PROGRESS_TRANSITIONS).items;
     }
   }
 

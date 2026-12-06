@@ -56,8 +56,9 @@ import {
 import { parseTodoDate, todoDatePresets } from "./todo-quick";
 import { blankTodoSheetDraft, TodoAddSheet, type TodoSheetDraft } from "./todo-sheet";
 import { MARKS } from "./marks";
-import { element as el } from "./element";
+import { element as el, buttonElement, decorativeIcon, labelledElement, textInput } from "./element";
 import { todoGroupLabel } from "../todo-labels";
+import { listenerSet } from "../listener-set";
 
 export interface TodoViewState {
   readonly shown?: boolean;
@@ -136,7 +137,7 @@ export class TodoTab {
   private colors = new Map<string, number>();
   private groupFolders = new Map<string, readonly string[]>();
   private groupAliases = new Map<string, readonly { readonly words: string; readonly parentId?: string }[]>();
-  private readonly listeners = new Set<() => void>();
+  private readonly listeners = listenerSet();
   private seq = -1;
   private unreadable = false;
   private enabledNow = false;
@@ -224,8 +225,7 @@ export class TodoTab {
     this.tabCountEl = el("span", "tab-todo-count");
     this.tabFreshEl = el("span", "tab-todo-fresh");
     this.tabFreshEl.hidden = true;
-    const tabIcon = el("span", "l-icon l-icon-checklist tab-todo-icon");
-    tabIcon.setAttribute("aria-hidden", "true");
+    const tabIcon = decorativeIcon("checklist", "tab-todo-icon");
     this.tabBtn.prepend(tabIcon);
     this.tabBtn.append(this.tabCountEl, this.tabFreshEl);
     this.tabBtn.setAttribute("role", "tab");
@@ -250,8 +250,7 @@ export class TodoTab {
     this.pane.tabIndex = -1;
     const head = el("header", "todo-head");
     this.whereEl = el("h2", "todo-where");
-    this.filterBtn = el("button", "todo-filter-btn");
-    this.filterBtn.type = "button";
+    this.filterBtn = buttonElement("todo-filter-btn");
     this.filterBtn.dataset.focusKey = "filter";
     this.filterBtn.setAttribute("aria-haspopup", "menu");
     this.filterBtn.setAttribute("aria-expanded", "false");
@@ -265,9 +264,7 @@ export class TodoTab {
     this.filterBtn.addEventListener("keydown", (e) => {
       if (e.key === "ArrowDown" && !this.menuOpen()) { e.preventDefault(); this.openMenu(); }
     });
-    this.menuEl = el("div", "todo-menu");
-    this.menuEl.setAttribute("role", "menu");
-    this.menuEl.setAttribute("aria-label", l10n.t("Filter"));
+    this.menuEl = labelledElement("div", "todo-menu", "menu", l10n.t("Filter"));
     this.menuEl.hidden = true;
     this.menuEl.addEventListener("keydown", (e) => this.onMenuKey(e));
     this.youCountEl = todoButton("todo-you-count", "", () => this.setAskOnly(!this.askOnly));
@@ -285,9 +282,7 @@ export class TodoTab {
     this.historyCloseBtn = todoCloseButton(() => this.setMode("list"));
     this.historyCloseBtn.dataset.focusKey = "history";
     this.historyCloseBtn.hidden = true;
-    this.historyTabsEl = el("div", "todo-history-tabs");
-    this.historyTabsEl.setAttribute("role", "tablist");
-    this.historyTabsEl.setAttribute("aria-label", l10n.t("History"));
+    this.historyTabsEl = labelledElement("div", "todo-history-tabs", "tablist", l10n.t("History"));
     const addBtn = todoMenuToggle("todo-add-btn", l10n.t("Add an item"), button => openTodoMenu(button, [
       { label: l10n.t("New task"), run: () => this.openSheet(blankTodoSheetDraft({ group: this.defaultGroup() })) },
       { label: l10n.t("New group"), run: () => this.createGroup() },
@@ -302,9 +297,7 @@ export class TodoTab {
     this.draftEl = el("div", "todo-notice todo-draft");
     this.draftEl.setAttribute("role", "status");
     this.draftEl.hidden = true;
-    this.selectionEl = el("div", "todo-selbar");
-    this.selectionEl.setAttribute("role", "toolbar");
-    this.selectionEl.setAttribute("aria-label", l10n.t("Selected items"));
+    this.selectionEl = labelledElement("div", "todo-selbar", "toolbar", l10n.t("Selected items"));
     this.selectionEl.hidden = true;
     this.sheet = new TodoAddSheet({
       items: () => this.itemsNow,
@@ -391,7 +384,7 @@ export class TodoTab {
   declineSplit(itemId: string): void {
     this.splitDeclinedNow.add(itemId);
     this.hooks.changed();
-    for (const listener of this.listeners) listener();
+    this.listeners.notify();
   }
 
   attention(scope: ReadonlySet<string> | null): TodoAttention {
@@ -403,7 +396,7 @@ export class TodoTab {
   }
 
   onChange(listener: () => void): void {
-    this.listeners.add(listener);
+    this.listeners.subscribe(listener);
   }
 
   edit(edit: TodoEdit): void {
@@ -471,7 +464,7 @@ export class TodoTab {
     this.staleBtn.hidden = this.staleRows.length === 0;
     this.staleBtn.textContent = l10n.t("Mark the old questions done ({0})", this.staleRows.length);
     this.typing.update();
-    for (const listener of this.listeners) listener();
+    this.listeners.notify();
   }
 
   private setAskOnly(on: boolean): void {
@@ -589,7 +582,7 @@ export class TodoTab {
       this.youCountEl.hidden = true;
       this.tabBtn.remove();
       this.pane.remove();
-      for (const listener of this.listeners) listener();
+      this.listeners.notify();
       return { restoreShown };
     }
     this.enabledNow = true;
@@ -688,8 +681,7 @@ export class TodoTab {
   }
 
   private buildSearch(): void {
-    const icon = el("span", "l-icon l-icon-search");
-    icon.setAttribute("aria-hidden", "true");
+    const icon = decorativeIcon("search");
     this.searchInput.type = "search";
     this.searchInput.spellcheck = false;
     this.searchInput.autocomplete = "off";
@@ -814,9 +806,7 @@ export class TodoTab {
       return node;
     };
     const set = (label: string, chips: HTMLElement[]) => {
-      const box = el("span", "todo-chip-set");
-      box.setAttribute("role", "radiogroup");
-      box.setAttribute("aria-label", label);
+      const box = labelledElement("span", "todo-chip-set", "radiogroup", label);
       box.append(...chips);
       return box;
     };
@@ -1175,8 +1165,7 @@ export class TodoTab {
     const unseen = history ? 0 : this.claudeRecent.filter(at => at > since).length;
     this.historyBtn.hidden = history;
     this.historyCloseBtn.hidden = !history;
-    const icon = el("span", "l-icon l-icon-history");
-    icon.setAttribute("aria-hidden", "true");
+    const icon = decorativeIcon("history");
     const label = unseen > 0 ? l10n.t("Claude's changes and deleted items · {0} new from Claude", unseen) : l10n.t("Claude's changes and deleted items");
     this.historyBtn.replaceChildren(icon, ...(unseen > 0 ? [el("span", "todo-history-badge", String(unseen))] : []));
     this.historyBtn.title = label;
@@ -1238,15 +1227,9 @@ export class TodoTab {
     const row = el("div", "todo-row todo-inline");
     row.setAttribute("role", "listitem");
     row.style.setProperty("--todo-depth", String(depth));
-    const input = el("input", "todo-inline-in");
-    input.type = "text";
+    const input = textInput("todo-inline-in", { maxLength: TODO_TITLE_MAX, placeholder: todoNewTitlePlaceholder(), label: l10n.t("New item title"), autocomplete: "off" });
     input.value = slot.text;
-    input.maxLength = TODO_TITLE_MAX;
-    input.spellcheck = false;
-    input.autocomplete = "off";
     input.dataset.focusKey = "inline";
-    input.placeholder = todoNewTitlePlaceholder();
-    input.setAttribute("aria-label", l10n.t("New item title"));
     input.addEventListener("input", () => { slot.text = input.value; });
     input.addEventListener("keydown", (e) => {
       e.stopPropagation();
@@ -1285,8 +1268,7 @@ export class TodoTab {
   }
 
   private menuItem(key: string, label: string, checked: boolean, run: () => void, options: { color?: number | null; hint?: string } = {}): HTMLButtonElement {
-    const node = el("button", "todo-menu-item");
-    node.type = "button";
+    const node = buttonElement("todo-menu-item");
     node.dataset.focusKey = key;
     node.setAttribute("role", "menuitemradio");
     node.setAttribute("aria-checked", checked ? "true" : "false");
@@ -1309,9 +1291,7 @@ export class TodoTab {
   private menuSection(heading: string, label: string, items: HTMLElement[]): HTMLElement[] {
     const head = el("div", "todo-menu-head", heading);
     head.setAttribute("aria-hidden", "true");
-    const box = el("div", "todo-menu-group");
-    box.setAttribute("role", "group");
-    box.setAttribute("aria-label", label);
+    const box = labelledElement("div", "todo-menu-group", "group", label);
     box.append(...items);
     return [head, box];
   }

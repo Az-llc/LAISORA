@@ -18,6 +18,10 @@ export interface WelcomeUiNames { menuGlyph: string; handoffItem: string; appear
 
 export function welcomeNews(): Readonly<Record<string, readonly WelcomeNewsItem[]>> {
   return {
+    "1.21.0": [
+      { kind: "new", text: l10n.t("Beta: reply figures draw status lists, before-and-after lists, comparison tables and lists of steps in Claude's replies as figures. It is turned off at first; turn it on in the Chat section of the LAISORA settings.") },
+      { kind: "new", text: l10n.t("Beta: a button in the Chat section of the LAISORA settings installs LAISORA's reply shape as your Claude Code output style, and removes it.") },
+    ],
     "1.20.1": [
       { kind: "new", text: l10n.t("A message can carry as many images as the Claude API accepts, instead of four. An image the API would refuse is turned away when you attach it, with the reason.") },
     ],

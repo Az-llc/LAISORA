@@ -45,7 +45,8 @@ import {
   type HeldForkTabEvent,
 } from "./handoff-runner";
 import { globalStorageRoot, handoffContextUsage, handoffFs, handoffPersist, handoffRegistry, readHandoffRecords } from "./handoff-wiring";
-import { asObject, foldLegacyEntries, isStateFileId, usedSessionFiles, type UsedSessionStore } from "./state-files";
+import { foldLegacyEntries, isStateFileId, usedSessionFiles, type UsedSessionStore } from "./state-files";
+import { asObjectRecord } from "./object-record";
 import { openResumedSession, readRecordedSessionCwd } from "./resume-hydration";
 import { normalizeTitleValue } from "./session-display-title";
 import { sessionRecordId } from "./session-record";
@@ -54,6 +55,7 @@ import { SESSION_RESOLVE_BATCH, candidatePathIndex, displayTitleFromSummary, ran
 import { reorderSessionTabs, type SessionStore } from "./store-surfaces";
 import { postTodoSnapshot } from "./todo-surface";
 import { judgeTranscriptWriteLock, transcriptWriteLockedAt } from "./transcript-write-lock";
+import { enabledUnlessFalse } from "./setting-enabled";
 
 function warnImageOpenFailed(): void {
   void vscode.window.showWarningMessage(l10n.t("LAISORA: Could not open the image."));
@@ -86,7 +88,7 @@ async function foldLegacyUsedSessions(): Promise<void> {
   const legacy = handoffPersist();
   const stored = legacy.get(USED_SESSIONS_KEY);
   if (stored === undefined) return;
-  const sessionIds = Object.keys(asObject(stored) ?? {}).filter(isStateFileId);
+  const sessionIds = Object.keys(asObjectRecord(stored) ?? {}).filter(isStateFileId);
   await foldLegacyEntries(legacy, USED_SESSIONS_KEY, sessionIds, (sessionId) => usedSessions().add(sessionId), (sessionId, error) =>
     output.appendLine(`[history] Could not move a LAISORA session index entry to its file: ${sessionId}: ${errText(error)}`),
   LEGACY_USED_SESSIONS_FOLD_PARALLEL);
@@ -115,7 +117,7 @@ export interface PersistedOpenTab {
 
 export function restoreTabsOnStartupEnabled(): boolean {
   try {
-    return getLaisoraConfiguration().get<boolean>("restoreTabsOnStartup")! !== false;
+    return enabledUnlessFalse(getLaisoraConfiguration().get<boolean>("restoreTabsOnStartup"));
   } catch {
     return true;
   }

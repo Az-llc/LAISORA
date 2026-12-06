@@ -1,5 +1,6 @@
 import { EMPTY_ASK_MARKS, type AskMarkEdit, type AskMarks, type AskMarksOrigin } from "../protocol";
 import { applyAskMarkEdit } from "../ask-mark-edits";
+import { listenerSet } from "../listener-set";
 import { vscode, type WebviewState } from "./dom";
 
 const CLIENT = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
@@ -11,18 +12,17 @@ export function askMarks(): AskMarks {
   return marks;
 }
 
-const elsewhereListeners = new Set<() => void>();
+const elsewhereListeners = listenerSet();
 
 export function onAskMarksFromElsewhere(listener: () => void): () => void {
-  elsewhereListeners.add(listener);
-  return () => elsewhereListeners.delete(listener);
+  return elsewhereListeners.subscribe(listener);
 }
 
 export function receiveAskMarks(host: AskMarks, origin?: AskMarksOrigin): void {
   const own = origin?.client === CLIENT;
   if (own) pending = pending.filter((entry) => entry.seq > origin.seq);
   marks = pending.reduce((next, entry) => applyAskMarkEdit(next, entry.edit), host);
-  if (!own) for (const listener of elsewhereListeners) listener();
+  if (!own) elsewhereListeners.notify();
 }
 
 export function editAskMarks(edit: AskMarkEdit): void {

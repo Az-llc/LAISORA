@@ -6,6 +6,7 @@ import { formatHandoffTime, formatHandoffTokens } from "./handoff-format";
 import { closingSummaryAfterHandoffOn, HANDOFF_AUTO_SETTING_KEYS, type HandoffAutoSettings } from "./protocol";
 import { closingSummaryInstruction } from "./closing-summary";
 import type { LaisoraInput } from "./laisora-input";
+import { isObjectRecord } from "./object-record";
 
 export const STEER_TAG = "laisora-steer";
 export const STEER_SCHEMA = "gs1";
@@ -72,10 +73,6 @@ export const STEER_LEVEL_BY_MODE: Record<SteeringEnvelopeMode, SteeringLevel> = 
 const OPEN_RE = new RegExp(`^<${STEER_TAG}(\\s[^>]*)?>`, "i");
 const VERSION_RE = /version\s*=\s*"([^"]*)"/i;
 const CLOSE_TAG = `</${STEER_TAG}>`;
-
-function isRecord(v: unknown): v is Record<string, unknown> {
-  return typeof v === "object" && v !== null && !Array.isArray(v);
-}
 
 const ROOT_KEYS = new Set(["schema", "mode", "level", "issuedAt", "trigger", "decision", "signals", "notice", "instruction"]);
 const NOTICE_KEYS: Record<HandoffNoticeFacts["reason"], Set<string>> = {
@@ -210,7 +207,7 @@ function isNonNegativeInteger(v: unknown): v is number {
 }
 
 function isHandoffNoticeFacts(v: unknown): v is HandoffNoticeFacts {
-  if (!isRecord(v) || (v.reason !== "size" && v.reason !== "cache_expiry")) return false;
+  if (!isObjectRecord(v) || (v.reason !== "size" && v.reason !== "cache_expiry")) return false;
   if (!hasOnlyKeys(v, NOTICE_KEYS[v.reason]) || !isNonNegativeInteger(v.totalTokens)) return false;
   if (v.todoItemId !== undefined && !(isTodoId(v.todoItemId) && NOTICE_ITEM_ID_RE.test(v.todoItemId))) return false;
   return v.reason === "size" ? isNonNegativeInteger(v.threshold) : isNonNegativeInteger(v.expiresAt);
@@ -241,7 +238,7 @@ export function parseSteeringEnvelope(text: string): SteeringParseResult {
   } catch {
     return { ok: false, reason: "invalid_json" };
   }
-  if (!isRecord(parsed) || parsed.schema !== STEER_SCHEMA) return { ok: false, reason: "schema_mismatch" };
+  if (!isObjectRecord(parsed) || parsed.schema !== STEER_SCHEMA) return { ok: false, reason: "schema_mismatch" };
   if (!hasOnlyKeys(parsed, ROOT_KEYS)) return { ok: false, reason: "unknown_field" };
   const mode = parsed.mode;
   const level = parsed.level;
@@ -250,7 +247,7 @@ export function parseSteeringEnvelope(text: string): SteeringParseResult {
   }
   if (STEER_LEVEL_BY_MODE[mode] !== level) return { ok: false, reason: "level_mode_mismatch" };
   const decision = parsed.decision;
-  if (!isRecord(decision)) return { ok: false, reason: "schema_mismatch" };
+  if (!isObjectRecord(decision)) return { ok: false, reason: "schema_mismatch" };
   if (!hasOnlyKeys(decision, DECISION_KEYS)) return { ok: false, reason: "unknown_field" };
   if (
     typeof decision.key !== "string" ||
@@ -291,7 +288,7 @@ export function parseSteeringEnvelope(text: string): SteeringParseResult {
     if (parsed.signals.length < 1 || parsed.signals.length > 20) {
       return { ok: false, reason: "schema_mismatch" };
     }
-    const signalIdList = parsed.signals.map((s) => (isRecord(s) && typeof s.signalId === "string" ? s.signalId : ""));
+    const signalIdList = parsed.signals.map((s) => (isObjectRecord(s) && typeof s.signalId === "string" ? s.signalId : ""));
     const uniqueSignalIds = new Set(signalIdList);
     if (uniqueSignalIds.size !== signalIdList.length) {
       return { ok: false, reason: "schema_mismatch" };
@@ -312,7 +309,7 @@ export function parseSteeringEnvelope(text: string): SteeringParseResult {
   }
   const decisionIds = new Set(decision.signalIds as unknown[]);
   for (const s of parsed.signals) {
-    if (!isRecord(s)) return { ok: false, reason: "schema_mismatch" };
+    if (!isObjectRecord(s)) return { ok: false, reason: "schema_mismatch" };
     if (!hasOnlyKeys(s, SIGNAL_KEYS)) return { ok: false, reason: "unknown_field" };
     if (
       typeof s.signalId !== "string" ||

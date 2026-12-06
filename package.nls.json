@@ -38,6 +38,7 @@
   "config.laisora.welcome.showNews.description": "On a new conversation, show what is new in this version of LAISORA (new features and added settings) until you close it.",
   "config.laisora.welcome.showTips.description": "On a new conversation, show one tip about using LAISORA. Each new conversation shows the next tip.",
   "config.laisora.editSummary.enabled.description": "At the end of each reply, show the files Claude edited in that turn with the lines added and removed. Click a file to compare it before and after the turn.",
+  "config.laisora.replyFigures.enabled.description": "(Beta) Draw status lists, before-and-after lists, comparison tables and step lists in Claude's replies as figures. The reply text and what is copied do not change.",
   "config.laisora.handoff.auto.enabled.description": "When a conversation finishes its turn and is waiting, hand it off to a new conversation automatically if its context has reached the threshold set by laisora.handoff.auto.mode. It starts only when no background agent, background command or external run is running, no message is waiting to be sent and the message box is empty, and at most once per conversation.",
   "config.laisora.handoff.auto.mode.description": "How the context threshold for an automatic handoff is set.",
   "config.laisora.handoff.auto.mode.ratio": "A percentage (laisora.handoff.auto.percent) of the amount at which Claude Code compacts the conversation automatically.",

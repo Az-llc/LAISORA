@@ -2,6 +2,7 @@ import { win32 } from "node:path";
 import { envKeysOf, envValueOf } from "./claude-env";
 import { EXECUTORS, type ExecutorId, type ExternalExecutorId } from "./orchestration-executors";
 import { cliVersionNumber, compareSemVer, parseSemVer } from "./semver";
+import { enabledUnlessFalse } from "./setting-enabled";
 
 export { cliVersionNumber, compareSemVer, parseSemVer } from "./semver";
 
@@ -17,7 +18,7 @@ export const CLI_AUTO_UPDATE_SETTINGS: Readonly<Record<ExecutorId, string>> = {
 };
 
 export function cliAutoUpdateEnabled(cfg: { get<T>(key: string): T | undefined }, id: ExecutorId): boolean {
-  return cfg.get<boolean>(CLI_AUTO_UPDATE_SETTINGS[id]) !== false;
+  return enabledUnlessFalse(cfg.get<boolean>(CLI_AUTO_UPDATE_SETTINGS[id]));
 }
 
 export type CliUpdateSkip = "notInstalled" | "notStandalone" | "notNative" | "disabled" | "locked" | "wouldDowngrade" | "latestUnknown";

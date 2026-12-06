@@ -1,6 +1,7 @@
 import * as l10n from "@vscode/l10n";
 import { activeTab } from "./main";
 import { WELCOME_CLASS } from "./welcome";
+import { SEG_TAIL_CLASS } from "./turn-layout";
 import {
   findBarEl,
   findCloseBtn,
@@ -89,8 +90,8 @@ export function runSearch(query: string, preserveIndex = false, anchor: "start" 
         parent.closest(".turn-label") ||
         parent.closest(".conv-clipped-more, .conv-clipped-error") ||
         parent.closest(".code-copy-status") ||
-        parent.closest(".assistant-seg.streaming .seg-tail") ||
-        Boolean(parent.closest(".seg-tail")?.closest(".streaming"))
+        parent.closest(`.assistant-seg.streaming .${SEG_TAIL_CLASS}`) ||
+        Boolean(parent.closest(`.${SEG_TAIL_CLASS}`)?.closest(".streaming"))
       ) {
         return NodeFilter.FILTER_REJECT;
       }

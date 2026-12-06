@@ -5,6 +5,7 @@ import { loadSdkQuery, toolFreeQueryOptions } from "./sdk-one-shot";
 import { RENAME_TITLE_MAX, type ApiKeyPolicy } from "./protocol";
 import { resolveClaudeCodeExecutable } from "./claudeCliResolver";
 import * as l10n from "@vscode/l10n";
+import { isObjectRecord } from "./object-record";
 
 export function buildSummaryPrompt(digest: string): string {
   return [
@@ -61,10 +62,6 @@ export interface GenerateSessionSummaryOptions {
   loadSdk?: () => Pick<typeof ClaudeCodeSdk, "query">;
 }
 
-function isRecord(v: unknown): v is Record<string, unknown> {
-  return typeof v === "object" && v !== null && !Array.isArray(v);
-}
-
 export async function generateSessionSummaryViaSdk(
   opts: GenerateSessionSummaryOptions
 ): Promise<{ summary?: string; model?: string }> {
@@ -109,12 +106,12 @@ export async function generateSessionSummaryViaSdk(
       if (message.is_error === true) throw new Error(describeSdkErrorResult("session-summary", message));
       structured = (message as { structured_output?: unknown }).structured_output;
       const usage = (message as { modelUsage?: unknown }).modelUsage;
-      if (isRecord(usage)) executedModels = Object.keys(usage);
+      if (isObjectRecord(usage)) executedModels = Object.keys(usage);
     }
   } finally {
     opts.signal.removeEventListener("abort", onAbort);
   }
-  if (!isRecord(structured) || typeof structured.summary !== "string" || structured.summary.trim().length === 0) {
+  if (!isObjectRecord(structured) || typeof structured.summary !== "string" || structured.summary.trim().length === 0) {
     return {};
   }
   return { summary: structured.summary.trim(), model: executedModels?.[0] ?? opts.modelId };

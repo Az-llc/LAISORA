@@ -2,6 +2,7 @@ import * as l10n from "@vscode/l10n";
 import type { HostToWebview, TodoListItem, WebviewToHost } from "../protocol";
 import { TodoDetail, type TodoGroupPlaces } from "./todo-detail";
 import { isTextEntryTarget, TODO_NOTICE_MS, TodoEditClient } from "./todo-edit";
+import { listenerSet } from "../listener-set";
 
 export interface TodoAppSource {
   items(): readonly TodoListItem[];
@@ -22,7 +23,7 @@ export class TodoApp {
   readonly edits: TodoEditClient;
   readonly detail: TodoDetail;
   extras: TodoAppExtras = { waiting: () => false, groups: () => [], groupPlaces: () => ({ folders: [], aliases: [] }) };
-  private readonly listeners = new Set<(notice: string | null) => void>();
+  private readonly listeners = listenerSet<[notice: string | null]>();
   private noticeTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(private readonly post: (message: WebviewToHost) => void, private readonly source: TodoAppSource, mount: HTMLElement) {
@@ -40,14 +41,13 @@ export class TodoApp {
       groups: () => this.extras.groups(),
       groupPlaces: group => this.extras.groupPlaces(group),
     });
-    this.listeners.add(notice => this.detail.setNotice(notice));
+    this.listeners.subscribe(notice => this.detail.setNotice(notice));
     mount.append(this.detail.root);
     document.addEventListener("keydown", (e) => this.onKeydown(e));
   }
 
   onNotice(listener: (notice: string | null) => void): () => void {
-    this.listeners.add(listener);
-    return () => this.listeners.delete(listener);
+    return this.listeners.subscribe(listener);
   }
 
   openConversation(itemId: string, fresh: boolean): void {
@@ -80,7 +80,7 @@ export class TodoApp {
   notify(notice: string | null): void {
     clearTimeout(this.noticeTimer);
     this.noticeTimer = notice === null ? undefined : setTimeout(() => this.notify(null), TODO_NOTICE_MS);
-    for (const listener of this.listeners) listener(notice);
+    this.listeners.notify(notice);
   }
 
   private onKeydown(e: KeyboardEvent): void {

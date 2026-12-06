@@ -28,7 +28,8 @@ import { memberRunTimes, runElapsedMs } from "../spans";
 import { AgentInspector } from "./agent-inspector";
 import * as l10n from "@vscode/l10n";
 import { noRecordReason } from "../session-record";
-import { markJapanese } from "./element";
+import { markJapanese, buttonElement, decorativeIcon, element, labelledElement } from "./element";
+import { markTabPanel, tabPanel } from "./view-pane";
 
 
 export type WorkViewMode = "summary" | "graph" | "analysis" | "log";
@@ -56,16 +57,11 @@ const FINDING_SECTIONS: readonly { family: "failure" | "convention"; code: strin
 ];
 
 function span(className: string, text: string): HTMLElement {
-  const el = document.createElement("span");
-  el.className = className;
-  el.textContent = text;
-  return el;
+  return element("span", className, text);
 }
 
 function div(className: string): HTMLElement {
-  const el = document.createElement("div");
-  el.className = className;
-  return el;
+  return element("div", className);
 }
 
 function monthDay(ms: number): string {
@@ -169,23 +165,13 @@ export class WorkOverview {
     private readonly onViewChange: (action: () => void) => void = (action) => action(),
     modelDisplayName?: (model: string) => string | undefined
   ) {
-    this.rootEl = document.createElement("div");
-    this.rootEl.className = "work-overview";
-    this.rootEl.id = `wo-panel-${this.tabId}`;
-    this.rootEl.setAttribute("role", "tabpanel");
-    this.rootEl.setAttribute("aria-labelledby", `wotab-summary-${this.tabId}`);
-    this.rootEl.tabIndex = 0;
+    this.rootEl = tabPanel("work-overview", "summary", this.tabId);
 
     this.coverageEl = div("wo-coverage");
     this.bodyEl = div("wo-body");
     this.rootEl.append(this.coverageEl, this.bodyEl);
 
-    this.analysisEl = document.createElement("div");
-    this.analysisEl.className = "work-analysis analysis-view";
-    this.analysisEl.id = `wa-panel-${this.tabId}`;
-    this.analysisEl.setAttribute("role", "tabpanel");
-    this.analysisEl.setAttribute("aria-labelledby", `wotab-analysis-${this.tabId}`);
-    this.analysisEl.tabIndex = 0;
+    this.analysisEl = tabPanel("work-analysis analysis-view", "analysis", this.tabId);
     this.measuredEl = div("wa-head");
     this.findingsEl = div("wa-findings");
     this.l3El = div("l3-view");
@@ -365,9 +351,7 @@ export class WorkOverview {
 
   private applyMode(): void {
     if (this.mode === "log") {
-      this.workEl.setAttribute("role", "tabpanel");
-      this.workEl.setAttribute("aria-labelledby", `wotab-log-${this.tabId}`);
-      this.workEl.tabIndex = 0;
+      markTabPanel(this.workEl, "log", this.tabId);
     } else {
       this.workEl.removeAttribute("role");
       this.workEl.removeAttribute("aria-labelledby");
@@ -475,9 +459,7 @@ export class WorkOverview {
     const mod = this.metricsModule("time", "TIME", l10n.t("Processing"));
     const provisional = viewTimeProvisional(this.activeSemantic()?.timeBuckets);
     const totalText = time.totalMs === null ? UNMEASURED_LABEL : approx(formatDuration(time.totalMs), provisional);
-    const ring = div("wa-ring");
-    ring.setAttribute("role", "img");
-    ring.setAttribute("aria-label", l10n.t("Processing {0}", totalText));
+    const ring = labelledElement("div", "wa-ring", "img", l10n.t("Processing {0}", totalText));
     let at = "0%";
     const legend = div("wa-tl");
     for (const { key, index, tone, term } of TIME_PARTS) {
@@ -578,14 +560,10 @@ export class WorkOverview {
   private foldControls(area: FoldArea, apply: (open: boolean) => void): HTMLElement {
     const controls = span(`wg-fold-all wa-fold-${area}`, "");
     for (const open of [true, false]) {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = open ? "wa-expand-all" : "wa-collapse-all";
+      const button = buttonElement(open ? "wa-expand-all" : "wa-collapse-all");
       button.title = open ? l10n.t("Expand all items") : l10n.t("Collapse all items");
       button.setAttribute("aria-label", button.title);
-      const icon = span(`l-icon ${open ? "l-icon-expand-all" : "l-icon-collapse-all"}`, "");
-      icon.setAttribute("aria-hidden", "true");
-      button.appendChild(icon);
+      button.appendChild(decorativeIcon(open ? "expand-all" : "collapse-all"));
       button.onclick = () => {
         apply(open);
         this.renderMeasured();
@@ -684,9 +662,7 @@ export class WorkOverview {
         list.id = `wa-rl-${this.tabId}-${encodeURIComponent(scope)}-${i}`;
         list.hidden = !open;
         for (const run of role.runs) list.appendChild(this.renderRoleRun(run));
-        const row = document.createElement("button");
-        row.type = "button";
-        row.className = "wa-rr";
+        const row = buttonElement("wa-rr");
         row.dataset.role = role.role ?? "";
         this.planHeadings.set(key, row);
         row.setAttribute("aria-expanded", String(open));
@@ -841,10 +817,7 @@ export class WorkOverview {
       rest.classList.add("wa-ctr-rest");
       rest.id = `wa-err-rest-${this.tabId}`;
       rest.hidden = !this.errExpanded;
-      const more = document.createElement("button");
-      more.type = "button";
-      more.className = "wa-more";
-      more.textContent = l10n.t("+{0} kinds", summary.restCount);
+      const more = buttonElement("wa-more", l10n.t("+{0} kinds", summary.restCount));
       more.setAttribute("aria-expanded", String(this.errExpanded));
       more.setAttribute("aria-controls", rest.id);
       more.onclick = () => {
@@ -926,10 +899,7 @@ export class WorkOverview {
         links.hidden = !this.expandedFindings.has(f.anchor);
         const lineLabel = l10n.t("Execution log line");
         for (const m of marks.slice(0, 12)) {
-          const link = document.createElement("button");
-          link.type = "button";
-          link.className = "llm-evidence-chip wa-ev-link";
-          link.textContent = `${m.ordinalLabel} ${MARKS.go}`;
+          const link = buttonElement("llm-evidence-chip wa-ev-link", `${m.ordinalLabel} ${MARKS.go}`);
           link.title = lineLabel;
           link.setAttribute("aria-label", l10n.t("Execution log line {0}", m.ordinalLabel));
           link.onclick = () => this.onViewChange(() => {
@@ -939,10 +909,7 @@ export class WorkOverview {
           links.appendChild(link);
         }
         if (marks.length > 12) links.appendChild(span("wa-ev-more", l10n.t("{0} more", marks.length - 12)));
-        const toggle = document.createElement("button");
-        toggle.type = "button";
-        toggle.className = "wa-ev-toggle";
-        toggle.textContent = f.evidenceLabel;
+        const toggle = buttonElement("wa-ev-toggle", f.evidenceLabel);
         toggle.setAttribute("aria-expanded", String(!links.hidden));
         toggle.setAttribute("aria-controls", links.id);
         toggle.onclick = () => {
@@ -1160,9 +1127,7 @@ export class WorkOverview {
       text.lang = document.documentElement.lang;
       text.textContent = summary?.text ?? firstPrompt ?? "";
       text.id = `wo-gist-${this.tabId}`;
-      const expand = document.createElement("button");
-      expand.type = "button";
-      expand.className = "wo-gist-expand";
+      const expand = buttonElement("wo-gist-expand");
       expand.hidden = true;
       expand.setAttribute("aria-controls", text.id);
       const syncExpand = () => {
@@ -1212,9 +1177,7 @@ export class WorkOverview {
   }
 
   private buildSummaryButton(hasSummary: boolean): HTMLButtonElement {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "wo-gist-b";
+    const btn = buttonElement("wo-gist-b");
     if (this.summaryRunning) {
       btn.textContent = l10n.t("Summarizing…");
       btn.disabled = true;
@@ -1263,9 +1226,7 @@ export class WorkOverview {
   }
 
   private hudGroup(mode: "graph" | "analysis", code: string, subtitle: string, title: string): HTMLButtonElement {
-    const group = document.createElement("button");
-    group.type = "button";
-    group.className = "wo-hud-group";
+    const group = buttonElement("wo-hud-group");
     group.dataset.pane = mode;
     group.title = title;
     const line = this.summaryCode(code, subtitle);
@@ -1392,9 +1353,7 @@ export class WorkOverview {
     if (!blocks.length) earlier.append(span("earlier-empty", undetermined ? loadingHistoryText() : l10n.t("No earlier work blocks available.")));
     const shown = this.flowExpanded ? blocks : blocks.slice(0, EARLIER_LIMIT);
     for (const block of shown) {
-      const row = document.createElement("button");
-      row.type = "button";
-      row.className = "earlier-row";
+      const row = buttonElement("earlier-row");
       row.dataset.blockId = block.blockId;
       row.dataset.turnIds = JSON.stringify(block.turnIds);
       row.title = block.text;
@@ -1424,10 +1383,7 @@ export class WorkOverview {
       earlier.append(row);
     }
     if (!this.flowExpanded && blocks.length > EARLIER_LIMIT) {
-      const expand = document.createElement("button");
-      expand.type = "button";
-      expand.className = "earlier-expand";
-      expand.textContent = `${l10n.t("Previous {0}", blocks.length - EARLIER_LIMIT)} ${MARKS.foldClosed}`;
+      const expand = buttonElement("earlier-expand", `${l10n.t("Previous {0}", blocks.length - EARLIER_LIMIT)} ${MARKS.foldClosed}`);
       expand.setAttribute("aria-expanded", "false");
       expand.onclick = () => {
         this.flowExpanded = true;
@@ -1512,9 +1468,7 @@ export class WorkOverview {
         byAnchor.set(anchor, cur);
       }
       for (const [anchor, { label, count, failure }] of byAnchor) {
-        const chip = document.createElement("button");
-        chip.type = "button";
-        chip.className = "wl-chip";
+        const chip = buttonElement("wl-chip");
         if (failure) chip.append(span("l-failure", "✗ "));
         chip.append(span("wl-tag-label", label), span("wl-flag-count", String(count)), ` ${MARKS.go}`);
         chip.dataset.findingAnchor = anchor;

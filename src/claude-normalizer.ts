@@ -25,6 +25,7 @@ import { isDelegationTool } from "./claude-tool-names";
 import { sessionWritesLostOf, shownWritesLost, type SessionWritesLost } from "./session-writes-lost";
 import { CONFIG_FILE_INVALID, invalidConfigFileOf, shownInvalidConfig } from "./invalid-config-file";
 import { accountErrorOfRecord, type AccountErrorReason } from "./account-error";
+import { evictOldestOver } from "./evict-oldest";
 
 export function localizeLocalCommandReply(record: Record<string, unknown>, text: string): string {
   const message = record.message as Record<string, unknown> | undefined;
@@ -433,7 +434,7 @@ export class ClaudeLiveNormalizer {
 
   noteOwnInput(uuid: string): void {
     this.ownInputs.add(uuid);
-    if (this.ownInputs.size > OWN_INPUT_MEMORY_MAX) this.ownInputs.delete(this.ownInputs.values().next().value!);
+    evictOldestOver(this.ownInputs, OWN_INPUT_MEMORY_MAX);
   }
 
   forgetOwnInput(uuid: string): void {
@@ -443,7 +444,7 @@ export class ClaudeLiveNormalizer {
 
   noteAutomaticInput(uuid: string): void {
     this.automaticInputs.add(uuid);
-    if (this.automaticInputs.size > OWN_INPUT_MEMORY_MAX) this.automaticInputs.delete(this.automaticInputs.values().next().value!);
+    evictOldestOver(this.automaticInputs, OWN_INPUT_MEMORY_MAX);
   }
 
   private latestRateLimitReset: number | null = null;
@@ -802,10 +803,7 @@ export class ClaudeLiveNormalizer {
           !this.emittedAssistantUsageMessageIds.has(this.rootAssistantMessageId)
         ) {
           this.emittedAssistantUsageMessageIds.add(this.rootAssistantMessageId);
-          if (this.emittedAssistantUsageMessageIds.size > 1000) {
-            const oldest = this.emittedAssistantUsageMessageIds.keys().next().value;
-            if (oldest !== undefined) this.emittedAssistantUsageMessageIds.delete(oldest);
-          }
+          evictOldestOver(this.emittedAssistantUsageMessageIds, 1000);
           this.emit(
             {
               kind: "assistant_usage",
@@ -942,10 +940,7 @@ export class ClaudeLiveNormalizer {
                 );
               }
               evidence.finalDigests.add(finalDigest);
-              if (evidence.finalDigests.size > ASSISTANT_TEXT_EVIDENCE_MAX_FINALS) {
-                const oldest = evidence.finalDigests.values().next().value as string | undefined;
-                if (oldest !== undefined) evidence.finalDigests.delete(oldest);
-              }
+              evictOldestOver(evidence.finalDigests, ASSISTANT_TEXT_EVIDENCE_MAX_FINALS);
               if (replaceReconciled) {
                 evidence.reconciledHash = createHash("sha256").update(finalBytes);
                 evidence.reconciledBytes = finalBytes.length;
@@ -1004,10 +999,7 @@ export class ClaudeLiveNormalizer {
             const isAgentTool = isDelegationTool(blockName);
             if (isAgentTool && blockId) {
               this.delegationTurnByToolUseId.set(blockId, attributedTurnId);
-              if (this.delegationTurnByToolUseId.size > 1000) {
-                const oldest = this.delegationTurnByToolUseId.keys().next().value as string | undefined;
-                if (oldest !== undefined) this.delegationTurnByToolUseId.delete(oldest);
-              }
+              evictOldestOver(this.delegationTurnByToolUseId, 1000);
             }
             const input =
               typeof block.input === "object" && block.input !== null
@@ -1318,20 +1310,13 @@ export class ClaudeLiveNormalizer {
     if (existing !== undefined) {
       if (provisional === null || provisional === existing) return existing;
       for (const digest of existing.finalDigests) provisional.finalDigests.add(digest);
-      while (provisional.finalDigests.size > ASSISTANT_TEXT_EVIDENCE_MAX_FINALS) {
-        const oldest = provisional.finalDigests.values().next().value as string | undefined;
-        if (oldest === undefined) break;
-        provisional.finalDigests.delete(oldest);
-      }
+      evictOldestOver(provisional.finalDigests, ASSISTANT_TEXT_EVIDENCE_MAX_FINALS);
       this.assistantTextEvidence.set(messageId, provisional);
       return provisional;
     }
     const evidence = provisional ?? this.createAssistantTextEvidence();
     this.assistantTextEvidence.set(messageId, evidence);
-    if (this.assistantTextEvidence.size > ASSISTANT_TEXT_EVIDENCE_MAX_MESSAGES) {
-      const oldest = this.assistantTextEvidence.keys().next().value as string | undefined;
-      if (oldest !== undefined) this.assistantTextEvidence.delete(oldest);
-    }
+    evictOldestOver(this.assistantTextEvidence, ASSISTANT_TEXT_EVIDENCE_MAX_MESSAGES);
     return evidence;
   }
 

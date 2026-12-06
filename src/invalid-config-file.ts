@@ -1,3 +1,5 @@
+import { isObjectRecord } from "./object-record";
+
 export const CONFIG_FILE_INVALID = "config_file_invalid";
 
 export interface InvalidConfigFile {
@@ -31,8 +33,8 @@ function isFilePath(value: unknown): value is string {
 export function invalidConfigFileOf(record: Record<string, unknown>): InvalidConfigFile | undefined {
   if (record.type !== "result" || record.startup_failure_reason !== CONFIG_FILE_INVALID) return undefined;
   const file = record.invalid_config_file;
-  if (typeof file !== "object" || file === null || Array.isArray(file)) return undefined;
-  const { path, is_global: isGlobal, backup_searched: backupSearched, backup_path: backupPath } = file as Record<string, unknown>;
+  if (!isObjectRecord(file)) return undefined;
+  const { path, is_global: isGlobal, backup_searched: backupSearched, backup_path: backupPath } = file;
   if (!isFilePath(path) || typeof isGlobal !== "boolean" || typeof backupSearched !== "boolean") return undefined;
   if (backupPath !== undefined && !isFilePath(backupPath)) return undefined;
   return { path, isGlobal, backupSearched, ...(backupPath === undefined ? {} : { backupPath }) };

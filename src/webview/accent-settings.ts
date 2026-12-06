@@ -3,6 +3,7 @@ import { DEFAULT_ACCENT_SETTINGS, isCustomAccent, resolveAccent, THEME_ACCENT, t
 import { installAccent } from "./accent";
 import { handleSegmentedArrow } from "./segmented-keys";
 import { onUserLabelChange, userLabel } from "./user-label";
+import { buttonElement, textInput } from "./element";
 
 interface SettingsControls {
   row(card: HTMLElement, label: string, description: string, control: HTMLElement, focusTarget?: () => HTMLElement | undefined): HTMLElement;
@@ -32,9 +33,7 @@ export function createAccentSettings(root: HTMLElement, write: (setting: AccentS
     ["green", l10n.t("Green")],
     ["custom", l10n.t("Custom colour")],
   ] as Array<[AccentColor, string]>).map(([value, text]) => {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "settings-swatch";
+    const button = buttonElement("settings-swatch");
     button.dataset.value = value;
     button.setAttribute("role", "radio");
     button.tabIndex = -1;
@@ -88,14 +87,9 @@ export function createAccentSettings(root: HTMLElement, write: (setting: AccentS
     const swatch = document.createElement("span");
     swatch.className = "settings-accent-swatch";
     swatch.setAttribute("aria-hidden", "true");
-    const input = document.createElement("input");
+    const input = textInput("settings-input", { placeholder: "#RRGGBB", autocomplete: "off" });
     input.id = label.htmlFor;
-    input.className = "settings-input";
-    input.type = "text";
-    input.placeholder = "#RRGGBB";
     input.pattern = "#[0-9a-fA-F]{6}";
-    input.spellcheck = false;
-    input.autocomplete = "off";
     input.disabled = true;
     const error = rowNote(customText, "settings-row-description", "");
     error.hidden = true;

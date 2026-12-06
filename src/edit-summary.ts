@@ -6,6 +6,7 @@ import { isFileWritingTool } from "./file-writing-tools";
 import { isShellTool } from "./shell-tools";
 import type { FileEdit } from "./protocol";
 import { pathRootOf, relativeInside, type PathRoot } from "./composer-file-reference";
+import { asObjectRecord } from "./object-record";
 
 export const EDIT_SUMMARY_SETTING = "editSummary.enabled";
 
@@ -16,15 +17,11 @@ interface PatchHunk {
   lines: string[];
 }
 
-function asObject(value: unknown): Record<string, unknown> | undefined {
-  return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
-}
-
 function patchHunks(value: unknown): PatchHunk[] | undefined {
   if (!Array.isArray(value)) return undefined;
   const hunks: PatchHunk[] = [];
   for (const raw of value) {
-    const hunk = asObject(raw);
+    const hunk = asObjectRecord(raw);
     if (!hunk || !Number.isSafeInteger(hunk.oldStart) || !Number.isSafeInteger(hunk.oldLines)) return undefined;
     if (!Array.isArray(hunk.lines) || !hunk.lines.every((line) => typeof line === "string")) return undefined;
     hunks.push({ oldStart: hunk.oldStart as number, oldLines: hunk.oldLines as number, lines: hunk.lines as string[] });
@@ -64,8 +61,8 @@ export interface RunRootState {
 }
 
 export function advanceRunRoot(state: RunRootState, record: Record<string, unknown>): RunRootState {
-  const content = asObject(record.message)?.content;
-  const blocks = Array.isArray(content) ? content.map(asObject) : [];
+  const content = asObjectRecord(record.message)?.content;
+  const blocks = Array.isArray(content) ? content.map(asObjectRecord) : [];
   const isInput = record.type === "user" && record.isMeta !== true && !blocks.some((block) => block?.type === "tool_result");
   let { root, lastCwd, shellInTurn } = state;
   if (isInput) shellInTurn = false;
@@ -82,7 +79,7 @@ export function advanceRunRoot(state: RunRootState, record: Record<string, unkno
 
 export function singleToolUseResult(content: unknown, toolUseResult: unknown): unknown {
   if (!Array.isArray(content)) return undefined;
-  return content.filter((block) => asObject(block)?.type === "tool_result").length === 1 ? toolUseResult : undefined;
+  return content.filter((block) => asObjectRecord(block)?.type === "tool_result").length === 1 ? toolUseResult : undefined;
 }
 
 export type GitEntryProbe = (dir: string) => boolean;
@@ -133,7 +130,7 @@ export function editDisplayPath(filePath: string, cwd: string, workFolderOf: Wor
 
 export function countFileEdit(toolName: string, toolUseResult: unknown, cwd: string, workFolderOf: WorkFolderLookup = hostWorkFolderOf): FileEdit | undefined {
   if (!isFileWritingTool(toolName)) return undefined;
-  const result = asObject(toolUseResult);
+  const result = asObjectRecord(toolUseResult);
   if (!result || result.staged === true) return undefined;
   if (typeof result.filePath !== "string" || result.filePath.trim().length === 0) return undefined;
   const hunks = patchHunks(result.structuredPatch);
@@ -208,8 +205,8 @@ function applyPatch(original: string, hunks: readonly PatchHunk[]): string | und
 }
 
 export function reconstructEditDiff(firstResult: unknown, lastResult: unknown): { before: string; after: string } | undefined {
-  const first = asObject(firstResult);
-  const last = asObject(lastResult);
+  const first = asObjectRecord(firstResult);
+  const last = asObjectRecord(lastResult);
   if (!first || !last) return undefined;
   if (typeof first.filePath !== "string" || typeof last.filePath !== "string") return undefined;
   if (editFileKey(first.filePath, "") !== editFileKey(last.filePath, "")) return undefined;

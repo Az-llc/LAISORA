@@ -8,6 +8,7 @@ import { planItemLabel } from "./plan-steps";
 import { HUMAN_REJECTED_TOOL_RESULT_RE, isHumanRejectedToolResult, taskNotificationOutcome } from "./tool-result-signals";
 import type { SteeringSignalSummary } from "./steering-envelope";
 import { conductorStopTarget } from "./tool-intent";
+import { capOldest } from "./evict-oldest";
 
 export const MAX_RECENT_FINISHED = 200;
 export const MAX_SIGNALS = 200;
@@ -393,9 +394,7 @@ function foldEvent(state: GuardrailState, ev: NormalizedEvent): GuardrailState {
       at: ev.timestamp,
       lostMs,
     });
-    if (sub.recentFinished.length > MAX_RECENT_FINISHED) {
-      sub.recentFinished = sub.recentFinished.slice(-MAX_RECENT_FINISHED);
-    }
+    sub.recentFinished = capOldest(sub.recentFinished, MAX_RECENT_FINISHED).items;
 
     if (!ev.isError) {
       return state;
@@ -460,9 +459,7 @@ function foldEvent(state: GuardrailState, ev: NormalizedEvent): GuardrailState {
         }
         if (!existing.evidence.toolUseIds.includes(ev.toolUseId)) {
           existing.evidence.toolUseIds.push(ev.toolUseId);
-          if (existing.evidence.toolUseIds.length > MAX_EVIDENCE_TOOL_USES) {
-            existing.evidence.toolUseIds = existing.evidence.toolUseIds.slice(-MAX_EVIDENCE_TOOL_USES);
-          }
+          existing.evidence.toolUseIds = capOldest(existing.evidence.toolUseIds, MAX_EVIDENCE_TOOL_USES).items;
         }
       } else {
         if (state.signals.length >= MAX_SIGNALS) {
@@ -499,9 +496,7 @@ function foldEvent(state: GuardrailState, ev: NormalizedEvent): GuardrailState {
         }
         if (!existing.evidence.toolUseIds.includes(ev.toolUseId)) {
           existing.evidence.toolUseIds.push(ev.toolUseId);
-          if (existing.evidence.toolUseIds.length > MAX_EVIDENCE_TOOL_USES) {
-            existing.evidence.toolUseIds = existing.evidence.toolUseIds.slice(-MAX_EVIDENCE_TOOL_USES);
-          }
+          existing.evidence.toolUseIds = capOldest(existing.evidence.toolUseIds, MAX_EVIDENCE_TOOL_USES).items;
         }
       } else {
         if (state.signals.length >= MAX_SIGNALS) {
@@ -715,9 +710,7 @@ function foldDivergence(
       if (existingSignal) {
         if (!state.appliedDivergenceIds.includes(record.divergenceId)) {
           state.appliedDivergenceIds.push(record.divergenceId);
-          if (state.appliedDivergenceIds.length > MAX_APPLIED) {
-            state.appliedDivergenceIds = state.appliedDivergenceIds.slice(-MAX_APPLIED);
-          }
+          state.appliedDivergenceIds = capOldest(state.appliedDivergenceIds, MAX_APPLIED).items;
         }
         continue;
       }
@@ -728,9 +721,7 @@ function foldDivergence(
       }
 
       state.appliedDivergenceIds.push(record.divergenceId);
-      if (state.appliedDivergenceIds.length > MAX_APPLIED) {
-        state.appliedDivergenceIds = state.appliedDivergenceIds.slice(-MAX_APPLIED);
-      }
+      state.appliedDivergenceIds = capOldest(state.appliedDivergenceIds, MAX_APPLIED).items;
 
       state.signals.push({
         signalId,
@@ -975,12 +966,7 @@ export function planReportBatch(
   }
 
   const sendIds = currentPending.slice(0, maxSummaries);
-  let remainingPending = currentPending.slice(maxSummaries);
-  let droppedPendingCount = 0;
-  if (remainingPending.length > maxPending) {
-    droppedPendingCount = remainingPending.length - maxPending;
-    remainingPending = remainingPending.slice(droppedPendingCount);
-  }
+  const { items: remainingPending, dropped: droppedPendingCount } = capOldest(currentPending.slice(maxSummaries), maxPending);
 
   const signalMap = new Map<string, GuardrailSignal>();
   for (const s of signals) {
@@ -1073,7 +1059,6 @@ export function settleReportSend(
 
   const nextReported = new Set(reportedSignalIds);
   let nextPending = [...pendingSignalIds];
-  let droppedPendingCount = 0;
   let logLine: string | undefined;
 
   switch (outcomeKind) {
@@ -1106,15 +1091,12 @@ export function settleReportSend(
     }
   }
 
-  if (nextPending.length > maxPending) {
-    droppedPendingCount = nextPending.length - maxPending;
-    nextPending = nextPending.slice(droppedPendingCount);
-  }
+  const capped = capOldest(nextPending, maxPending);
 
   return {
     reportedSignalIds: nextReported,
-    pendingSignalIds: nextPending,
-    droppedPendingCount,
+    pendingSignalIds: capped.items,
+    droppedPendingCount: capped.dropped,
     ...(logLine !== undefined ? { logLine } : {}),
   };
 }

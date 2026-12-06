@@ -1,6 +1,7 @@
 import { ENVELOPE_PREAMBLE, WORK_MEMO_PREAMBLE } from "./handoff-accept";
 import { isImageRefInfo, isIsoTimestamp, type ImageRefInfo } from "./protocol";
 import { memoUpdatedAt, WORK_MEMO_SECTIONS, type TodoItem, type WorkMemoSection } from "./todo-model";
+import { isObjectRecord } from "./object-record";
 export { isHandoffContextUsage } from "./protocol";
 
 export const HANDOFF_TAG = "laisora-handoff";
@@ -56,7 +57,7 @@ export function handoffWorkMemoOf(item: Pick<TodoItem, "id" | "title" | "workMem
 }
 
 function parseWorkMemo(value: unknown): HandoffWorkMemo | undefined {
-  if (!isRecord(value) || typeof value.preamble !== "string" || !isRecord(value.item) || !isIsoTimestamp(value.updatedAt) || !isRecord(value.sections)) return undefined;
+  if (!isObjectRecord(value) || typeof value.preamble !== "string" || !isObjectRecord(value.item) || !isIsoTimestamp(value.updatedAt) || !isObjectRecord(value.sections)) return undefined;
   const { id, title } = value.item;
   if (typeof id !== "string" || id.length === 0 || typeof title !== "string") return undefined;
   const entries = Object.entries(value.sections);
@@ -80,16 +81,12 @@ const OPEN_RE = new RegExp(`^<${HANDOFF_TAG}(\\s[^>]*)?>`, "i");
 const VERSION_RE = /version\s*=\s*"([^"]*)"/i;
 const CLOSE_TAG = `</${HANDOFF_TAG}>`;
 
-function isRecord(v: unknown): v is Record<string, unknown> {
-  return typeof v === "object" && v !== null && !Array.isArray(v);
-}
-
 function nonNegativeFinite(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0;
 }
 
 export function parseCompactMetadata(value: unknown): HandoffCompactStats | undefined {
-  if (!isRecord(value)) return undefined;
+  if (!isObjectRecord(value)) return undefined;
   const tokens = nonNegativeFinite(value.preTokens) && nonNegativeFinite(value.postTokens)
     ? { preTokens: value.preTokens, postTokens: value.postTokens } : {};
   const retained = typeof value.retainedResponseCount === "number" &&
@@ -105,7 +102,7 @@ function parseV2(parsed: Record<string, unknown>, raw: string): HandoffParseResu
   }
   const snapshot = parsed.snapshot;
   if (
-    !isRecord(snapshot) ||
+    !isObjectRecord(snapshot) ||
     typeof snapshot.sourceSessionId !== "string" ||
     snapshot.sourceSessionId.length === 0 ||
     typeof snapshot.forkSessionId !== "string" ||
@@ -122,7 +119,7 @@ function parseV2(parsed: Record<string, unknown>, raw: string): HandoffParseResu
   for (let i = 0; i < parsed.userUtterances.length; i++) {
     const value = parsed.userUtterances[i];
     if (
-      !isRecord(value) ||
+      !isObjectRecord(value) ||
       (value.n !== undefined && value.n !== i + 1) ||
       typeof value.at !== "string" ||
       (value.kind !== undefined && value.kind !== "typed" && value.kind !== "answer") ||
@@ -192,7 +189,7 @@ export function parseHandoffEnvelope(text: string): HandoffParseResult {
   } catch {
     return { ok: false, reason: "invalid_json" };
   }
-  if (!isRecord(parsed)) return { ok: false, reason: "schema_mismatch" };
+  if (!isObjectRecord(parsed)) return { ok: false, reason: "schema_mismatch" };
   const raw = trimmed.slice(0, closeAt + CLOSE_TAG.length);
   return parseV2(parsed, raw);
 }

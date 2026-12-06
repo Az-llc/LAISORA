@@ -6,7 +6,7 @@ import { appearanceSectionTitle } from "./accent-settings";
 import { isConvMessageEvent } from "../conv-renderable";
 import { GREETING_SLOTS, welcomeGreetings, welcomeNews, welcomeTips, type GreetingSlot, type GreetingSpecialDay, type WelcomeGreetings, type WelcomeNewsItem, type WelcomeTip } from "../welcome-content";
 import type { NormalizedEvent, SettingsRevealTarget, WebviewToHost, WelcomeState, WelcomeTab } from "../protocol";
-import { element } from "./element";
+import { element, buttonElement, labelledElement } from "./element";
 
 declare const __LAISORA_WELCOME_MARK__: string;
 
@@ -106,9 +106,7 @@ export interface WelcomeHost {
 }
 
 function historyIcon(): HTMLElement {
-  const icon = element("span", "l-icon l-icon-history welcome-inline-icon");
-  icon.setAttribute("role", "img");
-  icon.setAttribute("aria-label", l10n.t("Resume from history"));
+  const icon = labelledElement("span", "l-icon l-icon-history welcome-inline-icon", "img", l10n.t("Resume from history"));
   return icon;
 }
 
@@ -195,15 +193,13 @@ export class WelcomeView {
   }
 
   private settingLink(target: SettingsRevealTarget): HTMLButtonElement {
-    const link = element("button", "welcome-link", l10n.t("Open settings"));
-    link.type = "button";
+    const link = buttonElement("welcome-link", l10n.t("Open settings"));
     link.addEventListener("click", () => this.host.post({ type: "runHostAction", action: "openSettings", target }));
     return link;
   }
 
   private buildNewsCard(version: string): HTMLElement {
-    const close = closeGlyphButton(element("button", "welcome-close"), l10n.t("Close the news"), l10n.t("Close the news"));
-    close.type = "button";
+    const close = closeGlyphButton(buttonElement("welcome-close"), l10n.t("Close the news"), l10n.t("Close the news"));
     close.addEventListener("click", () => {
       this.host.post({ type: "welcomeAction", action: "dismissNews", version });
       applyWelcomeState({ ...(liveState ?? this.tab), dismissedNewsVersion: version });
@@ -223,8 +219,7 @@ export class WelcomeView {
   }
 
   private buildTipCard(): HTMLElement {
-    const close = closeGlyphButton(element("button", "welcome-close"), l10n.t("Close tips (they will not show again)"), l10n.t("Close tips (they will not show again)"));
-    close.type = "button";
+    const close = closeGlyphButton(buttonElement("welcome-close"), l10n.t("Close tips (they will not show again)"), l10n.t("Close tips (they will not show again)"));
     close.addEventListener("click", () => this.host.post({ type: "welcomeAction", action: "hideTips" }));
     const meta = element("span", "welcome-card-meta");
     const card = this.card("Tip", l10n.t("LAISORA tip"), meta, close);
@@ -242,8 +237,7 @@ export class WelcomeView {
     });
     const foot = element("div", "welcome-tip-foot");
     const kind = element("span", "welcome-tip-kind");
-    const next = element("button", "welcome-link", l10n.t("Next tip →"));
-    next.type = "button";
+    const next = buttonElement("welcome-link", l10n.t("Next tip →"));
     foot.append(kind, next);
     let current = tipIndexOf(this.tab.tipId, this.tips.map((tip) => tip.id));
     const show = (): void => {

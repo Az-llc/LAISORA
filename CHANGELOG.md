@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.21.0
+
+- **Reply figures (beta).** Claude's replies can show a status list, a before-and-after list, a
+  comparison table or a list of steps as a figure. The reply text and what is copied do not change.
+  Turned off by default; turn it on in the Chat section of the LAISORA settings.
+- **Reply shape (beta).** A button in the same section installs LAISORA's reply shape as your
+  Claude Code output style (conclusion, what you need to do, premise, options, evidence, unverified
+  points, details), and removes it again. LAISORA asks before replacing another output style or a
+  reply shape you edited.
+- A turn that starts from another session's message, a delegate's result or a background task
+  notification keeps its decision cards; it was taken for a Remote Control prompt.
+
 ## 1.20.1
 
 - **More images per message.** A message can carry as many images as the Claude API accepts,

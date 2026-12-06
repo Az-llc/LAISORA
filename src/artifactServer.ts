@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { createServer, IncomingMessage, Server, ServerResponse } from "node:http";
 import { AddressInfo } from "node:net";
 import * as l10n from "@vscode/l10n";
+import { evictOldestOver } from "./evict-oldest";
 
 export type ArtifactMime = "text/html" | "image/svg+xml";
 
@@ -29,14 +30,9 @@ export class ArtifactServer {
 
     let id = this.idsByKey.get(key);
     if (!id) {
-      if (this.idsByKey.size >= ARTIFACT_MAX_COUNT) {
-        const oldestKey = this.idsByKey.keys().next().value as string | undefined;
-        if (oldestKey !== undefined) {
-          const oldestId = this.idsByKey.get(oldestKey);
-          this.idsByKey.delete(oldestKey);
-          if (oldestId) this.artifacts.delete(oldestId);
-        }
-      }
+      evictOldestOver(this.idsByKey, ARTIFACT_MAX_COUNT - 1, (_oldestKey, oldestId) => {
+        if (oldestId) this.artifacts.delete(oldestId);
+      });
       id = randomBytes(16).toString("hex");
       this.idsByKey.set(key, id);
       this.artifacts.set(id, { content, mime, version: 1 });

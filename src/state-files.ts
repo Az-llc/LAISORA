@@ -3,6 +3,7 @@ import * as path from "node:path";
 import { writeFileAtomic } from "./atomic-file";
 import { hasWindowsReservedDeviceName } from "./file-link-target";
 import { errorCode, retryTransient } from "./transient-fs";
+import { asObjectRecord } from "./object-record";
 
 const STATE_FILE_NAME_MAX_LENGTH = 200;
 const STATE_FILE_NAME_CHAR = /[a-z0-9_-]/;
@@ -110,10 +111,6 @@ function within(root: string | undefined, ...parts: string[]): string | undefine
   return root === undefined ? undefined : path.join(root, ...parts);
 }
 
-export function asObject(value: unknown): Record<string, unknown> | undefined {
-  return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
-}
-
 export type HandoffRegistryName = "inFlight" | "orphans";
 
 const HANDOFF_REGISTRY_DIRECTORIES: Readonly<Record<HandoffRegistryName, readonly string[]>> = {
@@ -166,7 +163,7 @@ export function handoffRegistryFiles(root: string | undefined): HandoffRegistry 
           malformed++;
           continue;
         }
-        if (asObject(entry)?.runId === id) entries.push(entry);
+        if (asObjectRecord(entry)?.runId === id) entries.push(entry);
         else malformed++;
       }
       return { entries, unreadable, malformed };
@@ -226,7 +223,7 @@ export function handoffContextFiles(
     async read(forkSessionId) {
       const text = await files.read(forkSessionId);
       if (text === undefined) return legacy.get(legacyKey(forkSessionId));
-      return asObject(JSON.parse(text))?.contextUsage;
+      return asObjectRecord(JSON.parse(text))?.contextUsage;
     },
     write: (forkSessionId, contextUsage) => files.write(forkSessionId, JSON.stringify({ contextUsage })),
     async remove(forkSessionId) {

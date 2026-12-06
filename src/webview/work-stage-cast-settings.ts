@@ -1,9 +1,9 @@
 import * as l10n from "@vscode/l10n";
 import { CLOSE_GLYPH } from "./close-button";
 import { isComposingKey } from "./composing";
-import { element } from "./element";
+import { element, buttonElement, liveStatus, textInput } from "./element";
 import { handleSegmentedArrow } from "./segmented-keys";
-import { capNameInput } from "./settings-rows";
+import { capNameInput, settingsButton } from "./settings-rows";
 import { normalizeDisplayName } from "../display-name";
 import type { WorkStageSettings } from "../protocol";
 import { WORK_STAGE_CAST_RESTS, type WorkStageCast, type WorkStageCastRest, type WorkStageCastSetting, type WorkStageChoice } from "../work-stage-cast";
@@ -87,9 +87,7 @@ export function createWorkStageCastSettings(category: HTMLElement, card: HTMLEle
   const favouriteChoice = element("select", "settings-select");
   favouriteChoice.id = "setting-work-stage-favourite-choice";
   favouriteChoice.setAttribute("aria-label", l10n.t("Character to add"));
-  const favouriteAdd = element("button", "settings-segment", l10n.t("Add"));
-  favouriteAdd.id = "setting-work-stage-favourite-add";
-  favouriteAdd.type = "button";
+  const favouriteAdd = settingsButton("settings-segment", l10n.t("Add"), "setting-work-stage-favourite-add", false);
   favouriteControl.append(favouriteChips, favouriteChoice, favouriteAdd);
   const favouritesText = row(card, l10n.t("Favourite workers"),
     l10n.t("New workers get these characters first, in this order, then the other characters. The conductor's character never becomes a worker, even when it is listed here."),
@@ -109,9 +107,8 @@ export function createWorkStageCastSettings(category: HTMLElement, card: HTMLEle
   restGroup.setAttribute("role", "radiogroup");
   const restLabels: Record<WorkStageCastRest, string> = { random: l10n.t("At random"), order: l10n.t("In the work stage's order") };
   const restRadios = WORK_STAGE_CAST_RESTS.map((value) => {
-    const radio = element("button", "settings-segment", restLabels[value]);
+    const radio = buttonElement("settings-segment", restLabels[value]);
     radio.id = `setting-work-stage-rest-${value}`;
-    radio.type = "button";
     radio.setAttribute("role", "radio");
     radio.dataset.value = value;
     radio.addEventListener("click", () => {
@@ -150,18 +147,12 @@ export function createWorkStageCastSettings(category: HTMLElement, card: HTMLEle
     nameInputs.clear();
     for (const character of characters) {
       const field = element("div", "settings-name-field");
-      const input = element("input", "settings-input settings-name-input");
+      const input = textInput("settings-input settings-name-input", { placeholder: character.name, autocomplete: "off" });
       input.id = `setting-work-stage-name-${nameInputs.size}`;
-      input.type = "text";
-      input.placeholder = character.name;
-      input.spellcheck = false;
-      input.autocomplete = "off";
       field.appendChild(input);
       const text = row(namesCard, character.name, l10n.t("Leave empty to use this name."), field, () => input);
       text.querySelector("label")!.htmlFor = input.id;
-      const notice = rowNote(text, "settings-row-note", "");
-      notice.setAttribute("role", "status");
-      notice.setAttribute("aria-live", "polite");
+      const notice = liveStatus(rowNote(text, "settings-row-note", ""));
       input.setAttribute("aria-labelledby", field.getAttribute("aria-labelledby")!);
       input.setAttribute("aria-describedby", `${field.getAttribute("aria-describedby")} ${notice.id}`);
       field.removeAttribute("aria-labelledby");
@@ -221,8 +212,7 @@ export function createWorkStageCastSettings(category: HTMLElement, card: HTMLEle
       const chip = element("span", "settings-extension-chip", label);
       chip.setAttribute("role", "listitem");
       if (index > 0) {
-        const earlier = element("button", "settings-segment", "←");
-        earlier.type = "button";
+        const earlier = buttonElement("settings-segment", "←");
         earlier.setAttribute("aria-label", l10n.t("Move {0} earlier", label));
         earlier.title = l10n.t("Move {0} earlier", label);
         earlier.disabled = busy;
@@ -230,8 +220,7 @@ export function createWorkStageCastSettings(category: HTMLElement, card: HTMLEle
         chip.appendChild(earlier);
         if (focusWanted !== null && focusWanted !== "choice" && focusWanted.id === id && focusWanted.control === "earlier") focusTarget = earlier;
       }
-      const remove = element("button", "settings-segment", CLOSE_GLYPH);
-      remove.type = "button";
+      const remove = buttonElement("settings-segment", CLOSE_GLYPH);
       remove.setAttribute("aria-label", l10n.t("Remove {0}", label));
       remove.title = l10n.t("Remove {0}", label);
       remove.disabled = busy;

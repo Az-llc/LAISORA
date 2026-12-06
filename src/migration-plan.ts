@@ -3,6 +3,7 @@ import { claudeProjectDirName, normalizeDriveLetter } from "./claude-env";
 import { escapeRegExp } from "./regexp-escape";
 import { isMigrationCategory, isProjectDirName, type MigrationCategory } from "./migration-categories";
 import { todoBindableFolderPath, type TodoDocument, type TodoGroup, type TodoGroupAlias, type TodoGroupFolder } from "./todo-model";
+import { isObjectRecord } from "./object-record";
 
 export const CLAUDE_ENV_ENTRIES = ["CLAUDE.md", "rules", "hooks", "skills", "agents", "commands", "output-styles", "plugins", "settings.json", "settings.local.json", "keybindings.json"] as const;
 export const MIGRATION_DIR = "laisora-migration";
@@ -38,16 +39,15 @@ export interface MigrationManifest {
   readonly folders: readonly MigrationManifestFolder[];
 }
 
-const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 const isCount = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
 
 export function parseMigrationManifest(text: string): MigrationManifest | undefined {
   let value: unknown;
   try { value = JSON.parse(text); } catch { return undefined; }
-  if (!isRecord(value) || value.format !== MIGRATION_FORMAT || typeof value.exportedAt !== "string" || typeof value.home !== "string" || typeof value.configDir !== "string") return undefined;
+  if (!isObjectRecord(value) || value.format !== MIGRATION_FORMAT || typeof value.exportedAt !== "string" || typeof value.home !== "string" || typeof value.configDir !== "string") return undefined;
   if (!Array.isArray(value.categories) || !value.categories.every(isMigrationCategory)) return undefined;
-  if (!isRecord(value.counts) || !Object.values(value.counts).every(isCount)) return undefined;
-  if (!Array.isArray(value.folders) || !value.folders.every(folder => isRecord(folder) && typeof folder.dirName === "string" && isProjectDirName(folder.dirName)
+  if (!isObjectRecord(value.counts) || !Object.values(value.counts).every(isCount)) return undefined;
+  if (!Array.isArray(value.folders) || !value.folders.every(folder => isObjectRecord(folder) && typeof folder.dirName === "string" && isProjectDirName(folder.dirName)
     && (folder.cwd === undefined || typeof folder.cwd === "string" && folder.cwd !== "") && isCount(folder.sessions) && isCount(folder.conversationFiles) && isCount(folder.memoryFiles))) return undefined;
   return {
     format: MIGRATION_FORMAT, exportedAt: value.exportedAt, home: value.home, configDir: value.configDir, categories: value.categories,
@@ -174,7 +174,7 @@ export function remapHomeInText(text: string, from: string, to: string): string 
 export function remapJsonPaths(value: unknown, from: string, to: string): unknown {
   if (typeof value === "string") return remapHomeInText(value, from, to);
   if (Array.isArray(value)) return value.map(entry => remapJsonPaths(entry, from, to));
-  if (isRecord(value)) return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, remapJsonPaths(entry, from, to)]));
+  if (isObjectRecord(value)) return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, remapJsonPaths(entry, from, to)]));
   return value;
 }
 
@@ -391,7 +391,7 @@ export function userMcpServers(globalConfigText: string | undefined): Record<str
   if (globalConfigText === undefined) return {};
   try {
     const value = JSON.parse(globalConfigText) as unknown;
-    return isRecord(value) && isRecord(value.mcpServers) ? value.mcpServers : {};
+    return isObjectRecord(value) && isObjectRecord(value.mcpServers) ? value.mcpServers : {};
   } catch { return {}; }
 }
 
@@ -406,7 +406,7 @@ export function secretLikeValue(text: string): boolean {
 }
 
 export function secretLikeEntries(record: unknown): string[] {
-  if (!isRecord(record)) return [];
+  if (!isObjectRecord(record)) return [];
   return Object.entries(record).filter(([name, value]) => typeof value === "string" && value !== ""
     && (SECRET_NAME.test(name) && !(COUNT_NAME.test(name) && PLAIN_SETTING_VALUE.test(value.trim())) || secretLikeValue(value))).map(([name]) => name);
 }
@@ -414,12 +414,12 @@ export function secretLikeEntries(record: unknown): string[] {
 const PLAIN_SETTING_VALUE = /^(-?\d+(\.\d+)?|true|false|yes|no|on|off)$/i;
 const COUNT_NAME = /(_TOKENS$|^MAX_|_LIMIT$|_TIMEOUT$|_MS$)/i;
 
-const filledEntries = (record: unknown): string[] => isRecord(record) ? Object.entries(record).filter(([, value]) => value !== "" && value !== null && value !== undefined).map(([name]) => name) : [];
+const filledEntries = (record: unknown): string[] => isObjectRecord(record) ? Object.entries(record).filter(([, value]) => value !== "" && value !== null && value !== undefined).map(([name]) => name) : [];
 
 export function mcpServersWithKeys(servers: Record<string, unknown>): string[] {
   const listed = (value: unknown) => (typeof value === "string" ? [value] : Array.isArray(value) ? value : [])
     .some(entry => typeof entry === "string" && (SECRET_NAME.test(entry) || secretLikeValue(entry)));
-  return Object.entries(servers).filter(([, server]) => isRecord(server)
+  return Object.entries(servers).filter(([, server]) => isObjectRecord(server)
     && (secretLikeEntries(server.env).length > 0 || filledEntries(server.headers).length > 0 || listed(server.args) || listed(server.url)))
     .map(([name]) => name);
 }
@@ -428,7 +428,7 @@ export function claudeSettingsKeyFields(text: string | undefined): string[] {
   if (text === undefined) return [];
   try {
     const value = JSON.parse(text) as unknown;
-    if (!isRecord(value)) return [];
+    if (!isObjectRecord(value)) return [];
     return [...secretLikeEntries(value.env).map(name => `env.${name}`), ...(typeof value.apiKeyHelper === "string" && value.apiKeyHelper !== "" ? ["apiKeyHelper"] : [])];
   } catch { return []; }
 }
@@ -438,11 +438,11 @@ export function mergedGlobalConfig(globalConfigText: string | undefined, servers
   if (globalConfigText !== undefined) {
     try {
       const value = JSON.parse(globalConfigText) as unknown;
-      if (!isRecord(value)) return undefined;
+      if (!isObjectRecord(value)) return undefined;
       current = value;
     } catch { return undefined; }
   }
-  const existing = isRecord(current.mcpServers) ? current.mcpServers : {};
+  const existing = isObjectRecord(current.mcpServers) ? current.mcpServers : {};
   return `${JSON.stringify({ ...current, mcpServers: { ...existing, ...servers } }, null, 2)}\n`;
 }
 

@@ -1,5 +1,6 @@
 import { isHistoryEvent, type NormalizedEvent } from "./protocol";
 import { isDelegationLaunchTool, isMainExternalRun } from "./claude-tool-names";
+import { capOldest, evictOldestOver } from "./evict-oldest";
 
 export const BACKGROUND_ACTIVITY_LIST_MAX = 256;
 
@@ -94,17 +95,10 @@ function setDelegationRunning(state: BackgroundActivityState, agentId: string, r
   return changed;
 }
 
-function dropOldest(set: Set<string>): void {
-  while (set.size > BACKGROUND_ACTIVITY_LIST_MAX) {
-    const first = set.values().next().value as string;
-    set.delete(first);
-  }
-}
-
 function enforceCaps(state: BackgroundActivityState): void {
-  if (state.tasks.length > BACKGROUND_ACTIVITY_LIST_MAX) state.tasks = state.tasks.slice(-BACKGROUND_ACTIVITY_LIST_MAX);
-  dropOldest(state.finishedTaskIds);
-  dropOldest(state.lifecycleSeenIds);
+  state.tasks = capOldest(state.tasks, BACKGROUND_ACTIVITY_LIST_MAX).items;
+  evictOldestOver(state.finishedTaskIds, BACKGROUND_ACTIVITY_LIST_MAX);
+  evictOldestOver(state.lifecycleSeenIds, BACKGROUND_ACTIVITY_LIST_MAX);
   while (state.delegations.size > BACKGROUND_ACTIVITY_LIST_MAX) {
     let victim: string | undefined;
     for (const [key, d] of state.delegations) {

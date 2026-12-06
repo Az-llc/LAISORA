@@ -10,6 +10,7 @@ import { declaredBackgroundLaunch, delegationCount, isCountedExternalRunCall, is
 import { isFailedToolResult, isRejectedBeforeRun, taskNotificationTerminal } from "./tool-result-signals";
 import { conductorStopTarget } from "./tool-intent";
 import { callLane, unfinishedCallEnd, launchlessRunSpan, moreRuns, childActivity, childRecordEnd, childUsageCounts, closeRun, currentRunStart, delegationRuns, intersectSpans, measureSpans, memberRunTimes, runElapsedMs, runEnd, runSpans, subtractSpans, unionSpans, type CallLane, type ChildTranscriptSpan, type RunStop, type RunTimes, type Span, isChildCall, launchedUnder, launcherOwning, descendantStopAt, resumedRunStop } from "./spans";
+import { capOldest } from "./evict-oldest";
 
 export type TimeBucket = "generate" | "tool" | "delegation" | "confirm" | "reply";
 export type TimeLane = CallLane;
@@ -127,7 +128,7 @@ export function pushModelMark(marks: ModelMark[], at: number, model: string, sam
     return marks;
   }
   marks.push({ at, model });
-  return marks.length > MAX_MODEL_MARKS ? marks.slice(marks.length - MAX_MODEL_MARKS) : marks;
+  return capOldest(marks, MAX_MODEL_MARKS).items;
 }
 
 export interface ToolInterval {
@@ -431,8 +432,8 @@ function isPositionalLiveBlockId(blockId: string): boolean {
 function appendWorkBlock(state: TimeBucketState, block: Omit<RequestBlockRecord, "blockId">, blockId: string): TimeBucketState {
   const blocks = [...state.blocks, { ...block, requestNumber: block.requestNumber ?? (block.turnId === null ? undefined : requestNumberOf(state.requestNumbers, block.turnId)),
     blockId }];
-  const dropped = Math.max(0, blocks.length - MAX_TIME_BLOCKS);
-  return { ...state, blocks: dropped ? blocks.slice(dropped) : blocks, droppedBlockCount: state.droppedBlockCount + dropped };
+  const capped = capOldest(blocks, MAX_TIME_BLOCKS);
+  return { ...state, blocks: capped.items, droppedBlockCount: state.droppedBlockCount + capped.dropped };
 }
 
 function openPlanBlock(state: TimeBucketState, opening: { goal?: string; text: string; start: number; turnId: string }, live: boolean, openedBy?: string): TimeBucketState {
@@ -564,12 +565,9 @@ export function launchItemNumber(event: Extract<NormalizedEvent, { kind: "tool_c
 }
 
 function pushBounded(list: ToolInterval[], item: ToolInterval, state: { droppedIntervalCount: number }): ToolInterval[] {
-  const next = [...list, item];
-  if (next.length > MAX_TIME_TOOL_INTERVALS) {
-    state.droppedIntervalCount += next.length - MAX_TIME_TOOL_INTERVALS;
-    return next.slice(next.length - MAX_TIME_TOOL_INTERVALS);
-  }
-  return next;
+  const capped = capOldest([...list, item], MAX_TIME_TOOL_INTERVALS);
+  state.droppedIntervalCount += capped.dropped;
+  return capped.items;
 }
 
 function withoutPendingStale(span: BackgroundTaskSpan): BackgroundTaskSpan {
@@ -936,12 +934,9 @@ export function foldTimeBuckets(state: TimeBucketState, event: NormalizedEvent, 
         start: ts,
         turnId: event.turnId ?? state.openTurn?.turnId ?? null,
       };
-      let blocks = [...state.blocks, block];
-      if (blocks.length > MAX_TIME_BLOCKS) {
-        n.droppedBlockCount = state.droppedBlockCount + (blocks.length - MAX_TIME_BLOCKS);
-        blocks = blocks.slice(blocks.length - MAX_TIME_BLOCKS);
-      }
-      n.blocks = blocks;
+      const capped = capOldest([...state.blocks, block], MAX_TIME_BLOCKS);
+      if (capped.dropped > 0) n.droppedBlockCount = state.droppedBlockCount + capped.dropped;
+      n.blocks = capped.items;
       return n;
     }
     case "tool_call_started": {

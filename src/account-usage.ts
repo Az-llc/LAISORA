@@ -10,6 +10,7 @@ import {
   type AccountUsageSnapshot,
   type ApiKeyPolicy,
 } from "./protocol";
+import { isObjectRecord } from "./object-record";
 
 const DOCUMENTED_WINDOWS: ReadonlyArray<readonly [string, string, string | undefined]> = [
   ["five_hour", "session", undefined],
@@ -17,10 +18,6 @@ const DOCUMENTED_WINDOWS: ReadonlyArray<readonly [string, string, string | undef
   ["seven_day_opus", "weekly_scoped", "Opus"],
   ["seven_day_sonnet", "weekly_scoped", "Sonnet"],
 ];
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function parseResetsAt(value: unknown): number | null | undefined {
   if (value === null || value === undefined) return null;
@@ -34,14 +31,14 @@ function clip(text: string, max: number): string {
 }
 
 function serverRow(value: unknown): AccountUsageRow | undefined {
-  if (!isRecord(value)) return undefined;
+  if (!isObjectRecord(value)) return undefined;
   const { kind, percent, severity, scope } = value;
   if (typeof kind !== "string" || kind.length === 0 || typeof percent !== "number" || !Number.isFinite(percent)) return undefined;
   const resetsAt = parseResetsAt(value.resets_at);
   if (resetsAt === undefined) return undefined;
-  const scopeRecord = isRecord(scope) ? scope : undefined;
+  const scopeRecord = isObjectRecord(scope) ? scope : undefined;
   const scopeName = [scopeRecord?.model, scopeRecord?.surface]
-    .map((part) => (isRecord(part) && typeof part.display_name === "string" ? part.display_name : undefined))
+    .map((part) => (isObjectRecord(part) && typeof part.display_name === "string" ? part.display_name : undefined))
     .find((name) => name !== undefined && name.length > 0);
   return {
     kind: clip(kind, 100),
@@ -53,14 +50,14 @@ function serverRow(value: unknown): AccountUsageRow | undefined {
 }
 
 function windowRow(kind: string, value: unknown, scope: string | undefined): AccountUsageRow | undefined {
-  if (!isRecord(value) || typeof value.utilization !== "number" || !Number.isFinite(value.utilization)) return undefined;
+  if (!isObjectRecord(value) || typeof value.utilization !== "number" || !Number.isFinite(value.utilization)) return undefined;
   const resetsAt = parseResetsAt(value.resets_at);
   if (resetsAt === undefined) return undefined;
   return { kind, percent: value.utilization, resetsAt, ...(scope !== undefined ? { scope: clip(scope, 100) } : {}) };
 }
 
 export function accountUsageRows(rateLimits: unknown, nowMs: number): AccountUsageRow[] | null {
-  if (!isRecord(rateLimits)) return null;
+  if (!isObjectRecord(rateLimits)) return null;
   let rows: AccountUsageRow[];
   if (Array.isArray(rateLimits.limits)) {
     rows = rateLimits.limits.map(serverRow).filter((row): row is AccountUsageRow => row !== undefined);
@@ -70,7 +67,7 @@ export function accountUsageRows(rateLimits: unknown, nowMs: number): AccountUsa
       .filter((row): row is AccountUsageRow => row !== undefined);
     if (Array.isArray(rateLimits.model_scoped)) {
       for (const entry of rateLimits.model_scoped) {
-        const name = isRecord(entry) && typeof entry.display_name === "string" ? entry.display_name : undefined;
+        const name = isObjectRecord(entry) && typeof entry.display_name === "string" ? entry.display_name : undefined;
         const row = windowRow("weekly_scoped", entry, name);
         if (row) rows.push(row);
       }
@@ -111,7 +108,7 @@ export async function rateLimitsViaUsageCommand(opts: UsageCommandOptions): Prom
       if (abortController.signal.aborted) break;
       if (message.type !== "assistant") continue;
       const report = (message as { usage_report?: unknown }).usage_report;
-      if (isRecord(report)) return report.rate_limits ?? null;
+      if (isObjectRecord(report)) return report.rate_limits ?? null;
     }
     if (abortController.signal.aborted) throw new Error("usage command aborted");
     return null;

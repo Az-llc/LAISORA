@@ -8,6 +8,8 @@ import { approx, approxDuration, formatDuration, clock, dayClock } from "./forma
 import { memberRunTimes, runElapsedMs, runSpans } from "../spans";
 import { TERM_NOTES, termSpan, type TermKey } from "./term";
 import { FOLD_MARK_SLOT_PX, MARKS, foldGlyph } from "./marks";
+import { buttonElement, decorativeIcon, element, labelledElement } from "./element";
+import { tabPanel } from "./view-pane";
 
 export const NO_WORK_SUMMARY_TEXT = l10n.t("No work summary yet.");
 
@@ -350,19 +352,13 @@ function iconButton(icon: string, label: string, onClick: () => void): HTMLButto
   button.type = "button";
   button.title = label;
   button.setAttribute("aria-label", label);
-  const glyph = document.createElement("span");
-  glyph.className = `l-icon ${icon}`;
-  glyph.setAttribute("aria-hidden", "true");
-  button.append(glyph);
+  button.append(decorativeIcon(icon));
   button.addEventListener("click", onClick);
   return button;
 }
 
 function span(className: string, text: string): HTMLElement {
-  const el = document.createElement("span");
-  el.className = className;
-  el.textContent = text;
-  return el;
+  return element("span", className, text);
 }
 
 
@@ -538,12 +534,7 @@ export class WorkGraph {
     private readonly scrollPort?: GraphScrollPort,
     private readonly modelDisplayName: (model: string) => string | undefined = model => model
   ) {
-    this.rootEl = document.createElement("div");
-    this.rootEl.className = "work-graph";
-    this.rootEl.id = `wg-panel-${this.tabId}`;
-    this.rootEl.setAttribute("role", "tabpanel");
-    this.rootEl.setAttribute("aria-labelledby", `wotab-graph-${this.tabId}`);
-    this.rootEl.tabIndex = 0;
+    this.rootEl = tabPanel("work-graph", "graph", this.tabId);
 
     this.coverageEl = document.createElement("div");
     this.coverageEl.className = "wg-coverage";
@@ -555,10 +546,7 @@ export class WorkGraph {
     this.zoomBarEl.className = "wg-zoom-bar";
     this.zoomRangeEl = document.createElement("span");
     this.zoomRangeEl.className = "wg-zoom-range";
-    this.zoomAllEl = document.createElement("button");
-    this.zoomAllEl.className = "wg-zoom-all";
-    this.zoomAllEl.type = "button";
-    this.zoomAllEl.textContent = l10n.t("Whole");
+    this.zoomAllEl = buttonElement("wg-zoom-all", l10n.t("Whole"));
     this.zoomAllEl.title = l10n.t("Back to the whole session (Esc on a row, or double-click / quickly press the minimap frame twice also returns)");
     this.zoomAllEl.setAttribute("aria-pressed", "true");
     this.zoomAllEl.addEventListener("click", () => {
@@ -578,10 +566,7 @@ export class WorkGraph {
     this.miniEl.addEventListener("pointercancel", (e) => this.onMiniPointerUp(e));
     this.miniEl.addEventListener("lostpointercapture", (e) => this.onMiniPointerUp(e));
     this.miniEl.addEventListener("dblclick", (e) => this.onMiniDblClick(e));
-    this.legendEl = document.createElement("div");
-    this.legendEl.className = "wg-legend";
-    this.legendEl.setAttribute("role", "group");
-    this.legendEl.setAttribute("aria-label", l10n.t("Graph legend"));
+    this.legendEl = labelledElement("div", "wg-legend", "group", l10n.t("Graph legend"));
     this.noteEl = document.createElement("div");
     this.noteEl.className = "wg-note";
     this.axisEl = svgEl("svg", { class: "wg-axis", "aria-hidden": "true" });
@@ -589,8 +574,8 @@ export class WorkGraph {
     this.timelineEl = document.createElement("div");
     this.timelineEl.className = "wg-timeline-head";
     const heading = document.createElement("div");
-    this.expandAllEl = iconButton("l-icon-expand-all", l10n.t("Expand all items"), () => this.setExpanded(this.togglableKeys(), true));
-    this.collapseAllEl = iconButton("l-icon-collapse-all", l10n.t("Collapse all items"), () => this.setExpanded([...this.expandedItems], false));
+    this.expandAllEl = iconButton("expand-all", l10n.t("Expand all items"), () => this.setExpanded(this.togglableKeys(), true));
+    this.collapseAllEl = iconButton("collapse-all", l10n.t("Collapse all items"), () => this.setExpanded([...this.expandedItems], false));
     const foldAll = document.createElement("span");
     foldAll.className = "wg-fold-all";
     foldAll.setAttribute("role", "group");
@@ -1392,9 +1377,7 @@ export class WorkGraph {
   private renderToggles(toggles: readonly GraphToggle[]): void {
     this.toggleLayerEl.textContent = "";
     for (const toggle of toggles) {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = "wg-item-toggle";
+      const button = buttonElement("wg-item-toggle");
       button.dataset.rowKey = toggle.key;
       button.setAttribute("aria-expanded", String(toggle.expanded));
       button.setAttribute("aria-label", toggle.label);

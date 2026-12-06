@@ -2,6 +2,7 @@ import type { PermissionResult } from "@anthropic-ai/claude-agent-sdk" with { "r
 import type { AskUserQuestionSpec } from "./protocol";
 import { laisoraDenialMessage } from "./tool-result-signals";
 import { isCommandInput } from "./human-input-vocabulary";
+import { asObjectRecord } from "./object-record";
 
 export const ASK_UNANSWERED_KINDS = ["skipped", "replied_in_chat", "dismissed"] as const;
 export type AskUnansweredKind = typeof ASK_UNANSWERED_KINDS[number];
@@ -30,14 +31,11 @@ const ASK_UNANSWERED_MODEL_TEXT: Readonly<Record<SentUnansweredKind, string>> = 
   replied_in_chat: "(not answered: the user replied in the chat instead; read the user's next message)",
 };
 
-const asObject = (value: unknown): Record<string, unknown> | undefined =>
-  typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
-
 export function askUnansweredQuestions(toolUseResult: unknown): Map<string, AskUnansweredKind> {
   const out = new Map<string, AskUnansweredKind>();
-  const annotations = asObject(asObject(toolUseResult)?.annotations);
+  const annotations = asObjectRecord(asObjectRecord(toolUseResult)?.annotations);
   for (const [question, annotation] of Object.entries(annotations ?? {})) {
-    const kind = asObject(annotation)?.unanswered;
+    const kind = asObjectRecord(annotation)?.unanswered;
     if (isAskUnansweredKind(kind)) out.set(question, kind);
   }
   return out;
@@ -75,7 +73,7 @@ export function approvalPermission(
   const kind = decision.resolvedBy !== undefined ? ASK_UNANSWERED_BY.get(decision.resolvedBy) : undefined;
   const texts = [...new Set(questions?.questions.map((q) => q.question) ?? [])];
   if (kind === undefined || !unansweredCapable || texts.length === 0) return denied;
-  const annotations = asObject(input.annotations) ?? {};
+  const annotations = asObjectRecord(input.annotations) ?? {};
   return {
     unanswered: kind,
     permission: {
@@ -83,7 +81,7 @@ export function approvalPermission(
       updatedInput: {
         ...input,
         answers: Object.fromEntries(texts.map((q) => [q, ASK_UNANSWERED_MODEL_TEXT[kind]])),
-        annotations: { ...annotations, ...Object.fromEntries(texts.map((q) => [q, { ...asObject(annotations[q]), unanswered: kind }])) },
+        annotations: { ...annotations, ...Object.fromEntries(texts.map((q) => [q, { ...asObjectRecord(annotations[q]), unanswered: kind }])) },
       },
     },
   };

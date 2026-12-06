@@ -17,7 +17,7 @@ import { failureCount } from "./failure-count";
 import { createLoader } from "./loader";
 import { termSpan, type TermKey } from "./term";
 import { MARKS } from "./marks";
-import { element } from "./element";
+import { element, buttonElement, labelledElement, liveStatus } from "./element";
 
 type UiTabId = "basic" | "instruction" | "report" | "messages" | "tools";
 
@@ -133,14 +133,12 @@ export class AgentInspector {
     const line = element("div", "wi-head-line");
     this.kindEl = element("span", "wi-code");
     const actions = element("div", "wi-actions");
-    this.maxEl = element("button", "wi-act wi-max");
-    this.maxEl.type = "button";
+    this.maxEl = buttonElement("wi-act wi-max");
     this.maxEl.title = l10n.t("Maximize / restore");
     this.maxEl.setAttribute("aria-label", l10n.t("Maximize / restore"));
     this.maxEl.append(element("span", "wi-max-icon"));
     this.maxEl.onclick = () => this.setMaximized(!this.popEl.classList.contains("max"));
-    this.closeEl = element("button", "wi-act wi-close");
-    this.closeEl.type = "button";
+    this.closeEl = buttonElement("wi-act wi-close");
     this.closeEl.setAttribute("aria-keyshortcuts", "Escape");
     closeGlyphButton(this.closeEl, l10n.t("Close (Esc)"));
     this.closeEl.onclick = () => this.close();
@@ -152,20 +150,15 @@ export class AgentInspector {
     this.axisEl = element("div", "wi-axis");
     head.append(line, this.titleEl, this.metaEl, this.axisEl);
 
-    this.navEl = element("nav", "wi-sections");
-    this.navEl.setAttribute("role", "tablist");
-    this.navEl.setAttribute("aria-label", l10n.t("Inspector sections"));
+    this.navEl = labelledElement("nav", "wi-sections", "tablist", l10n.t("Inspector sections"));
 
     this.bodyEl = element("div", "wi-body");
     this.bodyEl.id = `wi-body-${tabId}`;
     this.bodyEl.setAttribute("role", "tabpanel");
     const state = element("div", "wi-state");
-    this.statusEl = element("div", "wi-status");
-    this.statusEl.setAttribute("role", "status");
-    this.statusEl.setAttribute("aria-live", "polite");
+    this.statusEl = liveStatus(element("div", "wi-status"));
     this.statusEl.setAttribute("aria-atomic", "true");
-    this.retryEl = element("button", "wi-retry", l10n.t("Retry"));
-    this.retryEl.type = "button";
+    this.retryEl = buttonElement("wi-retry", l10n.t("Retry"));
     this.retryEl.hidden = true;
     this.retryEl.onclick = () => {
       if (this.pending) return;
@@ -263,8 +256,7 @@ export class AgentInspector {
     this.navEl.textContent = "";
     this.tabButtons = new Map();
     for (const tab of AGENT_TABS) {
-      const button = element("button", "wi-tab");
-      button.type = "button";
+      const button = buttonElement("wi-tab");
       button.id = `wi-tab-${tab.id}-${this.tabId}`;
       button.setAttribute("role", "tab");
       button.setAttribute("aria-controls", this.bodyEl.id);
@@ -444,8 +436,7 @@ export class AgentInspector {
   private failuresValue(count: number): Node {
     const value = failureCount(count);
     if (count > 0) {
-      const go = element("button", "wi-link wi-go", `${l10n.t("View in Tool execution")} ${MARKS.go}`);
-      go.type = "button";
+      const go = buttonElement("wi-link wi-go", `${l10n.t("View in Tool execution")} ${MARKS.go}`);
       go.dataset.focusKey = "go-tools";
       go.onclick = () => this.setTab("tools", true);
       value.append(go);
@@ -520,8 +511,7 @@ export class AgentInspector {
     const total = element("span", "");
     total.append(l10n.t("{0} items", page.tools.length));
     if (failed > 0) total.append(" · ", element("span", "wi-x", "✗"), " ", l10n.t("{0} failed", failed));
-    const toggle = element("button", "wi-link");
-    toggle.type = "button";
+    const toggle = buttonElement("wi-link");
     toggle.dataset.focusKey = "expand-all";
     head.append(total, toggle);
     const list = element("div", "wi-tools");

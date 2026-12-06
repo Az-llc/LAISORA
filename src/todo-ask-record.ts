@@ -4,6 +4,7 @@ import type { ConversationMessage } from "./conversation-history";
 import { mayHoldAskBlock } from "./markdown-ast";
 import { createConversationMessageParser, extractCliInsertedUserText, extractHumanUserPrompt } from "./session-transcript";
 import { todoAskDecisionTracker, todoAskSourceMessages, todoDecisionKey, type TodoAskDecisionTracker, type TodoDecision, type TodoDecisionAsk, type TodoRecordMessage } from "./todo-model";
+import { isObjectRecord } from "./object-record";
 
 export interface RecordLineSink<R> {
   push(lines: string[]): Promise<void> | void;
@@ -333,17 +334,13 @@ export type TodoWorkTurns = ReadonlyMap<string, TodoWorkTurn>;
 
 const COMPACT_COMMAND = /<command-name>\/compact<\/command-name>/;
 
-function isRecordObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function compactRecord(record: Record<string, unknown>): "close" | "skip" | null {
-  if (record.type === "system" && record.subtype === "compact_boundary") return isRecordObject(record.compact_metadata) && record.compact_metadata.trigger === "manual" ? "close" : "skip";
+  if (record.type === "system" && record.subtype === "compact_boundary") return isObjectRecord(record.compact_metadata) && record.compact_metadata.trigger === "manual" ? "close" : "skip";
   if (record.type !== "user") return null;
   if (record.isCompactSummary === true) return "skip";
-  const content = isRecordObject(record.message) ? record.message.content : undefined;
+  const content = isObjectRecord(record.message) ? record.message.content : undefined;
   const text = typeof content === "string" ? content
-    : Array.isArray(content) ? content.map(block => isRecordObject(block) && typeof block.text === "string" ? block.text : "").join("") : "";
+    : Array.isArray(content) ? content.map(block => isObjectRecord(block) && typeof block.text === "string" ? block.text : "").join("") : "";
   return COMPACT_COMMAND.test(text) ? "close" : null;
 }
 
@@ -366,7 +363,7 @@ export function todoWorkTurnSink(): RecordLineSink<TodoWorkTurns> {
       for (const line of lines) {
         let record: unknown;
         try { record = JSON.parse(line); } catch { continue; }
-        if (!isRecordObject(record) || record.isSidechain === true || record.isMeta === true || record.forkedFrom !== undefined) continue;
+        if (!isObjectRecord(record) || record.isSidechain === true || record.isMeta === true || record.forkedFrom !== undefined) continue;
         const compact = compactRecord(record);
         if (compact === "close") close();
         if (compact !== null) continue;

@@ -2,6 +2,7 @@ import * as l10n from "@vscode/l10n";
 import { BRIDGE_CONNECTIONS, isRemoteControlSessionUrl, type BridgeConnection } from "./protocol";
 import type { ClaudeConversation } from "./claudeHost";
 import { withLatestWritten } from "./capped-record";
+import { isObjectRecord } from "./object-record";
 
 export const REMOTE_CONTROL_CARD_SETTING = "remoteControl.showCard";
 export const REMOTE_CONTROL_SESSIONS_KEY = "remoteControl.sessions";
@@ -146,7 +147,7 @@ export function remoteControlAtLaunch(choice: boolean | undefined, autoEnable: b
 
 function recordsOf(raw: unknown): Record<string, RemoteControlRecord> {
   const out: Record<string, RemoteControlRecord> = {};
-  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return out;
+  if (!isObjectRecord(raw)) return out;
   for (const [sessionId, value] of Object.entries(raw)) {
     const bridgeSessionId = (value as { bridgeSessionId?: unknown } | null)?.bridgeSessionId;
     if (typeof bridgeSessionId === "string" && bridgeSessionId.length > 0) out[sessionId] = { bridgeSessionId };

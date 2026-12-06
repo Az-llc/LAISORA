@@ -1,3 +1,5 @@
+import { enabledUnlessFalse } from "./setting-enabled";
+
 export const MEMORY_BLOCK_PROJECT_TYPE_SETTING = "memory.blockProjectType";
 export const GUARD_ENABLED_SETTING = "guard.enabled";
 export const MODEL_NOTES_RULE = "Notes about specific models (a model or executor name with an effort level or a claim about what it is good or bad at, or a model name or version) are refused in instruction files and memory because they go stale with model generations";
@@ -14,7 +16,7 @@ export interface PlacementSettings {
 }
 
 export function placementSettingsOf(cfg: { get<T>(key: string): T | undefined }): PlacementSettings {
-  return { guardEnabled: cfg.get<boolean>(GUARD_ENABLED_SETTING) !== false, blockProjectType: cfg.get<boolean>(MEMORY_BLOCK_PROJECT_TYPE_SETTING) === true };
+  return { guardEnabled: enabledUnlessFalse(cfg.get<boolean>(GUARD_ENABLED_SETTING)), blockProjectType: cfg.get<boolean>(MEMORY_BLOCK_PROJECT_TYPE_SETTING) === true };
 }
 
 export interface Placement {

@@ -9,7 +9,7 @@ import type { TodoAskActions, TodoAskRow } from "./todo-asks";
 import { TODO_ROW_FLASH_MS, todoFlashList, TodoRowRenderer } from "./todo-row-view";
 import type { TodoAttention } from "./todo-view";
 import { deriveTodoList, localDateKey, todoDrawerScope, type TodoDrawerScope } from "./todo-rows";
-import { element as el } from "./element";
+import { decorativeIcon, element as el, flashClass, labelledElement } from "./element";
 
 export interface TodoDrawerSource {
   readonly enabled: boolean;
@@ -77,9 +77,7 @@ export class TodoDrawer implements DrawerOccupant {
     this.button.setAttribute("aria-haspopup", "dialog");
     this.button.setAttribute("aria-expanded", "false");
     this.button.setAttribute("aria-controls", "tododrawer");
-    const icon = el("span", "l-icon l-icon-checklist");
-    icon.setAttribute("aria-hidden", "true");
-    this.button.append(icon);
+    this.button.append(decorativeIcon("checklist"));
 
     this.linkButton = todoButton("todo-link-chip", "", () => {
       const id = this.linkedItemId();
@@ -87,10 +85,8 @@ export class TodoDrawer implements DrawerOccupant {
     });
     this.linkButton.id = "todolinkbtn";
 
-    this.root = el("aside", "todo-drawer");
+    this.root = labelledElement("aside", "todo-drawer", "dialog", l10n.t("ToDo items for this conversation"));
     this.root.id = "tododrawer";
-    this.root.setAttribute("role", "dialog");
-    this.root.setAttribute("aria-label", l10n.t("ToDo items for this conversation"));
     this.root.hidden = true;
     this.root.addEventListener("keydown", (e) => {
       if (e.key === "Escape" && !(e.target instanceof HTMLInputElement)) {
@@ -108,9 +104,7 @@ export class TodoDrawer implements DrawerOccupant {
     }, l10n.t("Open the shown item's details in the ToDo tab"));
     this.runningBtn = todoButton("todo-link todo-drawer-running", "", () => this.next("running"), l10n.t("Show the next item with a working conversation"));
     this.waitingBtn = todoButton("todo-link todo-drawer-waiting", "", () => this.next("waiting"), l10n.t("Show the next item waiting for your decision"));
-    this.scopeEl = el("span", "todo-drawer-scope");
-    this.scopeEl.setAttribute("role", "radiogroup");
-    this.scopeEl.setAttribute("aria-label", l10n.t("Items shown"));
+    this.scopeEl = labelledElement("span", "todo-drawer-scope", "radiogroup", l10n.t("Items shown"));
     this.countEl = el("span", "todo-drawer-count");
     const bar = el("div", "todo-drawer-bar");
     const actions = el("div", "todo-drawer-actions");
@@ -180,9 +174,8 @@ export class TodoDrawer implements DrawerOccupant {
   private flash(id: string): void {
     const row = this.listEl.querySelector<HTMLElement>(`.todo-row[data-id="${CSS.escape(id)}"]`);
     if (!row) return;
-    row.classList.add("flash");
+    flashClass(row, "flash", TODO_ROW_FLASH_MS);
     row.scrollIntoView({ block: "nearest" });
-    setTimeout(() => row.classList.remove("flash"), TODO_ROW_FLASH_MS);
   }
 
   private scopeSet(): ReadonlySet<string> | null {

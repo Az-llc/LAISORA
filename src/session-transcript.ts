@@ -51,6 +51,7 @@ import { handoffNoticeCardText, handoffNoticeOf, type HandoffNoticeFacts } from 
 import { PUSH_NOTIFICATION_TOOL, isWaitNotifyRewake, waitNotifyLine, wakeLineAfterCall, type WakeLine } from "./wait-notify";
 import { toolInputPreview } from "./tool-input-preview";
 import { agentIdOfMetaName, agentIdOfTranscriptName, forkCopiedCount, forkCopiedLineCount, forkLaunchOf, forkOwnStart, withoutForkLaunchAnswer, type ForkLaunch, isSubagentMetaName, readSubagentMeta, subagentDirOf, subagentLaunchToolUseId, subagentMetaName, subagentTranscriptName, SUBAGENTS_DIR_NAME } from "./subagent-files";
+import { isObjectRecord } from "./object-record";
 
 export interface HistoryEvent {
   body: NormalizedEventBody & { provenance: EventProvenance };
@@ -626,7 +627,7 @@ function lineValue(line: string): LineValue | undefined {
   if (!line.trim()) return undefined;
   try {
     const parsed: unknown = JSON.parse(line);
-    return typeof parsed !== "object" || parsed === null || Array.isArray(parsed) ? NOT_OBJECT_LINE : parsed as Record<string, unknown>;
+    return !isObjectRecord(parsed) ? NOT_OBJECT_LINE : parsed;
   } catch {
     return UNPARSEABLE_LINE;
   }
@@ -3111,16 +3112,16 @@ export interface VerbatimUtterance {
 export function verbatimTextOf(record: Record<string, unknown>): string {
   const message = record.message;
   const content =
-    typeof message === "object" && message !== null && !Array.isArray(message)
-      ? (message as Record<string, unknown>).content
+    isObjectRecord(message)
+      ? message.content
       : undefined;
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";
   return content
     .map((block) => {
       const value =
-        typeof block === "object" && block !== null && !Array.isArray(block)
-          ? (block as Record<string, unknown>)
+        isObjectRecord(block)
+          ? block
           : undefined;
       return value?.type === "text" && typeof value.text === "string" ? value.text : "";
     })
@@ -3214,11 +3215,11 @@ export function extractVerbatim(records: readonly Record<string, unknown>[]): Ve
 
     const toolUseResult = record.type === "user" ? record.toolUseResult : undefined;
     const answers =
-      typeof toolUseResult === "object" && toolUseResult !== null && !Array.isArray(toolUseResult)
-        ? (toolUseResult as Record<string, unknown>).answers
+      isObjectRecord(toolUseResult)
+        ? toolUseResult.answers
         : undefined;
-    if (typeof answers === "object" && answers !== null && !Array.isArray(answers)) {
-      let entries = Object.entries(answers as Record<string, unknown>);
+    if (isObjectRecord(answers)) {
+      let entries = Object.entries(answers);
       if (!entries.every(([question, answer]) => typeof question === "string" && typeof answer === "string")) {
         throw new TypeError("AskUserQuestion answers must contain only string keys and values");
       }

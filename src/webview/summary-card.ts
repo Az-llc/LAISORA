@@ -1,4 +1,5 @@
 import * as l10n from "@vscode/l10n";
+import { buttonElement } from "./element";
 
 export type SummaryTone = "added" | "removed" | "muted";
 
@@ -32,9 +33,7 @@ export function summaryCardShell(card: HTMLElement, title: string, ...headExtras
 export function summaryFold(card: HTMLElement, overflow: readonly HTMLElement[], total: number, expanded: boolean, changed?: (expanded: boolean) => void,
   foldedLabel: (hidden: number, total: number) => string = (_hidden, all) => l10n.t("Show all ({0})", all)): void {
   if (overflow.length === 0) return;
-  const toggle = document.createElement("button");
-  toggle.type = "button";
-  toggle.className = "edit-summary-toggle";
+  const toggle = buttonElement("edit-summary-toggle");
   const apply = (expand: boolean) => {
     for (const item of overflow) item.hidden = !expand;
     toggle.setAttribute("aria-expanded", expand ? "true" : "false");

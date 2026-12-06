@@ -6,6 +6,7 @@ import { todoButton } from "./todo-edit";
 import { askStale, askStateLookup, createYouItems, isDeclaredAsk, isWaitingYouItem, nextAskStaleAt, type AskIdentity, type AskStale, type AskStateKey, type YouItem, type YouItemsReader } from "./you-items";
 import { askStaleLabel, youKindLabel } from "./you-list";
 import { element as el } from "./element";
+import { listenerSet } from "../listener-set";
 
 export const TODO_ASK_OPEN_WAIT_MS = 60_000;
 const TODO_ASK_JUMP_POLL_MS = 500;
@@ -33,11 +34,10 @@ export type SavedMessageAskState = AskMarks;
 
 let sharedTicked: ReadonlySet<string> = new Set();
 let linkedAskTabs: ReadonlySet<string> = new Set();
-const askSharingListeners = new Set<() => void>();
+const askSharingListeners = listenerSet();
 
 export function onAskCheckSharing(listener: () => void): () => void {
-  askSharingListeners.add(listener);
-  return () => askSharingListeners.delete(listener);
+  return askSharingListeners.subscribe(listener);
 }
 
 function sameSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
@@ -48,7 +48,7 @@ function setAskCheckSharing(ticked: ReadonlySet<string>, linked: ReadonlySet<str
   if (sameSet(ticked, sharedTicked) && sameSet(linked, linkedAskTabs)) return false;
   sharedTicked = ticked;
   linkedAskTabs = linked;
-  for (const listener of askSharingListeners) listener();
+  askSharingListeners.notify();
   return true;
 }
 
@@ -221,22 +221,21 @@ interface PendingJump {
 }
 
 let closedInTodo: ReadonlySet<string> = new Set();
-const closedInTodoListeners = new Set<() => void>();
+const closedInTodoListeners = listenerSet();
 
 export function todoAsksClosedInTodo(): ReadonlySet<string> {
   return closedInTodo;
 }
 
 export function onTodoAsksClosedInTodo(listener: () => void): () => void {
-  closedInTodoListeners.add(listener);
-  return () => closedInTodoListeners.delete(listener);
+  return closedInTodoListeners.subscribe(listener);
 }
 
 function setClosedInTodo(messages: Iterable<string>): void {
   const next = new Set(messages);
   if (next.size === closedInTodo.size && [...next].every(message => closedInTodo.has(message))) return;
   closedInTodo = next;
-  for (const listener of closedInTodoListeners) listener();
+  closedInTodoListeners.notify();
 }
 
 export class TodoAskBoard {

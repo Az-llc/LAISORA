@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import * as path from "node:path";
 import { writeFileAtomic } from "./atomic-file";
 import { isRunMetadata } from "./orchestration-executors";
+import { capOldest } from "./evict-oldest";
 
 export const ROSTER_EVIDENCE_VERSION = 1;
 export const MAX_ROSTER_INJECTIONS = 64;
@@ -136,8 +137,8 @@ export function mergeRosterEvidence(a: RosterEvidence, b: RosterEvidence): Roste
   }
   const starts = [...byId.values()].sort((x, y) => x.at - y.at);
   return {
-    injections: injections.slice(Math.max(0, injections.length - MAX_ROSTER_INJECTIONS)),
-    starts: starts.slice(Math.max(0, starts.length - MAX_AGENT_STARTS)),
+    injections: capOldest(injections, MAX_ROSTER_INJECTIONS).items,
+    starts: capOldest(starts, MAX_AGENT_STARTS).items,
   };
 }
 

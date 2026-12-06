@@ -21,6 +21,7 @@ import { createLoader } from "./loader";
 import { activeTabId } from "./main";
 import { bindTitleEditor } from "./session-header";
 import { todoHistoryLink, type TodoHistoryLink } from "./todo-links";
+import { buttonElement, element, labelledElement } from "./element";
 
 let onTodoSessionOpened: ((itemId: string) => void) | null = null;
 
@@ -117,10 +118,7 @@ function dayGroupLabel(group: HistoryDayGroup): string {
 }
 
 function span(className: string, text?: string): HTMLSpanElement {
-  const el = document.createElement("span");
-  el.className = className;
-  if (text !== undefined) el.textContent = text;
-  return el;
+  return element("span", className, text);
 }
 
 function appendMatches(node: HTMLElement, title: string, query: string): void {
@@ -286,10 +284,7 @@ function paintHistList(): void {
     head.className = "hist-group";
     head.setAttribute("role", "presentation");
     head.append(span("hist-group-label", label), span("hist-group-count", String(rows.length)));
-    const rowsEl = document.createElement("ul");
-    rowsEl.className = "hist-rows";
-    rowsEl.setAttribute("role", "group");
-    rowsEl.setAttribute("aria-label", label);
+    const rowsEl = labelledElement("ul", "hist-rows", "group", label);
     for (const s of rows) {
       const row = buildRow(s, query);
       rowsEl.appendChild(row);
@@ -365,9 +360,7 @@ function setRowHidden(s: SessionListItem, hidden: boolean): void {
 }
 
 function actionButton(kind: SessionListAction, s: SessionListItem): HTMLButtonElement {
-  const button = document.createElement("button");
-  button.type = "button";
-  button.className = `hist-action hist-action-${kind}`;
+  const button = buttonElement(`hist-action hist-action-${kind}`);
   button.dataset.action = kind;
   const label =
     kind === "rename" ? l10n.t("Rename session")
@@ -468,10 +461,7 @@ function showNotice(text: string, undo?: () => void): void {
   histNoticeEl.textContent = "";
   histNoticeEl.append(span("hist-notice-text", text));
   if (undo) {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "hist-notice-undo";
-    button.textContent = l10n.t("Undo");
+    const button = buttonElement("hist-notice-undo", l10n.t("Undo"));
     button.onclick = (event) => { event?.stopPropagation(); undo(); };
     histNoticeEl.append(button);
   }
@@ -603,10 +593,7 @@ export function onHistoryListFocus(): void {
 }
 
 export function initHistory(): void {
-  const sources = document.createElement("div");
-  sources.className = "hist-sources";
-  sources.setAttribute("role", "group");
-  sources.setAttribute("aria-label", l10n.t("History source"));
+  const sources = labelledElement("div", "hist-sources", "group", l10n.t("History source"));
   for (const [source, label] of [["laisora", "LAISORA"], ["claude", "Claude Code"]] as const) {
     const button = document.createElement("button");
     button.type = "button"; button.textContent = label;
@@ -621,9 +608,7 @@ export function initHistory(): void {
     sourceButtons.set(source, button); sources.appendChild(button);
   }
   histToolsEl.insertBefore(sources, histToolsEl.firstChild);
-  const toggle = document.createElement("button");
-  toggle.type = "button"; toggle.className = "hist-toggle-hidden";
-  toggle.textContent = l10n.t("Show hidden");
+  const toggle = buttonElement("hist-toggle-hidden", l10n.t("Show hidden"));
   toggle.setAttribute("aria-pressed", "false");
   toggle.onclick = () => {
     showHidden = !showHidden;
@@ -631,8 +616,7 @@ export function initHistory(): void {
     requestHistory();
   };
   hiddenToggle = toggle;
-  moreButton = document.createElement("button");
-  moreButton.type = "button"; moreButton.className = "hist-more";
+  moreButton = buttonElement("hist-more");
   moreButton.textContent = l10n.t("Load more sessions"); moreButton.hidden = true;
   moreButton.onclick = () => requestHistory(true);
   histFootEl.append(toggle, moreButton);

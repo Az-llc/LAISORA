@@ -11,12 +11,13 @@ dist/probe-*
 **/*.map
 
 # 実行時に読む media だけ。README の画像は同梱しない（相対 src と data: は VS Code の拡張詳細ページが剥がす）。
-# icon.png / laisora-icon.svg は package.json、css は extension.ts / settings-panel.ts が読み、tokens.css は main.css の @import が読む
+# icon.png / laisora-icon.svg は package.json、css は extension.ts / settings-panel.ts が読み、tokens.css は main.css の @import が読み、reply-shape.md は src/reply-shape-host.ts が読む
 !media/icon.png
 !media/laisora-icon.svg
 !media/main.css
 !media/tokens.css
 !media/settings.css
+!media/reply-shape.md
 !package.json
 !package.nls.json
 !package.nls.ja.json

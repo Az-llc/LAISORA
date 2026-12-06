@@ -137,6 +137,23 @@ export function adoptFallbackModel(target: { appliedModel?: string; effectiveMod
   target.effectiveModel = next.appliedModel;
 }
 
+export type ConversationDrop = "detached" | "stale";
+
+export function conversationDrop(conversationId: string | undefined, detached: ReadonlySet<string>,
+  expected: string | null): ConversationDrop | undefined {
+  if (conversationId !== undefined && detached.has(conversationId)) return "detached";
+  return conversationId && expected && conversationId !== expected ? "stale" : undefined;
+}
+
+export function dropLogLine(title: string, drop: ConversationDrop, kind: string): string {
+  return `[${title}] [drop] ${drop === "detached" ? "detached conversation event" : "stale event from old conversation"}: ${kind}`;
+}
+
+function droppedEvent(draft: EventFoldDraft, effects: FoldEffect[], drop: ConversationDrop, kind: string): FoldEventResult {
+  effects.push({ type: "log", message: dropLogLine(draft.title, drop, kind) });
+  return { draft, normalizedEvent: null, effects };
+}
+
 export function foldEventState(
   draft: EventFoldDraft,
   partial: NormalizedEventBody & { provenance?: EventProvenance },
@@ -145,28 +162,12 @@ export function foldEventState(
 ): FoldEventResult {
   const effects: FoldEffect[] = [];
 
-  if (conversationId !== undefined && draft.detachedConversationIds.has(conversationId)) {
-    effects.push({
-      type: "log",
-      message: `[${draft.title}] [drop] detached conversation event: ${partial.kind}`,
-    });
-    return { draft, normalizedEvent: null, effects };
-  }
+  const drop = conversationDrop(conversationId, draft.detachedConversationIds, draft.expectedConversationId);
+  if (drop === "detached") return droppedEvent(draft, effects, drop, partial.kind);
   if (meta?.gapBoundaries !== undefined && meta.gapBoundaries.length > 0) {
     draft.carriedGapBoundaries.push(...meta.gapBoundaries);
   }
-  if (
-    meta?.arrivalJudged !== true &&
-    conversationId &&
-    draft.expectedConversationId &&
-    conversationId !== draft.expectedConversationId
-  ) {
-    effects.push({
-      type: "log",
-      message: `[${draft.title}] [drop] stale event from old conversation: ${partial.kind}`,
-    });
-    return { draft, normalizedEvent: null, effects };
-  }
+  if (meta?.arrivalJudged !== true && drop === "stale") return droppedEvent(draft, effects, drop, partial.kind);
   const stamped = eventTime(partial, meta?.timestamp, draft.lastEventTimestamp, Date.now());
   const at = stamped ?? draft.lastEventTimestamp ?? UNOBSERVED_TIME;
   if (isGuardrailOnlyEventKind(partial.kind)) {

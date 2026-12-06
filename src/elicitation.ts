@@ -1,9 +1,11 @@
 import { APPROVAL_RESOLVED_BY } from "./ask-unanswered";
+import { asObjectRecord } from "./object-record";
+import { enabledUnlessFalse } from "./setting-enabled";
 
 export const MCP_ELICITATION_SETTING_KEY = "claude.mcpElicitation";
 
 export function mcpElicitationEnabled(get: (key: typeof MCP_ELICITATION_SETTING_KEY) => unknown): boolean {
-  return get(MCP_ELICITATION_SETTING_KEY) !== false;
+  return enabledUnlessFalse(get(MCP_ELICITATION_SETTING_KEY));
 }
 
 export const ELICITATION_CONTENT_LIMITS = { fields: 100, keyLength: 2000, textLength: 10_000, picks: 100 } as const;
@@ -70,14 +72,12 @@ export type ElicitationAnswer = {
 const text = (value: unknown): string | undefined => (typeof value === "string" && value.length > 0 ? value : undefined);
 const count = (value: unknown): number | undefined => (typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : undefined);
 const finite = (value: unknown): number | undefined => (typeof value === "number" && Number.isFinite(value) ? value : undefined);
-const record = (value: unknown): Record<string, unknown> | undefined =>
-  typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
 
 function titledOptions(list: unknown): ElicitationOption[] | undefined {
   if (!Array.isArray(list) || list.length === 0) return undefined;
   const options: ElicitationOption[] = [];
   for (const entry of list) {
-    const item = record(entry);
+    const item = asObjectRecord(entry);
     if (item === undefined || typeof item.const !== "string") return undefined;
     options.push({ value: item.const, label: text(item.title) ?? item.const });
   }
@@ -91,7 +91,7 @@ function enumOptions(values: unknown, names: unknown): ElicitationOption[] | und
 }
 
 function fieldOf(name: string, raw: unknown, required: boolean): ElicitationField | undefined {
-  const prop = record(raw);
+  const prop = asObjectRecord(raw);
   if (prop === undefined) return undefined;
   const base: ElicitationFieldBase = {
     name,
@@ -126,7 +126,7 @@ function fieldOf(name: string, raw: unknown, required: boolean): ElicitationFiel
     case "boolean":
       return { ...base, kind: "boolean", ...(typeof prop.default === "boolean" ? { default: prop.default } : {}) };
     case "array": {
-      const items = record(prop.items);
+      const items = asObjectRecord(prop.items);
       const options = items === undefined ? undefined : enumOptions(items.enum, items.enumNames) ?? titledOptions(items.anyOf) ?? titledOptions(items.oneOf);
       if (options === undefined) return undefined;
       const fallback = Array.isArray(prop.default) && prop.default.every((v) => typeof v === "string" && options.some((o) => o.value === v))
@@ -145,10 +145,10 @@ function fieldOf(name: string, raw: unknown, required: boolean): ElicitationFiel
 
 export function elicitationFieldsOf(schema: unknown): ElicitationField[] | undefined {
   if (schema === undefined) return [];
-  const root = record(schema);
+  const root = asObjectRecord(schema);
   if (root === undefined || (root.type !== undefined && root.type !== "object")) return undefined;
   if (root.properties === undefined) return [];
-  const properties = record(root.properties);
+  const properties = asObjectRecord(root.properties);
   if (properties === undefined) return undefined;
   const required = new Set(Array.isArray(root.required) ? root.required.filter((r): r is string => typeof r === "string") : []);
   const entries = Object.entries(properties);

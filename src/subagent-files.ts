@@ -1,4 +1,5 @@
 import type { FileHandle } from "node:fs/promises";
+import { isObjectRecord } from "./object-record";
 
 export const SUBAGENTS_DIR_NAME = "subagents";
 const AGENT_PREFIX = "agent-";
@@ -48,7 +49,7 @@ export function isSubagentTranscriptPath(filePath: string): boolean {
 export function parseSubagentMeta(text: string): Record<string, unknown> | null {
   try {
     const parsed: unknown = JSON.parse(text);
-    return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) ? parsed as Record<string, unknown> : null;
+    return isObjectRecord(parsed) ? parsed : null;
   } catch {
     return null;
   }

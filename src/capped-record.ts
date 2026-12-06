@@ -1,3 +1,5 @@
+import { capOldest } from "./evict-oldest";
+
 export interface CappedEntries<T> {
   entries: Record<string, T>;
   evicted: number;
@@ -10,8 +12,8 @@ export function withLatestWritten<T>(
 ): CappedEntries<T> {
   const moved = new Set(updates.map(([key]) => key));
   const list = [...Object.entries(entries).filter(([key]) => !moved.has(key)), ...updates];
-  const kept = list.slice(-max);
-  return { entries: Object.fromEntries(kept), evicted: list.length - kept.length };
+  const { items: kept, dropped } = capOldest(list, max);
+  return { entries: Object.fromEntries(kept), evicted: dropped };
 }
 
 export function withOldestEvicted<T>(

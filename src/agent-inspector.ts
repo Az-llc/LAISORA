@@ -20,6 +20,8 @@ import { extractResumeSignals } from "./tool-observation";
 import { isFailedToolResult } from "./tool-result-signals";
 import { withImagePlaceholders } from "./transcript-display";
 import { agentIdOfMetaName, forkLaunchOf, forkOwnStart, type ForkLaunch, isSubagentMetaName, readSubagentMeta, subagentDirOf, subagentLaunchToolUseId, subagentMetaName, subagentTranscriptName } from "./subagent-files";
+import { isObjectRecord } from "./object-record";
+import { evictOldestOver } from "./evict-oldest";
 
 export const INSPECTOR_TOOL_PAGE_SIZE = 25;
 export const INSPECTOR_MESSAGE_PAGE_SIZE = 20;
@@ -178,8 +180,8 @@ export async function readAgentInspectorPage(
       if (!line.trim()) continue;
       try {
         const parsed: unknown = JSON.parse(line);
-        if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) malformed++;
-        else records.push(parsed as Record<string, unknown>);
+        if (!isObjectRecord(parsed)) malformed++;
+        else records.push(parsed);
       } catch {
         malformed++;
       }
@@ -437,11 +439,7 @@ function makeCursor(
     section: request.section,
     index: nextIndex,
   });
-  while (cursors.size > 1024) {
-    const oldest = cursors.keys().next().value as string | undefined;
-    if (!oldest) break;
-    cursors.delete(oldest);
-  }
+  evictOldestOver(cursors, 1024);
   return token;
 }
 
@@ -642,7 +640,7 @@ function stringValue(value: unknown): string | undefined {
 }
 
 function asRecord(value: unknown): Record<string, any> | null {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
+  return isObjectRecord(value)
     ? value as Record<string, any>
     : null;
 }

@@ -1,9 +1,11 @@
 import { withOldestEvicted } from "./capped-record";
+import { isObjectRecord } from "./object-record";
+import { enabledUnlessFalse } from "./setting-enabled";
 
 export const WRITES_LOST_NOTICE_SETTING_KEY = "claude.writesLostNotice";
 
 export function writesLostNoticeEnabled(get: (key: typeof WRITES_LOST_NOTICE_SETTING_KEY) => unknown): boolean {
-  return get(WRITES_LOST_NOTICE_SETTING_KEY) !== false;
+  return enabledUnlessFalse(get(WRITES_LOST_NOTICE_SETTING_KEY));
 }
 
 export const WRITES_LOST_KINDS = ["transcript", "global_config"] as const;
@@ -86,15 +88,15 @@ export interface WritesLostMarkState {
 }
 
 function isWritesLostMark(value: unknown): value is WritesLostMark {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const mark = value as Record<string, unknown>;
+  if (!isObjectRecord(value)) return false;
+  const mark = value;
   return isWritesLostErrorCode(mark.errorCode) && typeof mark.at === "number" && Number.isFinite(mark.at);
 }
 
 function storedMarks(stored: unknown): Record<string, WritesLostMark> {
-  if (typeof stored !== "object" || stored === null || Array.isArray(stored)) return {};
+  if (!isObjectRecord(stored)) return {};
   const marks: Record<string, WritesLostMark> = {};
-  for (const [id, mark] of Object.entries(stored as Record<string, unknown>)) {
+  for (const [id, mark] of Object.entries(stored)) {
     if (isWritesLostSessionId(id) && isWritesLostMark(mark)) marks[id] = { errorCode: mark.errorCode, at: mark.at };
   }
   return marks;

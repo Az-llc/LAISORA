@@ -1,15 +1,13 @@
 import * as l10n from "@vscode/l10n";
 import { DISPLAY_NAME_MAX, displayNameLength, normalizeDisplayName } from "../display-name";
-import { element } from "./element";
+import { buttonElement, element, labellingElement } from "./element";
 
 let rowSerial = 0;
 
 export function section(root: HTMLElement, title: string): HTMLElement {
   const id = `settings-section-${++rowSerial}`;
   const wrap = element("section", "settings-section");
-  wrap.setAttribute("aria-labelledby", id);
-  const heading = element("h2", "settings-section-title", title);
-  heading.id = id;
+  const heading = labellingElement(wrap, "h2", "settings-section-title", title, id);
   const card = element("div", "settings-card");
   wrap.append(heading, card);
   root.appendChild(wrap);
@@ -20,14 +18,12 @@ export function row(card: HTMLElement, label: string, description: string, contr
   const serial = ++rowSerial;
   const line = element("div", "settings-row");
   const text = element("div", "settings-row-text");
-  const name = element("label", "settings-row-label", label);
-  name.id = `settings-label-${serial}`;
+  const name = labellingElement(control, "label", "settings-row-label", label, `settings-label-${serial}`);
   if (focusTarget) name.addEventListener("click", () => focusTarget()?.focus());
   else name.htmlFor = control.id;
   const desc = element("div", "settings-row-description", description);
   desc.id = `settings-description-${serial}`;
   text.append(name, desc);
-  control.setAttribute("aria-labelledby", name.id);
   control.setAttribute("aria-describedby", desc.id);
   const holder = element("div", "settings-row-control");
   holder.appendChild(control);
@@ -51,10 +47,16 @@ export function capNameInput(input: HTMLInputElement, notice: HTMLElement): void
   else if (raw !== input.value) input.value = raw;
 }
 
-export function switchButton(id: string): HTMLButtonElement {
-  const button = element("button", "l-switch");
+export function settingsButton(className: string, text: string, id: string, disabled = true): HTMLButtonElement {
+  const button = buttonElement(className, text);
   button.id = id;
-  button.type = "button";
+  button.disabled = disabled;
+  return button;
+}
+
+export function switchButton(id: string): HTMLButtonElement {
+  const button = buttonElement("l-switch");
+  button.id = id;
   button.setAttribute("role", "switch");
   button.disabled = true;
   button.appendChild(element("span", "l-switch-thumb"));

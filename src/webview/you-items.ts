@@ -1,6 +1,7 @@
 import type { NormalizedEvent, RestoredApprovalCard } from "../protocol";
 import { AskAnswerTitles, askAnswerChoices, askTextFeatures, bigramSimilarity, normalizeAskText, type AskBlock, type AskTextFeatures } from "../ask-parser";
 import { decodeAskResolution, type AskIdentity, type AskResolutionRecord, type AskStateKey } from "../ask-mark-edits";
+import { listenerSet } from "../listener-set";
 
 export { askStateLookup, encodeAskDismissal, encodeAskResolution, type AskIdentity, type AskResolutionRecord, type AskStateKey } from "../ask-mark-edits";
 
@@ -215,8 +216,8 @@ export function createYouItems(tabId: string, saved: SavedAskDismissals = {}, lo
     return at;
   };
   const askIdOf = (anchorId: string): string | undefined => anchors.get(anchorId);
-  const listeners = new Set<() => void>();
-  const notify = (): void => { for (const listener of listeners) listener(); };
+  const listeners = listenerSet();
+  const notify = (): void => listeners.notify();
   const orderOf = (position: AskPosition): Ordered => ({ at: position.createdAt, order: position.order, generation: position.generation });
   const presentedAfter = (earlierId: string, laterId: string): boolean => {
     const earlier = positions.get(earlierId)!;
@@ -352,7 +353,7 @@ export function createYouItems(tabId: string, saved: SavedAskDismissals = {}, lo
   };
   const reader: YouItemsReader = {
     get: () => [...items.values()].sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id)),
-    subscribe: (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+    subscribe: (listener) => listeners.subscribe(listener),
   };
   const adoptSaved = (next: Pick<SavedAskDismissals, "messages" | "resolvedMessages">): void => {
     const before = dismissedMessages.size;

@@ -64,7 +64,7 @@ export function closingSummaryInstruction(work: ClosingSummaryWork, linked: bool
   return [
     ...SCOPES[work],
     ...continued ? [`The summary covers the whole work since the user's last work instruction, including what earlier conversations did, taken from ${sources}.`] : [],
-    `Write it in the user's language for a reader who did not follow the work: outcomes, not a log. Make every other tool call of the turn first (${linked ? "step updates, the work memo, the item state" : "such as step updates"}); the summary is the last thing in the reply.`,
+    `Write it in the user's language for a reader who did not follow the work: outcomes, not a log. Make every other tool call of the turn first (${linked ? "step updates, the work memo, the item state" : "such as step updates"}); the summary is the last thing in the reply. Do not repeat in the reply text the verified and unverified points the summary lists.`,
     SUMMARY_BLOCK_FORMAT,
     `Exception to the summary being last: when you ask for the wait through a tool call (AskUserQuestion), write the ${SUMMARY_STATES.waiting} summary before that call.`,
     `Do not write it in a turn that ends only to wait for agents or background tasks you started, in the reply to ${HANDOFF_NOTICE}, or for anything that is not such work. ${NOT_A_WORK_INSTRUCTION}.`,

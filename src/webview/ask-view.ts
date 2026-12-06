@@ -2,7 +2,7 @@ import * as l10n from "@vscode/l10n";
 import { askAnswerLine, askOptionLetter, askOtherChoice, askQualityIssues, type AskBlock, type AskOption } from "../ask-parser";
 import { bindUserLabel } from "./user-label";
 import { isRejectedAsk } from "../markdown-ast";
-import { element as part } from "./element";
+import { buttonElement, element as part } from "./element";
 
 export function askHeading(kind: "decide" | "check", title: string, counter: string, header?: string): HTMLElement[] {
   const rail = part("span", "ask-rail");
@@ -42,8 +42,7 @@ export interface AskRenderContext {
 }
 
 function renderComposerChoice(title: string, block: HTMLElement, context: AskRenderContext | undefined, choice: string, cls: string, hint: string): HTMLElement {
-  const button = part("button", `ask-option ${cls}`);
-  button.type = "button";
+  const button = buttonElement(`ask-option ${cls}`);
   button.append(part("span", "ask-letter"), part("span", "ask-option-label", choice), part("span", "ask-effect", hint));
   button.disabled = !context;
   if (context?.choiceLocked?.() === true) lockAskChoice(button, true);
@@ -128,9 +127,8 @@ export function renderAsk(ask: AskBlock, offset: number, context?: AskRenderCont
   }
   block.append(...askHeading(ask.kind, ask.title, ""), ...(marked ? [uncheckedNote()] : []), rich("div", "ask-why", ask.why));
   if (ask.details) {
-    const toggle = part("button", "ask-more-toggle", l10n.t("Full explanation"));
+    const toggle = buttonElement("ask-more-toggle", l10n.t("Full explanation"));
     const body = rich("div", "ask-more-body", ask.details);
-    toggle.type = "button";
     toggle.setAttribute("aria-expanded", "false");
     body.hidden = true;
     toggle.onclick = () => {
@@ -142,8 +140,7 @@ export function renderAsk(ask: AskBlock, offset: number, context?: AskRenderCont
   if (ask.kind === "decide") {
     const options = part("div", "ask-options");
     ask.options.forEach((option, index) => {
-      const button = part("button", `ask-option${option.recommended ? " recommended" : ""}`);
-      button.type = "button";
+      const button = buttonElement(`ask-option${option.recommended ? " recommended" : ""}`);
       button.append(...askOptionContent(index, option.label, option.effect, option));
       button.disabled = !context;
       if (context?.choiceLocked?.() === true) lockAskChoice(button, true);

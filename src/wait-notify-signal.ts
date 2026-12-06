@@ -1,11 +1,12 @@
+import { listenerSet } from "./listener-set";
 import type { Session } from "./session";
 
-const listeners = new Set<(s: Session) => void>();
+const listeners = listenerSet<[s: Session]>();
 
 export function onWaitNotifySignal(listener: (s: Session) => void): void {
-  listeners.add(listener);
+  listeners.subscribe(listener);
 }
 
 export function signalWaitNotify(s: Session): void {
-  for (const listener of listeners) listener(s);
+  listeners.notify(s);
 }

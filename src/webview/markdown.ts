@@ -3,7 +3,9 @@ import { vscode } from "./dom";
 import { renderAsk, renderGoal, type AskRenderContext } from "./ask-view";
 import { renderSummary } from "./summary-view";
 import { fileLinkDisplayKind, parseHostFileLinkTarget, parseMarkdown, type MdNode } from "../markdown-ast";
+import { placeReplyFigure } from "./reply-figures";
 import { assembleCodeBlock, captureCodeFocus, codeActionIcon, codeBlockKey, restoreCodeFocus, svgElement, type CodeBlockDeps } from "./markdown-codeblock";
+import { buttonElement, element } from "./element";
 
 const artifactIds = new WeakMap<HTMLElement, string[]>();
 
@@ -53,9 +55,7 @@ function createCopyAction(
   idleTitle: string,
   write: () => Promise<void>
 ): { button: HTMLButtonElement; status: HTMLElement } {
-  const button = document.createElement("button");
-  button.type = "button";
-  button.className = className;
+  const button = buttonElement(className);
   button.appendChild(codeActionIcon("copy"));
   button.title = idleTitle;
   button.setAttribute("aria-label", idleTitle);
@@ -151,8 +151,9 @@ export function setTodoSplitRenderer(render: ((item: string, reason: string, tab
   todoSplitRenderer = render;
 }
 
-export function renderMarkdownInto(container: HTMLElement, src: string, tabId?: string, askContext?: AskRenderContext, options?: { collapseCode?: boolean }): void {
+export function renderMarkdownInto(container: HTMLElement, src: string, tabId?: string, askContext?: AskRenderContext, options?: { collapseCode?: boolean; replyFigures?: boolean }): void {
   const collapseCode = options?.collapseCode ?? true;
+  const replyFigures = options?.replyFigures === true;
   const codeReply = tabId !== undefined && askContext !== undefined && askContext.replyId !== "" ? { tabId, replyId: askContext.replyId, offset: askContext.offset ?? 0 } : undefined;
   const codeFocus = captureCodeFocus(container);
   container.textContent = "";
@@ -170,6 +171,15 @@ export function renderMarkdownInto(container: HTMLElement, src: string, tabId?: 
       if (only?.type === "paragraph") for (const child of only.children) renderNode(child, target);
       else target.append(line);
     });
+  }
+
+  function placed(node: MdNode, block: HTMLElement, target: HTMLElement): HTMLElement {
+    return replyFigures && target === container ? placeReplyFigure(node, block, renderInline) : block;
+  }
+
+  function renderWrapped(wrapper: HTMLElement, children: readonly MdNode[], target: HTMLElement, figureSource?: MdNode): void {
+    for (const child of children) renderNode(child, wrapper);
+    target.appendChild(figureSource === undefined ? wrapper : placed(figureSource, wrapper, target));
   }
 
   function renderNode(node: MdNode, target: HTMLElement): void {
@@ -196,21 +206,15 @@ export function renderMarkdownInto(container: HTMLElement, src: string, tabId?: 
         break;
       }
       case "heading": {
-        const div = document.createElement("div");
         const level = Math.min(Math.max(node.level, 1), 6);
-        div.className = `md-h md-h${level}`;
-        for (const child of node.children) renderNode(child, div);
-        target.appendChild(div);
+        renderWrapped(element("div", `md-h md-h${level}`), node.children, target);
         break;
       }
       case "paragraph": {
         if (node.tight) {
           for (const child of node.children) renderNode(child, target);
         } else {
-          const div = document.createElement("div");
-          div.className = "md-line";
-          for (const child of node.children) renderNode(child, div);
-          target.appendChild(div);
+          renderWrapped(element("div", "md-line"), node.children, target);
         }
         break;
       }
@@ -219,21 +223,15 @@ export function renderMarkdownInto(container: HTMLElement, src: string, tabId?: 
         break;
       }
       case "strong": {
-        const strong = document.createElement("strong");
-        for (const child of node.children) renderNode(child, strong);
-        target.appendChild(strong);
+        renderWrapped(document.createElement("strong"), node.children, target);
         break;
       }
       case "em": {
-        const em = document.createElement("em");
-        for (const child of node.children) renderNode(child, em);
-        target.appendChild(em);
+        renderWrapped(document.createElement("em"), node.children, target);
         break;
       }
       case "del": {
-        const del = document.createElement("del");
-        for (const child of node.children) renderNode(child, del);
-        target.appendChild(del);
+        renderWrapped(document.createElement("del"), node.children, target);
         break;
       }
       case "code_inline": {
@@ -267,9 +265,7 @@ export function renderMarkdownInto(container: HTMLElement, src: string, tabId?: 
             const artifactId = containerArtifactIds[fencedIndex] ?? crypto.randomUUID();
             containerArtifactIds[fencedIndex] = artifactId;
             pre.classList.add("has-artifact-preview");
-            const preview = document.createElement("button");
-            preview.type = "button";
-            preview.className = "artifact-preview-button";
+            const preview = buttonElement("artifact-preview-button");
             preview.appendChild(codeActionIcon("preview"));
             preview.title = l10n.t("Preview {0}", lang.toUpperCase());
             preview.setAttribute("aria-label", preview.title);
@@ -288,8 +284,7 @@ export function renderMarkdownInto(container: HTMLElement, src: string, tabId?: 
         if (node.ordered) {
           (listEl as HTMLOListElement).start = node.start;
         }
-        for (const child of node.children) renderNode(child, listEl);
-        target.appendChild(listEl);
+        renderWrapped(listEl, node.children, target, node);
         break;
       }
       case "list_item": {
@@ -302,15 +297,11 @@ export function renderMarkdownInto(container: HTMLElement, src: string, tabId?: 
           if (node.checked) input.checked = true;
           li.appendChild(input);
         }
-        for (const child of node.children) renderNode(child, li);
-        target.appendChild(li);
+        renderWrapped(li, node.children, target);
         break;
       }
       case "blockquote": {
-        const bq = document.createElement("blockquote");
-        bq.className = "md-quote";
-        for (const child of node.children) renderNode(child, bq);
-        target.appendChild(bq);
+        renderWrapped(element("blockquote", "md-quote"), node.children, target);
         break;
       }
       case "hr": {
@@ -333,14 +324,11 @@ export function renderMarkdownInto(container: HTMLElement, src: string, tabId?: 
         if (externalUrl !== undefined) {
           const a = externalLinkElement(node.href, externalUrl.protocol === "mailto:" ? "mail" : "web");
           if (node.title) a.title = node.title;
-          for (const child of node.children) renderNode(child, a);
-          target.appendChild(a);
+          renderWrapped(a, node.children, target);
           const copyText = externalLinkCopyText(externalUrl);
           appendLinkCopyButton(target, l10n.t("Copy link"), () => navigator.clipboard.writeText(copyText));
         } else if (tabId !== undefined && fileTarget !== null) {
-          const button = document.createElement("button");
-          button.type = "button";
-          button.className = "file-link";
+          const button = buttonElement("file-link");
           if (node.title) button.title = node.title;
           button.addEventListener("click", () => {
             vscode.postMessage({ type: "openFile", tabId, target: node.href });
@@ -348,8 +336,7 @@ export function renderMarkdownInto(container: HTMLElement, src: string, tabId?: 
           const kind = fileLinkDisplayKind(node.href);
           button.dataset.linkKind = kind;
           button.appendChild(linkKindIcon(kind));
-          for (const child of node.children) renderNode(child, button);
-          target.appendChild(button);
+          renderWrapped(button, node.children, target);
           appendLinkCopyButton(target, l10n.t("Copy path"), () => copyFilePathOnHost(tabId, node.href));
         } else {
           for (const child of node.children) renderNode(child, target);
@@ -366,8 +353,7 @@ export function renderMarkdownInto(container: HTMLElement, src: string, tabId?: 
           const th = document.createElement("th");
           const align = cell.align ?? node.align[idx];
           if (align) th.style.textAlign = align;
-          for (const child of cell.children) renderNode(child, th);
-          headerTr.appendChild(th);
+          renderWrapped(th, cell.children, headerTr);
         });
         thead.appendChild(headerTr);
         table.appendChild(thead);
@@ -380,14 +366,13 @@ export function renderMarkdownInto(container: HTMLElement, src: string, tabId?: 
               const td = document.createElement("td");
               const align = cell.align ?? node.align[idx];
               if (align) td.style.textAlign = align;
-              for (const child of cell.children) renderNode(child, td);
-              tr.appendChild(td);
+              renderWrapped(td, cell.children, tr);
             });
             tbody.appendChild(tr);
           }
           table.appendChild(tbody);
         }
-        target.appendChild(table);
+        target.appendChild(placed(node, table, target));
         break;
       }
       case "softbreak":
@@ -404,6 +389,10 @@ export function renderMarkdownInto(container: HTMLElement, src: string, tabId?: 
         break;
       }
     }
+  }
+
+  function renderInline(children: readonly MdNode[], into: HTMLElement): void {
+    for (const child of children) renderNode(child, into);
   }
 
   for (const node of nodes) {

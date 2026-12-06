@@ -3,6 +3,7 @@ import { CONDUCTOR_CONTROL_LINE } from "./placement-line";
 import { EXECUTORS, EXTERNAL_EXECUTORS, CLAUDE_EFFORTS, CODEX_EFFORTS, canonicalExecutorEfforts, isOrchestrationEffort, claudeAgentName,
   executorModelList, executorServesRole, isExecutorId, isExternalExecutorId, isExternalModel, rowComplete, EXTERNAL_MODEL_LIST_MAX, EXTERNAL_TIMEOUT_MAX_MINUTES, EXTERNAL_TIMEOUT_MIN_MINUTES,
   type ExecutorId, type ExecutorRow, type ExternalExecutorId, type ExternalModel, type ExternalModels, type ExternalDetection, type OrchestrationEffort } from "./orchestration-executors";
+import { isObjectRecord } from "./object-record";
 export * from "./orchestration-executors";
 export interface OrchestrationRow {
   readonly role: string;
@@ -22,7 +23,7 @@ export function emptyOrchestrationRole(role: string): OrchestrationSettingRow {
 export const DEFAULT_ORCHESTRATION_ROSTER: readonly OrchestrationRow[] = Object.freeze(
   configurationDefault<OrchestrationRow[]>("orchestration.agents").map(freezeOrchestrationRole));
 function rosterObject(value: unknown, keys: string[]): value is Record<string, unknown> {
-  return !!value && typeof value === "object" && !Array.isArray(value)
+  return isObjectRecord(value)
     && Object.keys(value).length === keys.length && Object.keys(value).every((key) => keys.includes(key));
 }
 function rosterEfforts(value: unknown, allowed: readonly string[] = CLAUDE_EFFORTS): boolean {

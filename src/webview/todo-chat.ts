@@ -6,7 +6,7 @@ import { summaryCardShell, summaryFold, summaryStat, type SummaryTone } from "./
 import { describeTodoChange, TODO_MEMO_LABELS, TODO_REVERT_BLOCK_TEXT, todoButton, todoGenerationField } from "./todo-edit";
 import { todoGroupCss, todoItemLabel, todoItemOf, todoLinkHub } from "./todo-links";
 import { todoItemPath } from "./todo-rows";
-import { element as el } from "./element";
+import { element as el, liveStatus } from "./element";
 import { todoGroupLabel } from "../todo-labels";
 
 type CardCall =
@@ -57,9 +57,7 @@ export function addTodoToolCall(card: HTMLElement, toolUseId: string, toolName: 
 function cardStatus(card: HTMLElement): HTMLElement {
   let status = statusEls.get(card);
   if (!status) {
-    status = el("span", "todo-tool-status");
-    status.setAttribute("role", "status");
-    status.setAttribute("aria-live", "polite");
+    status = liveStatus(el("span", "todo-tool-status"));
     statusEls.set(card, status);
   }
   return status;

@@ -58,6 +58,7 @@ import {
   CONTEXT_CHIP_EMPTY,
   type WebviewState,
 } from "./dom";
+import { decorativeIcon } from "./element";
 import { applySessionChunk, applySessionHiddenChanged, applySessionListActionFailed, applySessionRenamed, historyTitleCell, initHistory, openHistPanel, refreshHistList, reloadHistList, setHistoryTodoOpened } from "./history";
 import {
   applyUserSettings,
@@ -3226,10 +3227,7 @@ function initTabbarOverflow(): void {
   tabListBtn.setAttribute("aria-label", label);
   tabListBtn.setAttribute("aria-haspopup", "menu");
   tabListBtn.setAttribute("aria-expanded", "false");
-  const icon = document.createElement("span");
-  icon.className = "l-icon l-icon-chevron-down";
-  icon.setAttribute("aria-hidden", "true");
-  tabListBtn.append(icon);
+  tabListBtn.append(decorativeIcon("chevron-down"));
   tabListBtn.addEventListener("click", () => {
     tabListMenu = openTodoMenu(tabListBtn, tabListEntries(), label, { className: "tab-list-menu", onClose: scheduleTabOverflow });
   });

@@ -17,6 +17,10 @@ import { setImprovementMenuShown, setSessionMenuExtras, type SessionMenuExtra } 
 import type { Tab } from "./tab";
 import { REMOTE_CONTROL_CARD_HIDDEN_CLASS } from "./remote-control-view";
 import { MARKS } from "./marks";
+import { listenerSet } from "../listener-set";
+import { labelledElement } from "./element";
+import { setReplyFiguresEnabled } from "./reply-figures";
+import { refreshFind } from "./find-bar";
 
 const INPUT_PLACEHOLDER_SHIFT_ENTER = l10n.t("Type a message (Shift+Enter to send / Enter for a new line)");
 
@@ -24,8 +28,8 @@ let sendKey: ComposerSendKey = "enter";
 let askQualityCheck = false;
 let waitNotify = false;
 let editSummary = false;
-const editSummaryListeners = new Set<() => void>();
-const waitNotifyListeners = new Set<() => void>();
+const editSummaryListeners = listenerSet();
+const waitNotifyListeners = listenerSet();
 const REPLY_TODO_SHOWN_CLASS = "reply-todo-shown";
 
 export function setTodoAvailable(available: boolean): void {
@@ -38,24 +42,23 @@ export function applyUserSettings(msg: Extract<HostToWebview, { type: "userSetti
   const nextWaitNotify = msg.waitNotify === true;
   if (nextWaitNotify !== waitNotify) {
     waitNotify = nextWaitNotify;
-    for (const listener of waitNotifyListeners) listener();
+    waitNotifyListeners.notify();
   }
   document.body.classList.toggle(REMOTE_CONTROL_CARD_HIDDEN_CLASS, msg.remoteControlCard === false);
   setImprovementMenuShown(msg.improvementMenu !== false);
+  if (setReplyFiguresEnabled(msg.replyFiguresEnabled === true)) refreshFind();
   const nextEditSummary = msg.editSummaryEnabled === true;
   if (nextEditSummary === editSummary) return;
   editSummary = nextEditSummary;
-  for (const listener of editSummaryListeners) listener();
+  editSummaryListeners.notify();
 }
 
 export function onEditSummaryChange(listener: () => void): () => void {
-  editSummaryListeners.add(listener);
-  return () => editSummaryListeners.delete(listener);
+  return editSummaryListeners.subscribe(listener);
 }
 
 export function onWaitNotifyChange(listener: () => void): () => void {
-  waitNotifyListeners.add(listener);
-  return () => waitNotifyListeners.delete(listener);
+  return waitNotifyListeners.subscribe(listener);
 }
 
 export function askQualityCheckEnabled(): boolean {
@@ -117,11 +120,8 @@ function openOlderModels(parent: HTMLElement, models: ModelInfo[], t: Tab | null
   if (!menuKbd) return;
   applyCursorTo(authPickerEl, "ap-item-", parent, menuItems(authPickerEl));
   if (!olderMenu) {
-    olderMenu = document.createElement("div");
+    olderMenu = labelledElement("div", "auth-picker auth-submenu hidden", "menu", l10n.t("Older versions"));
     olderMenu.id = "older-model-menu";
-    olderMenu.className = "auth-picker auth-submenu hidden";
-    olderMenu.setAttribute("role", "menu");
-    olderMenu.setAttribute("aria-label", l10n.t("Older versions"));
     olderMenu.tabIndex = -1;
     olderMenu.addEventListener("keydown", onMenuKeydown);
     document.body.appendChild(olderMenu);

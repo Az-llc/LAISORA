@@ -3,7 +3,7 @@ import { applyFallbackModel, fallbackCoalesces, fallbackOriginalModel, fallbackT
 import { randomUUID } from "node:crypto";
 import { configuredApiKeyPolicy, getLaisoraConfiguration, writesLostNoticeOn } from "./claude-settings";
 import { placementSettingsOf } from "./placement-line";
-import { cachedExternalModels, noteRunningExecutorVersion } from "./gateway-host-actions";
+import { cachedExternalModels, noteRunningExecutorVersion, replyFiguresEnabled } from "./gateway-host-actions";
 import { closingSummaryEnabled } from "./closing-summary";
 import { noteCliUpdateOpportunity } from "./claude-cli-update";
 import { transcriptRetentionSettings } from "./transcript-retention";
@@ -62,6 +62,7 @@ import { isRunningLane, knownBackgroundTask } from "./work-model";
 import { parseLaisoraInput, type LaisoraInput } from "./laisora-input";
 import { flushRemoteControlRecord, noteBridgeState, noteRemoteControlClosed, setRemoteControl, startRemoteControlAtLaunch } from "./remote-control-wiring";
 import { signalWaitNotify } from "./wait-notify-signal";
+import { enabledUnlessFalse } from "./setting-enabled";
 
 function logicalSessionChangedError(): Error {
   return new Error(l10n.t("The logical session of this tab changed while the conversation was starting (restore or clear)."));
@@ -574,38 +575,26 @@ export async function handleConversationMessage(
           sendDisposition: { clientToken, disposition: value },
         });
       };
-      if (target!.clearing) {
-        target!.pushEvent({
-          kind: "error",
-          message: l10n.t("Cannot send while the conversation is being cleared (wait a moment and resend)."),
-          fatal: false,
-        });
+      const rejectSend = (message: string): void => {
+        target!.pushEvent({ kind: "error", message, fatal: false });
         disposition("rejected");
+      };
+      if (target!.clearing) {
+        rejectSend(l10n.t("Cannot send while the conversation is being cleared (wait a moment and resend)."));
         break;
       }
       if (handoffInProgress(target!.tabId)) {
-        target!.pushEvent({ kind: "error", message: handoffSendLockedText(), fatal: false });
-        disposition("rejected");
+        rejectSend(handoffSendLockedText());
         break;
       }
       if (HUMAN_INPUT_INJECTED_TAG_RE.test(msg.text.trimStart()) || parseLaisoraInput(msg.text) !== undefined) {
-        target!.pushEvent({
-          kind: "error",
-          message: l10n.t(
-            "Input that starts with a reserved tag (<laisora-…>, <system-reminder>, [LAISORA:…], etc.) cannot be sent. Add text before it or wrap the tag in a code block."
-          ),
-          fatal: false,
-        });
-        disposition("rejected");
+        rejectSend(l10n.t(
+          "Input that starts with a reserved tag (<laisora-…>, <system-reminder>, [LAISORA:…], etc.) cannot be sent. Add text before it or wrap the tag in a code block."
+        ));
         break;
       }
       if (target!.awaitingLaisoraInput) {
-        target!.pushEvent({
-          kind: "error",
-          message: l10n.t("LAISORA has not sent its first message to this conversation yet. Send yours after it appears."),
-          fatal: false,
-        });
-        disposition("rejected");
+        rejectSend(l10n.t("LAISORA has not sent its first message to this conversation yet. Send yours after it appears."));
         break;
       }
       const images = pendingAttachments.take(target!.tabId);
@@ -886,8 +875,9 @@ async function ensureConversationInner(s: Session, requestedAt: number): Promise
     progressTracking: normalizeProgressTracking(cfg.get<string>("progressTracking")!),
     claudeCodeExecutablePath: configuredClaudeExecutablePath(cfg),
     apiKeyPolicy: configuredApiKeyPolicy(cfg),
-    fileLinkInstruction: cfg.get<boolean>("claude.fileLinkInstruction")! !== false,
-    planInstruction: cfg.get<boolean>("claude.planInstruction")! !== false,
+    fileLinkInstruction: enabledUnlessFalse(cfg.get<boolean>("claude.fileLinkInstruction")),
+    planInstruction: enabledUnlessFalse(cfg.get<boolean>("claude.planInstruction")),
+    replyFiguresInstruction: replyFiguresEnabled(),
     closingSummary: closingSummaryEnabled((key) => cfg.get<unknown>(key)),
     continuedWorkSummary: () => s.continuedWorkSummary,
     askQualityCheck: cfg.get<boolean>("claude.askQualityCheck") === true,

@@ -34,8 +34,9 @@ import {
 } from "./session-transcript";
 import { claudeProjectsDir } from "./claude-env";
 import type { OrchestrationEffort } from "./orchestration-executors";
-import { asObject, foldLegacyEntries, isStateFileId, type HandoffContextStore, type HandoffRegistry, type HandoffRegistryName, type LegacyMemento } from "./state-files";
+import { foldLegacyEntries, isStateFileId, type HandoffContextStore, type HandoffRegistry, type HandoffRegistryName, type LegacyMemento } from "./state-files";
 import { errorCode } from "./transient-fs";
+import { asObjectRecord, isObjectRecord } from "./object-record";
 
 export { handoffRegistryFiles } from "./state-files";
 
@@ -63,7 +64,7 @@ export async function parseHandoffRecords(text: string): Promise<HandoffRecordsR
       unreadableLineCount++;
       continue;
     }
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    if (!isObjectRecord(parsed)) {
       unreadableLineCount++;
       continue;
     }
@@ -235,7 +236,7 @@ function errorDetail(error: unknown): string {
 function persistedEntries(value: unknown): PersistedHandoff[] {
   if (!Array.isArray(value)) return [];
   return value.filter((entry): entry is PersistedHandoff => {
-    const record = asObject(entry);
+    const record = asObjectRecord(entry);
     return (
       record !== undefined &&
       typeof record.runId === "string" &&
@@ -435,8 +436,8 @@ function preservedResponseIds(
   boundaryIndex: number
 ): Set<string> | undefined {
   if (boundaryIndex < 0) return undefined;
-  const metadata = asObject(records[boundaryIndex].compactMetadata);
-  const preserved = asObject(metadata?.preservedMessages);
+  const metadata = asObjectRecord(records[boundaryIndex].compactMetadata);
+  const preserved = asObjectRecord(metadata?.preservedMessages);
   if (!Array.isArray(preserved?.uuids) || !preserved.uuids.every((id) => typeof id === "string")) return undefined;
   const byUuid = new Map(records.map((record) => [record.uuid, record]));
   const ids = new Set<string>();
@@ -444,7 +445,7 @@ function preservedResponseIds(
     const record = byUuid.get(uuid);
     if (record === undefined) return undefined;
     if (record?.type !== "assistant") continue;
-    const id = asObject(record.message)?.id;
+    const id = asObjectRecord(record.message)?.id;
     if (typeof id !== "string" || id.length === 0) return undefined;
     ids.add(id);
   }
@@ -475,7 +476,7 @@ function forkIncompleteReason(
 }
 
 export function forkHasUserTurns(records: readonly Record<string, unknown>[]): boolean {
-  return records.some((record) => asObject(record.forkedFrom) === undefined && extractHumanUserPrompt(record) !== null);
+  return records.some((record) => asObjectRecord(record.forkedFrom) === undefined && extractHumanUserPrompt(record) !== null);
 }
 
 export interface HandoffDetail {
@@ -759,7 +760,7 @@ export class HandoffRunner {
           continue;
         }
         if (record.type === "system" && record.subtype === "compact_boundary") {
-          const metadata = asObject(record.compact_metadata);
+          const metadata = asObjectRecord(record.compact_metadata);
           streamCompact = parseCompactMetadata({ preTokens: metadata?.pre_tokens, postTokens: metadata?.post_tokens });
           complete("boundary");
         }
@@ -978,7 +979,7 @@ export class HandoffRunner {
                       .catch((e) => this.deps.log(`handoff compact raw save failed: ${errorDetail(e)}`));
                     this.commitTerminal(accepted.reason);
                   } else {
-                    const boundaryMetadata = asObject(currentRecords[boundaryIndex].compactMetadata);
+                    const boundaryMetadata = asObjectRecord(currentRecords[boundaryIndex].compactMetadata);
                     const fromJsonl = parseCompactMetadata({ preTokens: boundaryMetadata?.preTokens, postTokens: boundaryMetadata?.postTokens });
                     compact = roundResult.streamCompact ?? fromJsonl;
                     const responseIds = preservedResponseIds(currentRecords, boundaryIndex);

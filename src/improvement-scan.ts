@@ -17,6 +17,8 @@ import { FILE_TARGET_TOOL_SET, isFileChangingTool } from "./file-writing-tools";
 import { agentIdOfTranscriptName, forkCopiedLineCount, forkLaunchOf, readSubagentMetaSync, subagentMetaPathOf, SUBAGENTS_DIR_NAME, withoutForkLaunchAnswer, type ForkLaunch } from "./subagent-files";
 import { ASK_UNANSWERED_KINDS, askUnansweredQuestions, type AskUnansweredKind } from "./ask-unanswered";
 import { singleToolUseResult } from "./edit-summary";
+import { capOldest } from "./evict-oldest";
+import { isObjectRecord } from "./object-record";
 
 export const IMPROVEMENT_LINE_MAX_CHARS = 16 * 1024 * 1024;
 const RETRY_SIM = 0.8;
@@ -1279,14 +1281,14 @@ export const registrationKey = (h: Pick<HookRegistration, "settingsFile" | "even
 
 export function hookRegistrations(json: unknown, settingsFile: string, projectDir: string | undefined, home: string, exists: (p: string) => boolean = fs.existsSync, platform: NodeJS.Platform = process.platform): HookRegistration[] {
   const hooks = (json as { hooks?: unknown } | undefined)?.hooks;
-  if (!hooks || typeof hooks !== "object" || Array.isArray(hooks)) return [];
+  if (!isObjectRecord(hooks)) return [];
   const out = new Map<string, HookRegistration>();
   for (const [event, groups] of Object.entries(hooks)) {
     if (!Array.isArray(groups)) continue;
     for (const g of groups) {
       const matcher = typeof g?.matcher === "string" ? g.matcher : "";
       for (const h of Array.isArray(g?.hooks) ? g.hooks : []) {
-        if (!h || typeof h !== "object" || Array.isArray(h)) continue;
+        if (!isObjectRecord(h)) continue;
         const type = typeof h.type === "string" ? h.type : "command";
         const command = type === "command" && typeof h.command === "string" ? h.command : "";
         const args: string[] = type === "command" && Array.isArray(h.args) ? h.args.filter((a: unknown): a is string => typeof a === "string") : [];
@@ -2090,9 +2092,9 @@ const md = (s: string): string => sanitizeText(s).replace(/\|/g, "\\|").replace(
 
 export function compactDays(days: ReadonlyMap<string, number>, limit = INDEX_DAYS): string {
   const entries = [...days].sort(([a], [b]) => a.localeCompare(b));
-  const shown = entries.length > limit ? entries.slice(entries.length - limit) : entries;
+  const { items: shown, dropped } = capOldest(entries, limit);
   const body = shown.map(([d, n]) => `${d.slice(5)}:${n}`).join(" ");
-  return entries.length > limit ? `(${entries.length - limit} earlier days in patterns.json) ${body}` : body;
+  return dropped > 0 ? `(${dropped} earlier days in patterns.json) ${body}` : body;
 }
 
 function splitOf(map: ReadonlyMap<string, number>): string {

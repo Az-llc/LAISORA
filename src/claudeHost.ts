@@ -81,6 +81,7 @@ import { classifyPrompt, forgetOwnPrompt, noteOwnPrompt, type OwnPrompt } from "
 import { elicitationAnswer, elicitationSpecOf, type ElicitationSpec } from "./elicitation";
 import type { SessionWritesLost } from "./session-writes-lost";
 import { CONFIG_FILE_INVALID } from "./invalid-config-file";
+import { replyFiguresInstruction } from "./reply-figure-syntax";
 
 type UserContentBlock =
   | { type: "text"; text: string }
@@ -105,6 +106,12 @@ const CAP_ASK_USER_QUESTION_UNANSWERED = "ask_user_question_unanswered_v1";
 const TODO_RECENT_FILES = 20;
 export const HOOK_ON_FAILURE_MIN_CLI = "2.1.317";
 const cliVersions = new Map<string, Promise<string | undefined>>();
+
+function addHooks(options: ClaudeCodeOptions, event: ClaudeCodeSdk.HookEvent, matchers: ClaudeCodeSdk.HookCallbackMatcher[], at?: number): void {
+  const placed = options.hooks?.[event] ?? [];
+  const index = at ?? placed.length;
+  options.hooks = { ...(options.hooks ?? {}), [event]: [...placed.slice(0, index), ...matchers, ...placed.slice(index)] };
+}
 
 export function honorsHookOnFailure(version: string | undefined): boolean {
   const running = parseSemVer(version), minimum = parseSemVer(HOOK_ON_FAILURE_MIN_CLI);
@@ -152,10 +159,11 @@ export const PLAN_INSTRUCTION = [
   `For such work, use TaskCreate before starting: one task per step, subject as the step title, and activeForm set. Mark the first task in_progress before the first other tool call. ${NOT_A_WORK_INSTRUCTION}: answer it without a laisora-plan block or new tasks.`,
   "Use TaskUpdate to mark each step in_progress when starting and completed when done. Add new steps at the end with TaskCreate.",
   `Do not mark a step completed while an agent or external run placed on it is still running: first ${PLAN_COMPLETION_WAIT}; otherwise the update is rejected before it runs.`,
+  "Do not write in the reply the progress the PLAN panel already shows (a step in progress, a step done).",
   "Put an action that waits for the user's approval (such as merging or publishing) in its own step, separate from work you can finish yourself, and do not mark it in_progress until the user answers.",
   `While TaskCreate steps exist, start the description of every Agent call and external run with the number of the step it serves exactly as the PLAN panel shows it (the task id, zero-padded to at least two digits) followed by a space, as in "03 Remove model research". A delegation without a valid step number, or for a step that is not in progress, is rejected before it runs: before the delegation, ${PLAN_IN_PROGRESS_FIRST}.`,
   `When you resume a finished agent with SendMessage, ${PLAN_RESUME_NUMBER}. That step must be a step of the current PLAN in progress, as for a delegation. ${PLAN_RESUMED_AGENT_PLACE}: resuming without a number an agent placed on a completed step is rejected before it runs unless you first ${PLAN_IN_PROGRESS_FIRST}.`,
-  "When you need the user's decision or a real-machine check, do not bury it in prose. Write a ```laisora-ask block (format below) at the point you ask; the fence name is laisora-ask for both kinds.",
+  "When you need the user's decision or a real-machine check, do not bury it in prose. Write a ```laisora-ask block (format below) at the point you ask; the fence name is laisora-ask for both kinds. Where the reply text asks for that decision or check, name only the card's title; the card takes the place of any options section, and its options, steps and why are not repeated elsewhere in the reply.",
   "Before asking, check earlier decisions (ledger, contracts, earlier answers here) instead of re-asking, and investigate first if the current state is unknown.",
   "When the user's answer to a decision asks a question or requests an explanation instead of choosing, answer it and present the decision again in the same form.",
   "In every decision (laisora-ask or AskUserQuestion): why = what you observed (facts, numbers, sources) + the exact question + why the user, not you, must decide; never restate the title. effect = the concrete change to the user's screen, operation or work; never restate the label. pros/cons = compared with the other options, including effects on other features and operations. Give technical reasons, not history; explain terms the user may not share. For LAISORA's own behaviour, state the current behaviour and its technical reason from contracts or facts, or 理由の記録なし.",
@@ -225,8 +233,8 @@ export function planCompletionDenial(verdict: CompletionVerdict): string | undef
 export const ASK_QUALITY_REWRITE_LIMIT = 2;
 export const RENAME_SESSION_TIMEOUT_MS = 5000;
 
-export function conversationSystemPrompt(fileLinkInstruction: boolean, planInstruction = true, cwd = "", tail: string, closingSummary?: { linked: boolean }): { type: "custom"; prompt: string; snapshot: false } {
-  return { type: "custom", prompt: [fileLinkInstruction ? FILE_LINK_INSTRUCTION(cwd) : "", planInstruction ? PLAN_INSTRUCTION : "", closingSummary ? closingSummaryInstruction("single", closingSummary.linked) : "", tail].filter(Boolean).join("\n\n"), snapshot: false };
+export function conversationSystemPrompt(fileLinkInstruction: boolean, planInstruction = true, cwd = "", tail: string, closingSummary?: { linked: boolean }, replyFigures = false): { type: "custom"; prompt: string; snapshot: false } {
+  return { type: "custom", prompt: [fileLinkInstruction ? FILE_LINK_INSTRUCTION(cwd) : "", planInstruction ? PLAN_INSTRUCTION : "", replyFigures ? replyFiguresInstruction() : "", closingSummary ? closingSummaryInstruction("single", closingSummary.linked) : "", tail].filter(Boolean).join("\n\n"), snapshot: false };
 }
 
 interface QueryHandle extends AsyncIterable<any> {
@@ -266,6 +274,7 @@ export interface ClaudeHostOptions {
   apiKeyPolicy?: ApiKeyPolicy;
   fileLinkInstruction?: boolean;
   planInstruction?: boolean;
+  replyFiguresInstruction?: boolean;
   closingSummary?: boolean;
   continuedWorkSummary?: () => boolean;
   askQualityCheck?: boolean;
@@ -814,22 +823,16 @@ ${ctxJson}`
         }),
       };
       options.allowedTools = [...(options.allowedTools ?? []), PROGRESS_WIRE_TOOL_NAME];
-      options.hooks = {
-        ...(options.hooks ?? {}),
-        SubagentStart: [
-          ...((options.hooks?.SubagentStart as unknown[] | undefined) ?? []),
-          {
-            hooks: [
-              async () => ({
-                hookSpecificOutput: {
-                  hookEventName: "SubagentStart" as const,
-                  additionalContext: PROGRESS_PROTOCOL_SPEC_PP1,
-                },
-              }),
-            ],
-          },
+      addHooks(options, "SubagentStart", [{
+        hooks: [
+          async () => ({
+            hookSpecificOutput: {
+              hookEventName: "SubagentStart" as const,
+              additionalContext: PROGRESS_PROTOCOL_SPEC_PP1,
+            },
+          }),
         ],
-      } as ClaudeCodeOptions["hooks"];
+      }]);
     }
     if (this.opts.planInstruction !== false) {
       options.allowedTools = [...(options.allowedTools ?? []), "TaskCreate", "TaskGet", "TaskUpdate", "TaskList"];
@@ -837,7 +840,7 @@ ${ctxJson}`
     const linkedItem = this.opts.todoStore ? this.opts.todoLinkedItem : undefined;
     const singleSummary = this.opts.closingSummary === true;
     const systemPrompt = (tail: string) => conversationSystemPrompt(this.opts.fileLinkInstruction === true, this.opts.planInstruction !== false, this.opts.cwd, tail,
-      singleSummary ? { linked: linkedItem !== undefined } : undefined);
+      singleSummary ? { linked: linkedItem !== undefined } : undefined, this.opts.replyFiguresInstruction === true);
     options.systemPrompt = systemPrompt(this.placement.line);
     this.rosterInjections.push(injectionOf(this.orchestrationEnabled ? orchestrationVariants(this.roster, this.opts.externalModels) : [], Date.now(), true));
     if (this.orchestrationEnabled) {
@@ -860,12 +863,7 @@ ${ctxJson}`
         this.opts.onOrchestrationChanged?.();
         return {};
       };
-      options.hooks = {
-        ...(options.hooks ?? {}),
-        SubagentStart: [...(options.hooks?.SubagentStart ?? []), { hooks: [observe] }],
-        PreToolUse: [...(options.hooks?.PreToolUse ?? []), { hooks: [observe] }],
-        SubagentStop: [...(options.hooks?.SubagentStop ?? []), { hooks: [observe] }],
-      };
+      for (const event of ["SubagentStart", "PreToolUse", "SubagentStop"] as const) addHooks(options, event, [{ hooks: [observe] }]);
     }
     if (this.orchestrationEnabled && this.externalRows.length > 0) {
       options.mcpServers = { ...(options.mcpServers ?? {}), laisora_external: sdk.createSdkMcpServer({
@@ -908,10 +906,7 @@ ${ctxJson}`
     }
     const addRootGate = (gate: RootGate) => {
       const gated = { matcher: gate.scope.tools.join("|"), hooks: [gate.hook] };
-      options.hooks = { ...(options.hooks ?? {}),
-        PreToolUse: [...(options.hooks?.PreToolUse ?? []), gated],
-        PermissionDenied: [...(options.hooks?.PermissionDenied ?? []), gated],
-        PostToolUseFailure: [...(options.hooks?.PostToolUseFailure ?? []), gated] };
+      for (const event of ["PreToolUse", "PermissionDenied", "PostToolUseFailure"] as const) addHooks(options, event, [gated]);
     };
     if (this.opts.todoStore) {
       const gate = this.todoGate = new RootGate(undefined, this.opts.log, TODO_ROOT_SCOPE);
@@ -925,7 +920,7 @@ ${ctxJson}`
         if (typeof path === "string" && isAbsolute(path)) this.todoFiles = [...this.todoFiles.filter(entry => entry !== path), path].slice(-TODO_RECENT_FILES);
         return {};
       };
-      options.hooks = { ...(options.hooks ?? {}), PreToolUse: [...(options.hooks?.PreToolUse ?? []), { matcher: FILE_TARGET_TOOLS.join("|"), hooks: [noteFile] }] };
+      addHooks(options, "PreToolUse", [{ matcher: FILE_TARGET_TOOLS.join("|"), hooks: [noteFile] }]);
       if (linkedItem) {
         const prompt = options.systemPrompt as { type: "custom"; snapshot: false; prompt: string };
         options.systemPrompt = { ...prompt, prompt: [prompt.prompt, todoLinkedInstruction(linkedItem)].filter(Boolean).join("\n\n") };
@@ -975,13 +970,13 @@ ${ctxJson}`
               : decision.reasons.includes("edit-not-applied") ? PLACEMENT_EDIT_NOT_APPLIED_REFUSAL : PLACEMENT_GUARD_REFUSAL } };
         }, this.opts.log);
       };
-      options.hooks = { ...(options.hooks ?? {}), PreToolUse: [{ hooks: [guard] }, ...(options.hooks?.PreToolUse ?? [])] };
+      addHooks(options, "PreToolUse", [{ hooks: [guard] }], 0);
     }
     const delegateContext = [this.placement.guardEnabled ? DELEGATE_PLACEMENT_NOTICE : "", this.orchestrationEnabled ? HANDBACK_DELEGATE_NOTICE : ""].filter(Boolean).join("\n");
     if (delegateContext) {
       const delegateNotice: ClaudeCodeSdk.HookCallback = async input => input.hook_event_name === "SubagentStart"
         ? { hookSpecificOutput: { hookEventName: "SubagentStart" as const, additionalContext: delegateContext } } : {};
-      options.hooks = { ...(options.hooks ?? {}), SubagentStart: [...(options.hooks?.SubagentStart ?? []), { hooks: [delegateNotice] }] };
+      addHooks(options, "SubagentStart", [{ hooks: [delegateNotice] }]);
     }
     const planInstruction = this.opts.planInstruction !== false;
     const planLaunchVerdict = planInstruction ? this.opts.planLaunchVerdict : undefined;
@@ -1008,9 +1003,7 @@ ${ctxJson}`
           return {};
         }, this.opts.log);
       };
-      const placed = options.hooks?.PreToolUse ?? [];
-      const afterGuard = this.placement.guardEnabled ? 1 : 0;
-      options.hooks = { ...(options.hooks ?? {}), PreToolUse: [...placed.slice(0, afterGuard), { hooks: [planItemGuard] }, ...placed.slice(afterGuard)] };
+      addHooks(options, "PreToolUse", [{ hooks: [planItemGuard] }], this.placement.guardEnabled ? 1 : 0);
     }
     if (planInstruction && this.opts.askQualityCheck === true) {
       let rewrites = 0;
@@ -1032,7 +1025,7 @@ ${ctxJson}`
           return {};
         }
       };
-      options.hooks = { ...(options.hooks ?? {}), Stop: [...(options.hooks?.Stop ?? []), { hooks: [askQualityGate] }] };
+      addHooks(options, "Stop", [{ hooks: [askQualityGate] }]);
     }
     const continuedWorkSummary = this.opts.continuedWorkSummary;
     const remoteContext = () => remoteOriginInstruction(planInstruction, singleSummary || continuedWorkSummary?.() === true);
@@ -1050,11 +1043,11 @@ ${ctxJson}`
         if (input.hook_event_name !== "UserPromptSubmit") return {};
         const verdict = classifyPrompt(this.ownPrompts, input.prompt);
         this.ownPrompts = verdict.pending;
-        const context = [verdict.own || !remoteOrigin ? "" : remoteContext(), verdict.typed ? await decisionsContext(input.session_id) : ""]
+        const context = [verdict.own || verdict.relayed || !remoteOrigin ? "" : remoteContext(), verdict.typed ? await decisionsContext(input.session_id) : ""]
           .filter(Boolean).join("\n\n");
         return context ? { hookSpecificOutput: { hookEventName: "UserPromptSubmit" as const, additionalContext: context } } : {};
       };
-      options.hooks = { ...(options.hooks ?? {}), UserPromptSubmit: [...(options.hooks?.UserPromptSubmit ?? []), { hooks: [promptOrigin] }] };
+      addHooks(options, "UserPromptSubmit", [{ hooks: [promptOrigin] }]);
     }
     if (this.orchestrationEnabled) {
       const observeDispatch: ClaudeCodeSdk.HookCallback = async input => {
@@ -1076,8 +1069,7 @@ ${ctxJson}`
         handbackDenials.set(agent, denials + 1);
         return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } };
       };
-      options.hooks = { ...(options.hooks ?? {}), PreToolUse: [...(options.hooks?.PreToolUse ?? []), { hooks: [observeDispatch] },
-        { matcher: `^${SUBAGENT_HANDBACK_TOOL}$`, hooks: [handbackGate] }] };
+      addHooks(options, "PreToolUse", [{ hooks: [observeDispatch] }, { matcher: `^${SUBAGENT_HANDBACK_TOOL}$`, hooks: [handbackGate] }]);
     }
     const waitNotify = this.opts.waitNotify;
     if (waitNotify) {
@@ -1089,14 +1081,14 @@ ${ctxJson}`
         if (decision.kind === "allow") waitNotify.onWakeAllowed();
         return {};
       };
-      options.hooks = { ...(options.hooks ?? {}), PreToolUse: [{ hooks: [wakeGate] }, ...(options.hooks?.PreToolUse ?? [])] };
+      addHooks(options, "PreToolUse", [{ hooks: [wakeGate] }], 0);
     }
     const delegateForeground: ClaudeCodeSdk.HookCallback = async input => {
       if (input.hook_event_name !== "PreToolUse" || !isDelegationTool(input.tool_name)) return {};
       const updatedInput = delegateForegroundInput(input.agent_id, input.tool_input);
       return updatedInput ? { hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput } } : {};
     };
-    options.hooks = { ...(options.hooks ?? {}), PreToolUse: [...(options.hooks?.PreToolUse ?? []), { hooks: [delegateForeground] }] };
+    addHooks(options, "PreToolUse", [{ hooks: [delegateForeground] }]);
     const preToolUse = options.hooks?.PreToolUse ?? [];
     if (preToolUse.length) {
       const onFailure = honorsHookOnFailure(await cliVersion) ? { onFailure: "block" as const } : {};

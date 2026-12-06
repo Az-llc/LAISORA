@@ -9,6 +9,7 @@ import { reconstructEditDiff, singleToolUseResult } from "./edit-summary";
 import { basenameOf } from "./path-redaction";
 import { isInSessionStore, sessionTranscriptRef } from "./session-files";
 import type { WebviewToHost } from "./protocol";
+import { isObjectRecord } from "./object-record";
 
 const EDIT_DIFF_SCHEME = "laisora-edit-diff";
 const editDiffContents = new Map<string, string>();
@@ -40,8 +41,8 @@ async function toolUseResultsOf(file: string, ids: ReadonlySet<string>): Promise
     let record: Record<string, unknown>;
     try {
       const parsed: unknown = JSON.parse(line);
-      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) continue;
-      record = parsed as Record<string, unknown>;
+      if (!isObjectRecord(parsed)) continue;
+      record = parsed;
     } catch {
       continue;
     }

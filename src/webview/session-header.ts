@@ -5,6 +5,7 @@ import { createLoader } from "./loader";
 import { ACTIONS_MENU_GLYPH } from "./todo-edit";
 import { remoteControlLabel, remoteControlOn } from "./remote-control-view";
 import { MARKS } from "./marks";
+import { buttonElement } from "./element";
 
 export const SESSION_MENU_ORDER = ["name", "handoff", "export", "remoteControl", "improvement", "extras"] as const;
 
@@ -69,10 +70,7 @@ export function createSessionHeader(tabId: string, title: string, send: (message
   const input = document.createElement("input");
   const pencil = document.createElement("span");
   pencil.className = "session-name-pencil";
-  const edit = document.createElement("button");
-  edit.type = "button";
-  edit.className = "session-rename-icon";
-  edit.textContent = "\u270e";
+  const edit = buttonElement("session-rename-icon", "\u270e");
   edit.title = l10n.t("Session name");
   edit.setAttribute("aria-label", edit.title);
   edit.setAttribute("aria-haspopup", "menu");
@@ -152,9 +150,7 @@ export function createSessionHeader(tabId: string, title: string, send: (message
   };
   const nameItem = document.createElement("div");
   nameItem.className = "session-name-item";
-  const nameButton = document.createElement("button");
-  nameButton.type = "button";
-  nameButton.className = "session-name-parent";
+  const nameButton = buttonElement("session-name-parent");
   nameButton.setAttribute("role", "menuitem");
   nameButton.setAttribute("aria-haspopup", "menu");
   nameButton.setAttribute("aria-expanded", "false");
@@ -239,9 +235,7 @@ export function createSessionHeader(tabId: string, title: string, send: (message
   remoteSwitch.className = "l-switch";
   remoteSwitch.setAttribute("aria-hidden", "true");
   remoteSwitch.append(Object.assign(document.createElement("span"), { className: "l-switch-thumb" }));
-  const remoteControl = document.createElement("button");
-  remoteControl.type = "button";
-  remoteControl.className = "session-switch-item";
+  const remoteControl = buttonElement("session-switch-item");
   remoteControl.setAttribute("role", "menuitemcheckbox");
   remoteControl.append(document.createTextNode(remoteControlLabel()), remoteSwitch);
   const setRemoteControl = (view: RemoteControlView | undefined) => {

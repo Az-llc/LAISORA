@@ -44,8 +44,9 @@ import {
   type SettingWriteFailure,
   type SettingWriteFailureAction,
 } from "../protocol";
-import { element } from "./element";
-import { capNameInput, row, rowNote, section, select, switchButton } from "./settings-rows";
+import { buttonElement, element, labelledElement, labellingElement, liveStatus, textInput } from "./element";
+import type { ReplyShapeState } from "../reply-shape";
+import { capNameInput, row, rowNote, section, select, settingsButton, switchButton } from "./settings-rows";
 import { createWorkStageCastSettings } from "./work-stage-cast-settings";
 
 declare function acquireVsCodeApi(): { postMessage(message: SettingsPageToHost): void; getState(): { category?: string } | undefined; setState(state: { category: string }): void };
@@ -104,8 +105,7 @@ const settingsCategoryList: ReadonlyArray<{ key: string; title: string; beta?: t
   { key: "workStage", title: l10n.t("Work stage"), beta: true },
 ];
 const settingsCategories = settingsCategoryList.map((category, index) => {
-  const button = element("button", "settings-tab");
-  button.type = "button";
+  const button = buttonElement("settings-tab");
   button.id = `settings-nav-${category.key}`;
   const number = element("span", "settings-tab-number", String(index + 1).padStart(2, "0"));
   number.setAttribute("aria-hidden", "true");
@@ -140,8 +140,7 @@ function renderSettingsToc(): void {
   const panel = settingsCategories.find((category) => !category.panel.hidden)?.panel;
   const headings = panel ? Array.from(panel.querySelectorAll<HTMLElement>("h2")).filter((heading) => !heading.closest("[hidden]")) : [];
   settingsTocSections = headings.map((heading, index) => {
-    const link = element("button", "settings-toc-link");
-    link.type = "button";
+    const link = buttonElement("settings-toc-link");
     const number = element("span", "settings-toc-number", String(index + 1).padStart(2, "0"));
     number.setAttribute("aria-hidden", "true");
     link.append(number, element("span", "settings-toc-text", heading.textContent ?? ""));
@@ -201,29 +200,20 @@ const workStageCast = createWorkStageCastSettings(workStageCategory, workStageCa
 }, { row, rowNote, section });
 const accentCard = section(generalCategory, appearanceSectionTitle());
 const displayNameField = element("div", "settings-name-field");
-const displayNameInput = element("input", "settings-input settings-name-input");
+const displayNameInput = textInput("settings-input settings-name-input", { placeholder: l10n.t("You"), autocomplete: "off" });
 displayNameInput.id = "setting-display-name";
-displayNameInput.type = "text";
-displayNameInput.placeholder = l10n.t("You");
-displayNameInput.spellcheck = false;
-displayNameInput.autocomplete = "off";
 displayNameInput.disabled = true;
 const displayNameMeta = element("div", "settings-name-meta");
 const displayNameCount = element("span", "settings-name-count");
 displayNameCount.setAttribute("aria-hidden", "true");
-const displayNameReset = element("button", "settings-link", l10n.t("Use the default"));
-displayNameReset.id = "setting-display-name-reset";
-displayNameReset.type = "button";
-displayNameReset.disabled = true;
+const displayNameReset = settingsButton("settings-link", l10n.t("Use the default"), "setting-display-name-reset");
 displayNameMeta.append(displayNameCount, displayNameReset);
 displayNameField.append(displayNameInput, displayNameMeta);
 const displayNameText = row(accentCard, l10n.t("Display name"), l10n.t("Shown instead of YOU in the chat, the YOU column and the decision and machine-check cards, and used as the user heading of the Markdown export. Leave empty to keep YOU. Up to {0} characters.", DISPLAY_NAME_MAX), displayNameField, () => displayNameInput);
 displayNameText.querySelector("label")!.htmlFor = displayNameInput.id;
 const displayNameRow = displayNameText.parentElement!;
 displayNameRow.classList.add("settings-row-you");
-const displayNameNotice = rowNote(displayNameText, "settings-row-note settings-name-notice", "");
-displayNameNotice.setAttribute("role", "status");
-displayNameNotice.setAttribute("aria-live", "polite");
+const displayNameNotice = liveStatus(rowNote(displayNameText, "settings-row-note settings-name-notice", ""));
 displayNameInput.setAttribute("aria-labelledby", displayNameField.getAttribute("aria-labelledby")!);
 displayNameInput.setAttribute("aria-describedby", `${displayNameField.getAttribute("aria-describedby")} ${displayNameNotice.id}`);
 displayNameField.removeAttribute("aria-labelledby");
@@ -235,9 +225,7 @@ let displayNameEdited = false;
 function displayNamePreview(rowDescriptionId: string): HTMLElement {
   const preview = element("div", "settings-name-preview");
   preview.setAttribute("role", "group");
-  const caption = element("div", "l-label settings-preview-caption", l10n.t("Where it appears"));
-  caption.id = "setting-display-name-preview";
-  preview.setAttribute("aria-labelledby", caption.id);
+  const caption = labellingElement(preview, "div", "l-label settings-preview-caption", l10n.t("Where it appears"), "setting-display-name-preview");
   const decision = l10n.t("Should it also mark todos hidden by the current filter?");
   const check = l10n.t("Check the footer buttons in the app");
   const conversation = element("div", "panel-conv");
@@ -426,14 +414,14 @@ function setTextKeepingSelection(control: TextControl, text: string): void {
   control.value = text;
   restoreSelection(control, selection);
 }
-function numberInput(id: string, min: number | undefined, max: number | undefined, step: string): HTMLInputElement {
+function numberInput(id: string, min: number | undefined, max: number | undefined, step: string, required = true): HTMLInputElement {
   const input = element("input", "settings-input");
   input.id = id;
   input.type = "number";
   if (min !== undefined) input.min = String(min);
   if (max !== undefined) input.max = String(max);
   input.step = step;
-  input.required = true;
+  input.required = required;
   input.disabled = true;
   return input;
 }
@@ -605,26 +593,14 @@ initialModelSelect.addEventListener("change", () => {
   post({ type: "setInitialModel", requestId: pendingInitialModel, model: initialModelSelect.value });
 });
 
-const restoreSwitch = element("button", "l-switch");
-restoreSwitch.id = "setting-restore-tabs";
-restoreSwitch.type = "button";
-restoreSwitch.setAttribute("role", "switch");
-restoreSwitch.disabled = true;
-restoreSwitch.appendChild(element("span", "l-switch-thumb"));
+const restoreSwitch = switchButton("setting-restore-tabs");
 const restoreText = row(
   chatCard,
   l10n.t("Restore tabs on startup"),
   l10n.t("Reopen the conversation tabs that were open when the window was last closed or reloaded. Tabs that never sent a message are not restored."),
   restoreSwitch
 );
-const eventLimitInput = element("input", "settings-input");
-eventLimitInput.id = "setting-event-limit";
-eventLimitInput.type = "number";
-eventLimitInput.min = String(EVENT_LIMIT_MIN);
-eventLimitInput.max = String(EVENT_LIMIT_MAX);
-eventLimitInput.step = "1";
-eventLimitInput.required = true;
-eventLimitInput.disabled = true;
+const eventLimitInput = numberInput("setting-event-limit", EVENT_LIMIT_MIN, EVENT_LIMIT_MAX, "1");
 const eventLimitText = row(chatCard, l10n.t("Events kept per conversation"), l10n.t("The official Claude Code VS Code extension keeps about 600 chat rows. LAISORA keeps more because SUMMARY and ANALYSIS read the log. Higher values use more memory and make long conversations slower. Events older than the limit drop out of the live log."), eventLimitInput);
 let pendingEventLimit: number | null = null;
 const eventLimitField = editedField(eventLimitInput, () => {
@@ -639,12 +615,7 @@ const eventLimitField = editedField(eventLimitInput, () => {
   post({ type: "setEventLimit", requestId: pendingEventLimit, value });
   return pendingEventLimit;
 });
-const retentionDaysInput = element("input", "settings-input");
-retentionDaysInput.id = "setting-transcript-retention-days";
-retentionDaysInput.type = "number";
-retentionDaysInput.min = String(TRANSCRIPT_RETENTION_DAYS_MIN);
-retentionDaysInput.step = "1";
-retentionDaysInput.disabled = true;
+const retentionDaysInput = numberInput("setting-transcript-retention-days", TRANSCRIPT_RETENTION_DAYS_MIN, undefined, "1", false);
 const retentionDaysText = row(chatCard, l10n.t("Days to keep conversation records"), l10n.t("Each time Claude Code starts, it deletes conversation records of all projects older than this many days. Empty follows Claude Code's own setting, shown in the field. A number applies only to Claude Code started by LAISORA; Claude Code started from a terminal still deletes by ~/.claude/settings.json, so set the same value there to keep records longer."), retentionDaysInput);
 let pendingRetentionDays: number | null = null;
 function transcriptRetentionFallbackText(fallback: TranscriptRetentionFallback): string {
@@ -676,6 +647,26 @@ const writesLostNoticeSwitch = switchButton("setting-writes-lost-notice");
 row(chatCard, l10n.t("Show when the conversation record could not be saved"), l10n.t("When the disk was full or its quota was used up and Claude Code could not save part of the conversation record or its settings, show a notice in the conversation. When part of the conversation record was lost, that notice shows again when you reopen the conversation."), writesLostNoticeSwitch);
 const editSummarySwitch = switchButton("setting-edit-summary-enabled");
 const editSummaryText = row(chatCard, l10n.t("Show edited files after each reply"), l10n.t("At the end of each reply, list the files Claude edited in that turn with the lines added and removed. Click a file to compare it before and after the turn."), editSummarySwitch);
+const replyFiguresSwitch = switchButton("setting-reply-figures-enabled");
+const replyFiguresText = row(chatCard, l10n.t("Draw figures in replies"), l10n.t("Draw a status list, a before-and-after list, a comparison table or a list of steps in Claude's replies as a figure. The reply text and what is copied do not change. Replies already shown change right away."), replyFiguresSwitch);
+replyFiguresText.querySelector(".settings-row-label")?.append(" ", settingsBetaMark());
+const replyShapeInstall = settingsButton("settings-segment", l10n.t("Install"), "setting-reply-shape-install");
+const replyShapeRemove = settingsButton("settings-segment", l10n.t("Uninstall"), "setting-reply-shape-remove");
+const replyShapeText = row(chatCard, l10n.t("Reply shape"), l10n.t("Installs LAISORA's reply shape as a Claude Code output style and makes it your output style: conclusion, what you need to do, premise, options, evidence, unverified points and details, in that order. Headings follow the VS Code display language at install. Uninstall deletes the style and unsets it only when it is selected. Applies to conversations started afterwards. A project's own outputStyle setting takes precedence."), replyShapeInstall);
+replyShapeText.querySelector(".settings-row-label")?.append(" ", settingsBetaMark());
+const replyShapeStateText = element("span", "settings-row-description");
+replyShapeStateText.id = "setting-reply-shape-state";
+replyShapeStateText.setAttribute("role", "status");
+replyShapeInstall.before(replyShapeStateText);
+replyShapeInstall.after(replyShapeRemove);
+const replyShapeLabel = replyShapeInstall.getAttribute("aria-labelledby") ?? "";
+for (const button of [replyShapeInstall, replyShapeRemove]) button.setAttribute("aria-labelledby", `${button.id} ${replyShapeLabel}`.trim());
+const REPLY_SHAPE_STATE_TEXT: Record<ReplyShapeState, string> = {
+  absent: l10n.t("Not installed"),
+  notSelected: l10n.t("Installed but not selected as the output style"),
+  installed: l10n.t("Installed"),
+  differs: l10n.t("Differs from LAISORA's version"),
+};
 const remoteControlCardSwitch = switchButton("setting-remote-control-card");
 const remoteControlCardText = row(chatCard, l10n.t("Show the Remote Control card"), l10n.t("When Remote Control turns on for a conversation, show a card in the conversation with the claude.ai link, the connection state and when the session is reachable. The card also shows when Remote Control turns off."), remoteControlCardSwitch);
 const improvementMenuSwitch = switchButton("setting-improvement-menu");
@@ -715,8 +706,7 @@ const apiKeyOptions: Array<[ApiKeyPolicy, string]> = [
   ["subscriptionOnly", l10n.t("Subscription only")],
 ];
 const apiKeyRadios = apiKeyOptions.map(([value, text]) => {
-  const radio = element("button", "settings-segment", text);
-  radio.type = "button";
+  const radio = buttonElement("settings-segment", text);
   radio.setAttribute("role", "radio");
   radio.dataset.value = value;
   radio.tabIndex = -1;
@@ -804,10 +794,7 @@ const extensionInput = element("input", "settings-input");
 extensionInput.id = "setting-system-app-extension";
 extensionInput.disabled = true;
 extensionInput.setAttribute("aria-label", l10n.t("File extension"));
-const extensionAdd = element("button", "settings-segment", l10n.t("Add"));
-extensionAdd.id = "setting-system-app-add";
-extensionAdd.type = "button";
-extensionAdd.disabled = true;
+const extensionAdd = settingsButton("settings-segment", l10n.t("Add"), "setting-system-app-add");
 const extensionError = element("div", "settings-row-note");
 extensionError.id = "setting-system-app-error";
 extensionError.setAttribute("role", "alert");
@@ -841,8 +828,7 @@ function renderSystemAppExtensions(state: SettingsState): void {
   extensionChips.replaceChildren();
   for (const extension of state.openWithSystemApp) {
     const chip = element("span", "settings-extension-chip", extension);
-    const remove = element("button", "settings-segment", CLOSE_GLYPH);
-    remove.type = "button";
+    const remove = buttonElement("settings-segment", CLOSE_GLYPH);
     remove.setAttribute("aria-label", l10n.t("Remove {0}", extension));
     remove.disabled = pendingExtensions !== null;
     remove.addEventListener("click", () => writeSystemAppExtensions(state.openWithSystemApp.filter((item) => item !== extension)));
@@ -857,10 +843,7 @@ const orchestrationSwitch = switchButton("setting-orchestration-enabled");
 const orchestrationText = row(orchestrationCard, l10n.t("Enable the agent roster"), l10n.t("Changes apply from the next session. The roster of running conversations will not change."), orchestrationSwitch);
 const orchestrationNote = orchestrationText.querySelector<HTMLElement>(".settings-row-description")!;
 orchestrationNote.id = "orchestration-note";
-const recommendButton = element("button", "settings-segment", l10n.t("Run"));
-recommendButton.id = "setting-recommended-roster";
-recommendButton.type = "button";
-recommendButton.disabled = true;
+const recommendButton = settingsButton("settings-segment", l10n.t("Run"), "setting-recommended-roster");
 recommendButton.setAttribute("aria-expanded", "false");
 const recommendText = row(orchestrationCard, l10n.t("Roster suggestion"), "", recommendButton);
 const recommendSame = element("span", "settings-row-description", l10n.t("The roster already matches the suggestion."));
@@ -871,18 +854,12 @@ const recommendPanel = element("div", "settings-recommend");
 recommendPanel.id = "setting-recommended-panel";
 recommendPanel.hidden = true;
 recommendPanel.setAttribute("role", "region");
-const recommendHeading = element("div", "l-label", l10n.t("Review the changes"));
-recommendHeading.id = "setting-recommended-heading";
-recommendPanel.setAttribute("aria-labelledby", recommendHeading.id);
+const recommendHeading = labellingElement(recommendPanel, "div", "l-label", l10n.t("Review the changes"), "setting-recommended-heading");
 recommendButton.setAttribute("aria-controls", recommendPanel.id);
 const recommendBody = element("div", "settings-recommend-scroll");
 const recommendNote = element("p", "settings-row-description", l10n.t("Rows other than Claude are not changed."));
-const recommendApply = element("button", "settings-segment settings-primary", l10n.t("Confirm"));
-recommendApply.id = "setting-recommended-apply";
-recommendApply.type = "button";
-const recommendCancel = element("button", "settings-segment", l10n.t("Not now"));
-recommendCancel.id = "setting-recommended-cancel";
-recommendCancel.type = "button";
+const recommendApply = settingsButton("settings-segment settings-primary", l10n.t("Confirm"), "setting-recommended-apply", false);
+const recommendCancel = settingsButton("settings-segment", l10n.t("Not now"), "setting-recommended-cancel", false);
 const recommendActions = element("div", "settings-recommend-actions");
 recommendActions.append(recommendApply, recommendCancel);
 recommendPanel.append(recommendHeading, recommendBody, recommendNote, recommendActions);
@@ -988,10 +965,8 @@ function renderRosterPrices(state: SettingsState): void {
     prices.length ? l10n.t("The table below shows official prices as of {0}.", PROMPT_CACHE_PRICES_CHECKED_ON) : l10n.t("Official prices as of {0}.", PROMPT_CACHE_PRICES_CHECKED_ON));
   rosterPricePanel.hidden = prices.length === 0;
   if (!prices.length) { rosterPricePanel.replaceChildren(); return; }
-  const heading = element("div", "l-label", l10n.t("Prices of the models in the roster (USD per 1M tokens)"));
-  heading.id = "setting-roster-prices-heading";
   const table = element("table", "settings-recommend-table");
-  table.setAttribute("aria-labelledby", heading.id);
+  const heading = labellingElement(table, "div", "l-label", l10n.t("Prices of the models in the roster (USD per 1M tokens)"), "setting-roster-prices-heading");
   const head = element("tr", "");
   const headers: Array<[string, string?]> = [["Model"], [l10n.t("Input")], [l10n.t("Write"), l10n.t("5 min")], [l10n.t("Write"), l10n.t("1 hour")], [l10n.t("Read")], [l10n.t("Output")]];
   headers.forEach(([title, sub], column) => {
@@ -1026,18 +1001,10 @@ const roleInput = element("input", "settings-input");
 roleInput.id = "setting-new-role";
 roleInput.type = "text";
 roleInput.disabled = true;
-const roleLabel = element("label", "settings-row-label", "Role");
+const roleLabel = labellingElement(roleInput, "label", "settings-row-label", "Role", "setting-new-role-label");
 roleLabel.htmlFor = roleInput.id;
-roleLabel.id = "setting-new-role-label";
-roleInput.setAttribute("aria-labelledby", roleLabel.id);
-const addButton = element("button", "settings-segment", l10n.t("Add"));
-addButton.id = "setting-add-role";
-addButton.type = "button";
-addButton.disabled = true;
-const defaultsButton = element("button", "settings-segment", l10n.t("Delete added roles"));
-defaultsButton.id = "setting-restore-roster";
-defaultsButton.type = "button";
-defaultsButton.disabled = true;
+const addButton = settingsButton("settings-segment", l10n.t("Add"), "setting-add-role");
+const defaultsButton = settingsButton("settings-segment", l10n.t("Delete added roles"), "setting-restore-roster");
 const roleError = element("p", "settings-row-note");
 roleError.id = "setting-role-error";
 roleError.setAttribute("role", "alert");
@@ -1052,10 +1019,7 @@ policyInput.rows = 8;
 policyInput.disabled = true;
 const policyLabel = element("label", "settings-row-label", l10n.t("Conductor policy"));
 policyLabel.htmlFor = policyInput.id;
-const policyDefaultsButton = element("button", "settings-segment", l10n.t("Use the proposed policy"));
-policyDefaultsButton.id = "setting-restore-policy";
-policyDefaultsButton.type = "button";
-policyDefaultsButton.disabled = true;
+const policyDefaultsButton = settingsButton("settings-segment", l10n.t("Use the proposed policy"), "setting-restore-policy");
 const policyHeader = element("div", "settings-detection-header");
 policyHeader.append(policyLabel, policyDefaultsButton);
 const policyHelp = element("p", "settings-row-description", l10n.t("Optional. Free-form rules for the conductor, e.g. always send reviews to an independent agent."));
@@ -1078,15 +1042,10 @@ instructionDetails.append(element("summary", "", l10n.t("Review what the conduct
 rosterCategory.append(policyCard, instructionDetails);
 const externalBlock = element("section", "settings-section settings-environment");
 externalBlock.id = "orchestration-environment";
-const externalHeading = element("h2", "settings-section-title", l10n.t("Installed CLIs"));
-externalHeading.id = "external-clis-heading";
-externalBlock.setAttribute("aria-labelledby", externalHeading.id);
+const externalHeading = labellingElement(externalBlock, "h2", "settings-section-title", l10n.t("Installed CLIs"), "external-clis-heading");
 const detectionCard = element("div", "settings-card");
 const detectionHeader = element("div", "settings-detection-header");
-const externalRecheck = element("button", "settings-segment", l10n.t("Re-check"));
-externalRecheck.id = "setting-recheck-external";
-externalRecheck.type = "button";
-externalRecheck.disabled = true;
+const externalRecheck = settingsButton("settings-segment", l10n.t("Re-check"), "setting-recheck-external");
 externalRecheck.addEventListener("click", () => post({ type: "recheckExternalExecutors" }));
 detectionHeader.append(externalHeading, externalRecheck);
 const detectionControls = Object.values(EXECUTORS).map(({ id: executor }) => {
@@ -1108,13 +1067,7 @@ const detectionControls = Object.values(EXECUTORS).map(({ id: executor }) => {
 });
 const timeoutGroup = element("div", "settings-timeout-control");
 timeoutGroup.id = "setting-timeout-group";
-const externalTimeout = element("input", "settings-input");
-externalTimeout.id = "setting-external-timeout";
-externalTimeout.type = "number";
-externalTimeout.min = String(EXTERNAL_TIMEOUT_MIN_MINUTES);
-externalTimeout.max = String(EXTERNAL_TIMEOUT_MAX_MINUTES);
-externalTimeout.step = "any";
-externalTimeout.disabled = true;
+const externalTimeout = numberInput("setting-external-timeout", EXTERNAL_TIMEOUT_MIN_MINUTES, EXTERNAL_TIMEOUT_MAX_MINUTES, "any", false);
 timeoutGroup.append(externalTimeout, element("span", "", "min"));
 const timeoutText = row(detectionCard, l10n.t("Wait limit per run"), l10n.t("External CLIs that exceed this limit are terminated and recorded as timed out."), timeoutGroup, () => externalTimeout);
 timeoutText.querySelector("label")!.htmlFor = externalTimeout.id;
@@ -1240,11 +1193,9 @@ function renderOrchestration(state: SettingsState): void {
   rosterCacheNote.hidden = state.orchestrationAgents.length === 0;
   renderRosterPrices(state);
   state.orchestrationAgents.forEach((entry, index) => {
-    const card = element("div", "settings-card settings-role-card");
+    const card = labelledElement("div", "settings-card settings-role-card", "group", entry.role);
     const controlsDisabled = !state.orchestrationEnabled || !entry.enabled;
     card.classList.toggle("settings-disabled", controlsDisabled);
-    card.setAttribute("role", "group");
-    card.setAttribute("aria-label", entry.role);
     const update = (patch: Partial<OrchestrationSettingRow>) => writeRoster(state.orchestrationAgents.map((item, i) => i === index ? { ...item, ...patch } : item));
     const header = element("div", "settings-role-header");
     const role = element("span", "settings-mono settings-role-name", entry.role);
@@ -1261,11 +1212,8 @@ function renderOrchestration(state: SettingsState): void {
       role.setAttribute("aria-describedby", accessibleRule.id);
       header.appendChild(accessibleRule);
     }
-    const remove = element("button", "settings-link", l10n.t("Remove"));
-    remove.id = `roster-${index}-remove`;
-    remove.type = "button";
+    const remove = settingsButton("settings-link", l10n.t("Remove"), `roster-${index}-remove`, controlsDisabled);
     remove.setAttribute("aria-label", l10n.t("Remove {0}", entry.role));
-    remove.disabled = controlsDisabled;
     remove.addEventListener("click", () => writeRoster(state.orchestrationAgents.filter((_, i) => i !== index)));
     const enabled = switchButton(`roster-${index}-enabled`);
     enabled.setAttribute("aria-checked", String(entry.enabled));
@@ -1290,9 +1238,8 @@ function renderOrchestration(state: SettingsState): void {
       ["1h", l10n.t("1 hour")],
     ];
     const cacheRadios = cacheOptions.map(([value, text]) => {
-      const radio = element("button", "settings-segment", text);
+      const radio = buttonElement("settings-segment", text);
       radio.id = `roster-${index}-cache-ttl-${value}`;
-      radio.type = "button";
       radio.setAttribute("role", "radio");
       radio.setAttribute("aria-checked", String(value === cacheTtl));
       radio.tabIndex = value === cacheTtl ? 0 : -1;
@@ -1313,10 +1260,8 @@ function renderOrchestration(state: SettingsState): void {
     cacheLabel.id = `roster-${index}-cache-label`;
     cacheGroup.setAttribute("aria-labelledby", cacheLabel.id);
     cacheText.appendChild(cacheLabel);
-    const wrapper = element("div", "settings-matrix-wrapper");
+    const wrapper = labelledElement("div", "settings-matrix-wrapper", "group", `${entry.role} Model / Effort`);
     wrapper.tabIndex = 0;
-    wrapper.setAttribute("role", "group");
-    wrapper.setAttribute("aria-label", `${entry.role} Model / Effort`);
     const matrix = element("div", "settings-matrix");
     const draft = settingsRosterDrafts.get(entry.role);
     const visibleRows = draft ? [...entry.rows, draft] : entry.rows;
@@ -1425,9 +1370,8 @@ function renderOrchestration(state: SettingsState): void {
           const saved = executorRow.efforts.includes(effort);
           if (!executorRow.model || !effort || (!supported.includes(effort) && !saved)) { matrix.appendChild(element("span", "settings-effort-slot")); continue; }
           const pressed = saved && rowServed;
-          const button = element("button", "settings-segment settings-chip", `${pressed ? "✓ " : ""}${effort}`);
+          const button = buttonElement("settings-segment settings-chip", `${pressed ? "✓ " : ""}${effort}`);
           button.id = `roster-${index}-row-${rowIndex}-${effort}`;
-          button.type = "button";
           button.dataset.chip = effort;
           button.dataset.column = String(column + 2);
           button.setAttribute("aria-pressed", String(pressed));
@@ -1443,11 +1387,8 @@ function renderOrchestration(state: SettingsState): void {
           matrix.appendChild(button);
         }
       }
-      const removeRow = element("button", "settings-link settings-remove-model", CLOSE_GLYPH);
-      removeRow.id = `roster-${index}-row-${rowIndex}-remove`;
-      removeRow.type = "button";
+      const removeRow = settingsButton("settings-link settings-remove-model", CLOSE_GLYPH, `roster-${index}-row-${rowIndex}-remove`, controlsDisabled);
       removeRow.setAttribute("aria-label", l10n.t("Remove this row"));
-      removeRow.disabled = controlsDisabled;
       removeRow.addEventListener("click", () => {
         if (isDraft) {
           settingsRosterDrafts.delete(entry.role);
@@ -1464,10 +1405,7 @@ function renderOrchestration(state: SettingsState): void {
       const unsupported = executorRow.efforts.filter((effort) => !supported.includes(effort));
       if (unsupported.length) matrix.appendChild(element("div", "settings-matrix-caption settings-muted settings-effort-warning", l10n.t("⚠ Unsupported Effort kept in settings and excluded from targets: {0}", unsupported.join(", "))));
     });
-    const addRow = element("button", "settings-link settings-add-row", l10n.t("+ Add row"));
-    addRow.id = `roster-${index}-add-row`;
-    addRow.type = "button";
-    addRow.disabled = controlsDisabled || !!draft || visibleRows.length >= ROSTER_ROWS_MAX;
+    const addRow = settingsButton("settings-link settings-add-row", l10n.t("+ Add row"), `roster-${index}-add-row`, controlsDisabled || !!draft || visibleRows.length >= ROSTER_ROWS_MAX);
     addRow.addEventListener("click", () => {
       settingsRosterDrafts.set(entry.role, { executor: DEFAULT_EXECUTOR, model: "", efforts: [] });
       renderOrchestration(state);
@@ -1564,15 +1502,14 @@ const policyField = editedField(policyInput, () => writeOrchestration("conductor
 policyInput.addEventListener("input", () => { renderPolicyCounter(); if (current) { renderPolicyDefaults(current); requestInstructionPreview(); } });
 
 const footer = element("div", "settings-footer");
-const moreLink = element("button", "settings-link", l10n.t("Open other settings in VS Code Settings"));
-moreLink.type = "button";
+const moreLink = buttonElement("settings-link", l10n.t("Open other settings in VS Code Settings"));
 footer.appendChild(moreLink);
 generalCategory.appendChild(footer);
 
 let current: SettingsState | null = null;
 let requestSerial = 0;
 const nextRequestId = (): number => ++requestSerial;
-const pending: { autoContinue: number | null; restore: number | null; apiKey: number | null; guard: number | null; memoryBlockProjectType: number | null; todo: number | null; workStage: number | null; editSummary: number | null; remoteControlCard: number | null; improvementMenu: number | null } = { autoContinue: null, restore: null, apiKey: null, guard: null, memoryBlockProjectType: null, todo: null, workStage: null, editSummary: null, remoteControlCard: null, improvementMenu: null };
+const pending: { autoContinue: number | null; restore: number | null; apiKey: number | null; guard: number | null; memoryBlockProjectType: number | null; todo: number | null; workStage: number | null; editSummary: number | null; replyFigures: number | null; replyShape: number | null; remoteControlCard: number | null; improvementMenu: number | null } = { autoContinue: null, restore: null, apiKey: null, guard: null, memoryBlockProjectType: null, todo: null, workStage: null, editSummary: null, replyFigures: null, replyShape: null, remoteControlCard: null, improvementMenu: null };
 const pendingAutoUpdate = new Map<ExecutorId, number>();
 const pendingFileLink: Record<FileLinkBooleanSetting, number | null> = {
   fileLinkInstruction: null,
@@ -1612,6 +1549,8 @@ function writeAnchor(message: SettingsPageToHost): HTMLElement | undefined {
     case "setWorkStageEnabled": return workStageText;
     case "setWorkStageCast": return workStageCast.anchor(message.setting);
     case "setEditSummaryEnabled": return editSummaryText;
+    case "setReplyFiguresEnabled": return replyFiguresText;
+    case "setReplyShape": return replyShapeText;
     case "setRemoteControlCard": return remoteControlCardText;
     case "setImprovementMenu": return improvementMenuText;
     case "setWelcomeSetting": return welcomeTexts[message.setting];
@@ -1639,9 +1578,8 @@ function settingErrorNote(text: string, action: SettingWriteFailureAction): HTML
   note.setAttribute("role", "alert");
   const mark = element("span", "settings-row-error-mark", "✗");
   mark.setAttribute("aria-hidden", "true");
-  const button = element("button", "settings-link settings-row-error-action",
+  const button = buttonElement("settings-link settings-row-error-action",
     action === "reloadWindow" ? l10n.t("Reload window") : l10n.t("Open settings.json"));
-  button.type = "button";
   button.addEventListener("click", () => post({ type: "settingWriteFailureAction", action }));
   note.append(mark, " ", text, " ", button);
   return note;
@@ -1713,6 +1651,14 @@ function render(state: SettingsState): void {
   if (pending.editSummary === state.replyTo) pending.editSummary = null;
   editSummarySwitch.setAttribute("aria-checked", String(state.editSummaryEnabled));
   editSummarySwitch.disabled = pending.editSummary !== null;
+  if (pending.replyFigures === state.replyTo) pending.replyFigures = null;
+  replyFiguresSwitch.setAttribute("aria-checked", String(state.replyFiguresEnabled));
+  replyFiguresSwitch.disabled = pending.replyFigures !== null;
+  if (pending.replyShape === state.replyTo) pending.replyShape = null;
+  replyShapeStateText.textContent = REPLY_SHAPE_STATE_TEXT[state.replyShape];
+  replyShapeInstall.hidden = state.replyShape === "installed";
+  replyShapeRemove.hidden = state.replyShape === "absent";
+  replyShapeInstall.disabled = replyShapeRemove.disabled = pending.replyShape !== null;
   if (pending.remoteControlCard === state.replyTo) pending.remoteControlCard = null;
   remoteControlCardSwitch.setAttribute("aria-checked", String(state.remoteControlCard));
   remoteControlCardSwitch.disabled = pending.remoteControlCard !== null;
@@ -1767,6 +1713,19 @@ sendKeySelect.addEventListener("change", () => {
   post({ type: "setComposerSendKey", requestId: nextRequestId(), sendKey: sendKeySelect.value as ComposerSendKey });
 });
 
+type PendingSwitch = Exclude<keyof typeof pending, "restore" | "apiKey" | "replyShape">;
+type SwitchMessageType = Extract<SettingsPageToHost, { requestId: number; enabled: boolean; setting?: never; executor?: never }>["type"];
+function bindPendingSwitch(button: HTMLButtonElement, key: PendingSwitch, type: SwitchMessageType, enabled: (state: SettingsState) => boolean | undefined): void {
+  button.addEventListener("click", () => {
+    const now = current === null ? undefined : enabled(current);
+    if (now === undefined || pending[key] !== null) return;
+    const requestId = nextRequestId();
+    pending[key] = requestId;
+    button.disabled = true;
+    post({ type, requestId, enabled: !now });
+  });
+}
+
 function requestApiKeyPolicy(policy: ApiKeyPolicy): void {
   if (current === null || pending.apiKey !== null || policy === current.apiKeyPolicy) return;
   const requestId = nextRequestId();
@@ -1780,13 +1739,7 @@ apiKeyGroup.addEventListener("keydown", (event) => {
   handleSegmentedArrow(event, apiKeyRadios, (radio) => requestApiKeyPolicy(radio.dataset.value as ApiKeyPolicy), () => current !== null && pending.apiKey === null);
 });
 
-autoContinueSwitch.addEventListener("click", () => {
-  if (current === null || pending.autoContinue !== null) return;
-  const requestId = nextRequestId();
-  pending.autoContinue = requestId;
-  autoContinueSwitch.disabled = true;
-  post({ type: "setAutoContinueAtUsageLimit", requestId, enabled: !current.autoContinueAtUsageLimit });
-});
+bindPendingSwitch(autoContinueSwitch, "autoContinue", "setAutoContinueAtUsageLimit", (state) => state.autoContinueAtUsageLimit);
 
 restoreSwitch.addEventListener("click", () => {
   if (current === null || pending.restore !== null) return;
@@ -1803,55 +1756,23 @@ for (const { executor, autoUpdate } of detectionControls) {
     post({ type: "setCliAutoUpdate", requestId, executor, enabled: !current.cliAutoUpdate[executor] });
   });
 }
-guardSwitch.addEventListener("click", () => {
-  if (current === null || pending.guard !== null) return;
-  const requestId = nextRequestId();
-  pending.guard = requestId;
-  guardSwitch.disabled = true;
-  post({ type: "setGuardEnabled", requestId, enabled: !current.guardEnabled });
-});
-memoryBlockProjectTypeSwitch.addEventListener("click", () => {
-  if (current === null || pending.memoryBlockProjectType !== null) return;
-  const requestId = nextRequestId();
-  pending.memoryBlockProjectType = requestId;
-  memoryBlockProjectTypeSwitch.disabled = true;
-  post({ type: "setMemoryBlockProjectType", requestId, enabled: !current.memoryBlockProjectType });
-});
-todoSwitch.addEventListener("click", () => {
-  if (current === null || pending.todo !== null) return;
-  const requestId = nextRequestId();
-  pending.todo = requestId;
-  todoSwitch.disabled = true;
-  post({ type: "setTodoEnabled", requestId, enabled: !current.todoEnabled });
-});
-workStageSwitch.addEventListener("click", () => {
-  if (current?.workStage === undefined || pending.workStage !== null) return;
-  const requestId = nextRequestId();
-  pending.workStage = requestId;
-  workStageSwitch.disabled = true;
-  post({ type: "setWorkStageEnabled", requestId, enabled: !current.workStage.enabled });
-});
-editSummarySwitch.addEventListener("click", () => {
-  if (current === null || pending.editSummary !== null) return;
-  const requestId = nextRequestId();
-  pending.editSummary = requestId;
-  editSummarySwitch.disabled = true;
-  post({ type: "setEditSummaryEnabled", requestId, enabled: !current.editSummaryEnabled });
-});
-remoteControlCardSwitch.addEventListener("click", () => {
-  if (current === null || pending.remoteControlCard !== null) return;
-  const requestId = nextRequestId();
-  pending.remoteControlCard = requestId;
-  remoteControlCardSwitch.disabled = true;
-  post({ type: "setRemoteControlCard", requestId, enabled: !current.remoteControlCard });
-});
-improvementMenuSwitch.addEventListener("click", () => {
-  if (current === null || pending.improvementMenu !== null) return;
-  const requestId = nextRequestId();
-  pending.improvementMenu = requestId;
-  improvementMenuSwitch.disabled = true;
-  post({ type: "setImprovementMenu", requestId, enabled: !current.improvementMenu });
-});
+bindPendingSwitch(guardSwitch, "guard", "setGuardEnabled", (state) => state.guardEnabled);
+bindPendingSwitch(memoryBlockProjectTypeSwitch, "memoryBlockProjectType", "setMemoryBlockProjectType", (state) => state.memoryBlockProjectType);
+bindPendingSwitch(todoSwitch, "todo", "setTodoEnabled", (state) => state.todoEnabled);
+bindPendingSwitch(workStageSwitch, "workStage", "setWorkStageEnabled", (state) => state.workStage?.enabled);
+bindPendingSwitch(editSummarySwitch, "editSummary", "setEditSummaryEnabled", (state) => state.editSummaryEnabled);
+bindPendingSwitch(replyFiguresSwitch, "replyFigures", "setReplyFiguresEnabled", (state) => state.replyFiguresEnabled);
+for (const [button, install] of [[replyShapeInstall, true], [replyShapeRemove, false]] as const) {
+  button.addEventListener("click", () => {
+    if (current === null || pending.replyShape !== null) return;
+    const requestId = nextRequestId();
+    pending.replyShape = requestId;
+    replyShapeInstall.disabled = replyShapeRemove.disabled = true;
+    post({ type: "setReplyShape", requestId, install });
+  });
+}
+bindPendingSwitch(remoteControlCardSwitch, "remoteControlCard", "setRemoteControlCard", (state) => state.remoteControlCard);
+bindPendingSwitch(improvementMenuSwitch, "improvementMenu", "setImprovementMenu", (state) => state.improvementMenu);
 for (const key of FILE_LINK_BOOLEAN_SETTINGS) {
   const control = fileLinkSwitches[key];
   control.addEventListener("click", () => {
@@ -1867,18 +1788,13 @@ type MigrationState = Extract<HostToSettingsPage, { type: "migrationState" }>;
 type MigrationScanView = NonNullable<MigrationState["scan"]>;
 const formatBytes = (bytes: number): string => formatByteCount(bytes, uiLocale());
 const exportCard = section(migrationCategory, l10n.t("To a new PC"));
-const migrationExportButton = element("button", "settings-segment settings-primary", l10n.t("Export…"));
-migrationExportButton.id = "setting-migration-export";
-migrationExportButton.type = "button";
-migrationExportButton.disabled = true;
+const migrationExportButton = settingsButton("settings-segment settings-primary", l10n.t("Export…"), "setting-migration-export");
 const migrationExportText = row(exportCard, l10n.t("Migration ZIP"), l10n.t("Puts what is switched on below into one ZIP at the place you choose. Keep it somewhere safe and use it on the new PC. Login credentials are not included."), migrationExportButton);
 const migrationTotal = rowNote(migrationExportText, "settings-row-note settings-migration-number", "");
 migrationExportButton.setAttribute("aria-describedby", `${migrationExportButton.getAttribute("aria-describedby")} ${migrationTotal.id}`);
 const migrationContents = element("div", "settings-migration-contents");
 migrationContents.setAttribute("role", "group");
-const migrationContentsTitle = element("h3", "settings-migration-contents-title", l10n.t("What goes into the ZIP"));
-migrationContentsTitle.id = "settings-migration-contents-title";
-migrationContents.setAttribute("aria-labelledby", migrationContentsTitle.id);
+const migrationContentsTitle = labellingElement(migrationContents, "h3", "settings-migration-contents-title", l10n.t("What goes into the ZIP"), "settings-migration-contents-title");
 migrationContents.appendChild(migrationContentsTitle);
 exportCard.appendChild(migrationContents);
 const migrationSwitches = Object.fromEntries(MIGRATION_CATEGORIES.map(category => [category, switchButton(`setting-migration-${category}`)])) as Record<MigrationCategory, HTMLButtonElement>;
@@ -1886,10 +1802,7 @@ const migrationTexts = Object.fromEntries(MIGRATION_CATEGORIES.map(category => [
 const migrationKeyNote = rowNote(migrationTexts.claudeEnv, "settings-row-note", "");
 migrationKeyNote.hidden = true;
 const importCard = section(migrationCategory, l10n.t("From the old PC"));
-const migrationImportButton = element("button", "settings-segment settings-primary", l10n.t("Import…"));
-migrationImportButton.id = "setting-migration-import";
-migrationImportButton.type = "button";
-migrationImportButton.disabled = true;
+const migrationImportButton = settingsButton("settings-segment settings-primary", l10n.t("Import…"), "setting-migration-import");
 const migrationImportText = row(importCard, l10n.t("ZIP from the old PC"), l10n.t("A new conversation with Claude starts; give it the path of the ZIP file."), migrationImportButton);
 type MigrationProgressNote = { readonly box: HTMLElement; readonly track: HTMLElement; readonly bar: HTMLElement; readonly label: HTMLElement };
 function migrationProgressNote(text: HTMLElement): MigrationProgressNote {

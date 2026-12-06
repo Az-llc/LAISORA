@@ -63,7 +63,7 @@ import { PUSH_NOTIFICATION_TOOL, foldWakeVisibility, waitNotifyLine, wakeLineAft
 import { aggregateTurnEdits, buildEditSummaryCard, type TurnFileEdit } from "./edit-summary-card";
 import { askStateLookup, createYouItems, encodeAskDismissal, encodeAskResolution, youAnchor, type AskIdentity, type AskResolutionRecord, type AskStateKey, type YouItemsReader } from "./you-items";
 import { findCommitBoundary, joinRecordTexts, prependRecordParts, recordSeparator, withoutRetracted, type RecordTextPart } from "../commit-boundary";
-import { breaksParagraph, cardHome, compareTurnOrder, editSummaryPlace, labelPendingParts, legacyAskKeys, locateInParts, mergedParagraph, paragraphKey, paragraphText, prependTurnLayout, turnLabelModel, type ModelMark, type TurnItem, type TurnOrder, type TurnParagraph } from "./turn-layout";
+import { SEG_TAIL_CLASS, breaksParagraph, cardHome, compareTurnOrder, editSummaryPlace, labelPendingParts, legacyAskKeys, locateInParts, mergedParagraph, paragraphKey, paragraphText, prependTurnLayout, turnLabelModel, type ModelMark, type TurnItem, type TurnOrder, type TurnParagraph } from "./turn-layout";
 import { isConvMessageEvent, isConvRenderableEvent, permissionDeniedTarget } from "../conv-renderable";
 import { writesLostNotices, type WritesLostNotice } from "../session-writes-lost";
 import { CONFIG_FILE_INVALID, type InvalidConfigOpenTarget, type InvalidConfigShown } from "../invalid-config-file";
@@ -104,6 +104,8 @@ import {
   swapPreservingConvView,
   refreshComposer,
 } from "./main";
+import { buttonElement, element, flashClass, labelledElement, liveStatus } from "./element";
+import { tabPanel, viewPanelId, viewTabId, type ViewPane } from "./view-pane";
 
 export function requestIsOpen(id: string, latest: string | undefined, overrides: ReadonlyMap<string, boolean>): boolean {
   return overrides.get(id) ?? id === latest;
@@ -117,6 +119,9 @@ type LogRequest = {
   preview?: { row: HTMLElement; home: Comment };
   unknownGroup?: HTMLDetailsElement;
 };
+
+const TARGET_FLASH_MS = 1200;
+const RETURN_ROW_FLASH_MS = 1400;
 
 type HandoffStatusMessage = Extract<HostToWebview, { type: "handoffStatus" }>;
 type HandoffDetailMessage = Extract<HostToWebview, { type: "handoffDetail" }>;
@@ -655,10 +660,7 @@ function fillAccountErrorBlock(block: HTMLElement, ev: Extract<NormalizedEvent, 
   }
   if (!claudeAiSignInExpired(ev.reason, auth)) return;
   const row = document.createElement("div");
-  const signIn = document.createElement("button");
-  signIn.type = "button";
-  signIn.className = "primary";
-  signIn.textContent = l10n.t("Sign in again");
+  const signIn = buttonElement("primary", l10n.t("Sign in again"));
   signIn.addEventListener("click", () => vscode.postMessage({ type: "runHostAction", action: "signInAgain", tabId }));
   row.append(signIn);
   block.append(row);
@@ -863,7 +865,7 @@ function buildSegParts(seg: HTMLElement): { committed: HTMLElement; tail: HTMLEl
   const committed = document.createElement("div");
   committed.className = "seg-committed";
   const tail = document.createElement("div");
-  tail.className = "seg-tail";
+  tail.className = SEG_TAIL_CLASS;
   seg.append(committed, tail);
   return { committed, tail };
 }
@@ -1131,7 +1133,7 @@ export class Tab {
         } else this.ticksWithoutRecord = true;
         this.youStore.tick(id, this.checkReading(id, legacy(id)).resolved);
       },
-    });
+    }, { replyFigures: !container.classList.contains(SEG_TAIL_CLASS) });
     this.youStore.retain(replyId, offset, Math.max(offset + text.length, this.askRenderEnds.get(container) ?? 0), ids);
     this.askRenderEnds.set(container, offset + text.length);
     if (ids.size > 0) {
@@ -1680,9 +1682,7 @@ export class Tab {
   }
 
   private attachHandoffDismiss(): HTMLButtonElement {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "handoff-status-dismiss";
+    const button = buttonElement("handoff-status-dismiss");
     closeGlyphButton(button);
     this.handoffStatusEl.insertBefore(button, this.handoffStatusIconEl);
     this.handoffDismissEl = button;
@@ -1855,10 +1855,7 @@ export class Tab {
   }
 
   private buildHandoffSourceLink(source: { sessionId: string; title?: string }): HTMLElement {
-    const linkBtn = document.createElement("button");
-    linkBtn.type = "button";
-    linkBtn.className = "handoff-source-link";
-    linkBtn.textContent = `${l10n.t("Open previous conversation")} ${MARKS.go}`;
+    const linkBtn = buttonElement("handoff-source-link", `${l10n.t("Open previous conversation")} ${MARKS.go}`);
     linkBtn.setAttribute("aria-label", source.title ? l10n.t("Open previous conversation: {0}", source.title) : l10n.t("Open previous conversation"));
     linkBtn.onclick = (e) => {
       e.preventDefault();
@@ -2189,15 +2186,9 @@ export class Tab {
     this.buildStrip(progress);
     if (typeof ResizeObserver !== "undefined") new ResizeObserver(() => this.syncLogHeadHeight()).observe(this.headEl);
 
-    this.convEl = document.createElement("div");
-    this.convEl.className = "panel panel-conv active";
-    this.convEl.id = `panel-conv-${this.tabId}`;
-    this.convEl.setAttribute("role", "tabpanel");
-    this.convEl.setAttribute("aria-labelledby", `viewtab-conv-${this.tabId}`);
-    this.convEl.tabIndex = 0;
-    this.workEl = document.createElement("div");
-    this.workEl.className = "panel panel-work";
-    this.workEl.id = `panel-work-${this.tabId}`;
+    this.convEl = tabPanel("panel panel-conv active", "chat", this.tabId);
+    this.workEl = element("div", "panel panel-work");
+    this.workEl.id = viewPanelId("log", this.tabId);
     const chat = document.createElement("div");
     chat.className = "plan-chat";
     chat.append(this.convEl);
@@ -2401,26 +2392,21 @@ export class Tab {
     const list = document.createElement("nav");
     list.className = "view-switch";
     this.viewNav = list;
-    const tabsWrap = document.createElement("div");
-    tabsWrap.className = "view-switch-tabs";
-    tabsWrap.setAttribute("role", "tablist");
+    const tabsWrap = labelledElement("div", "view-switch-tabs", "tablist", l10n.t("Switch view"));
     tabsWrap.setAttribute("aria-orientation", "vertical");
-    tabsWrap.setAttribute("aria-label", l10n.t("Switch view"));
-    const defs: Array<{ pane: "chat" | WorkViewMode; label: string; panelId: string }> = [
-      { pane: "chat", label: l10n.t("Chat"), panelId: `panel-conv-${this.tabId}` },
-      { pane: "summary", label: l10n.t("Summary"), panelId: `wo-panel-${this.tabId}` },
-      { pane: "graph", label: l10n.t("Graph"), panelId: `wg-panel-${this.tabId}` },
-      { pane: "analysis", label: l10n.t("Analysis"), panelId: `wa-panel-${this.tabId}` },
-      { pane: "log", label: l10n.t("Log"), panelId: `panel-work-${this.tabId}` },
+    const defs: Array<{ pane: ViewPane; label: string }> = [
+      { pane: "chat", label: l10n.t("Chat") },
+      { pane: "summary", label: l10n.t("Summary") },
+      { pane: "graph", label: l10n.t("Graph") },
+      { pane: "analysis", label: l10n.t("Analysis") },
+      { pane: "log", label: l10n.t("Log") },
     ];
     defs.forEach((d, index) => {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = d.pane === "chat" ? "view-switch-tab" : "view-switch-tab work-view-tab";
+      const btn = buttonElement(d.pane === "chat" ? "view-switch-tab" : "view-switch-tab work-view-tab");
       btn.dataset.pane = d.pane;
       btn.setAttribute("role", "tab");
-      btn.id = d.pane === "chat" ? `viewtab-conv-${this.tabId}` : `wotab-${d.pane}-${this.tabId}`;
-      btn.setAttribute("aria-controls", d.panelId);
+      btn.id = viewTabId(d.pane, this.tabId);
+      btn.setAttribute("aria-controls", viewPanelId(d.pane, this.tabId));
       btn.setAttribute("aria-label", d.label);
       const number = document.createElement("span");
       number.className = "view-switch-number";
@@ -2503,10 +2489,7 @@ export class Tab {
   }
 
   private buildHandoffStatus(): HTMLElement {
-    const wrap = document.createElement("div");
-    wrap.className = "handoff-status hidden";
-    wrap.setAttribute("role", "status");
-    wrap.setAttribute("aria-live", "polite");
+    const wrap = liveStatus(element("div", "handoff-status hidden"));
     this.handoffStatusIconEl = document.createElement("span");
     this.handoffStatusIconEl.className = "handoff-status-icon";
     this.handoffStatusIconEl.setAttribute("aria-hidden", "true");
@@ -2517,20 +2500,14 @@ export class Tab {
     this.handoffStatusSubEl = document.createElement("div");
     this.handoffStatusSubEl.className = "handoff-status-sub";
     this.handoffStatusLinesEl.append(this.handoffStatusTextEl, this.handoffStatusSubEl);
-    this.handoffCancelEl = document.createElement("button");
-    this.handoffCancelEl.type = "button";
-    this.handoffCancelEl.className = "handoff-status-cancel";
-    this.handoffCancelEl.textContent = l10n.t("Cancel");
+    this.handoffCancelEl = buttonElement("handoff-status-cancel", l10n.t("Cancel"));
     wrap.append(this.handoffStatusLinesEl, this.handoffCancelEl, this.handoffStatusIconEl);
     this.handoffStatusEl = wrap;
     return wrap;
   }
 
   private buildConvLoad(): HTMLElement {
-    const wrap = document.createElement("div");
-    wrap.className = "conv-load hidden";
-    wrap.setAttribute("role", "status");
-    wrap.setAttribute("aria-live", "polite");
+    const wrap = liveStatus(element("div", "conv-load hidden"));
     this.convLoadIconEl = document.createElement("span");
     this.convLoadIconEl.className = "conv-load-icon";
     this.convLoadIconEl.setAttribute("aria-hidden", "true");
@@ -2541,10 +2518,7 @@ export class Tab {
     this.convLoadBarEl.setAttribute("aria-hidden", "true");
     this.convLoadFillEl = document.createElement("i");
     this.convLoadBarEl.appendChild(this.convLoadFillEl);
-    this.convLoadRetryEl = document.createElement("button");
-    this.convLoadRetryEl.type = "button";
-    this.convLoadRetryEl.className = "conv-load-retry hidden";
-    this.convLoadRetryEl.textContent = l10n.t("Resume");
+    this.convLoadRetryEl = buttonElement("conv-load-retry hidden", l10n.t("Resume"));
     wrap.append(this.convLoadTextEl, this.convLoadBarEl, this.convLoadRetryEl, this.convLoadIconEl);
     this.convLoadEl = wrap;
     return wrap;
@@ -2653,8 +2627,7 @@ export class Tab {
     const stickyHeight = this.headEl.getBoundingClientRect().height + (this.workEl.querySelector(".wl-head")?.getBoundingClientRect().height ?? 0);
     target.style.scrollMarginTop = `${Math.ceil(stickyHeight) + 8}px`;
     target.scrollIntoView({ block: "start" });
-    target.classList.add("flash");
-    setTimeout(() => target.classList.remove("flash"), 1200);
+    flashClass(target, "flash", TARGET_FLASH_MS);
     target.querySelector<HTMLElement>("summary")?.focus();
     this.atBottom.work = false;
     this.scrollPos.work = logsEl.scrollTop;
@@ -2709,10 +2682,9 @@ export class Tab {
     }
     target.style.scrollMarginTop = `${Math.ceil(this.headEl.getBoundingClientRect().height) + 8}px`;
     target.scrollIntoView({ block: "start" });
-    target.classList.add("flash");
+    flashClass(target, "flash", TARGET_FLASH_MS);
     target.tabIndex = -1;
     target.focus({ preventScroll: true });
-    setTimeout(() => target.classList.remove("flash"), 1200);
     this.leaveConvBottom();
   }
 
@@ -2727,8 +2699,7 @@ export class Tab {
     const stickyHeight = this.headEl.getBoundingClientRect().height;
     target.style.scrollMarginTop = `${Math.ceil(stickyHeight) + 8}px`;
     target.scrollIntoView({ block: "start" });
-    target.classList.add("flash");
-    setTimeout(() => target.classList.remove("flash"), 1200);
+    flashClass(target, "flash", TARGET_FLASH_MS);
     this.leaveConvBottom();
   }
 
@@ -2760,8 +2731,7 @@ export class Tab {
       }
       const row = this.workViewReturnRow;
       if (next === "log" && row !== null && row.isConnected) {
-        row.classList.add("wl-back");
-        setTimeout(() => row.classList.remove("wl-back"), 1400);
+        flashClass(row, "wl-back", RETURN_ROW_FLASH_MS);
       }
     };
   }
@@ -2829,8 +2799,7 @@ export class Tab {
     const stickyHeight = this.headEl.getBoundingClientRect().height;
     target.style.scrollMarginTop = `${Math.ceil(stickyHeight) + 8}px`;
     target.scrollIntoView({ block: "start" });
-    target.classList.add("flash");
-    setTimeout(() => target.classList.remove("flash"), 1200);
+    flashClass(target, "flash", TARGET_FLASH_MS);
     this.leaveConvBottom();
   }
 
@@ -4453,9 +4422,7 @@ export class Tab {
   }
 
   private replyTodoButton(icon: "todoAdd" | "todoStart", label: string, replyId: () => string | undefined, start: boolean): HTMLButtonElement {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "reply-todo-button";
+    const button = buttonElement("reply-todo-button");
     button.appendChild(codeActionIcon(icon));
     button.title = label;
     button.setAttribute("aria-label", label);
@@ -6163,9 +6130,7 @@ export class Tab {
         };
 
         for (const [optionIndex, opt] of q.options.entries()) {
-          const btn = document.createElement("button");
-          btn.type = "button";
-          btn.className = "askq-option ask-option";
+          const btn = buttonElement("askq-option ask-option");
           btn.setAttribute("aria-pressed", "false");
           btn.append(...askOptionContent(optionIndex, opt.label, opt.description));
           if (selected.has(opt.label)) setSelected(btn, true);
@@ -6779,10 +6744,7 @@ export class Tab {
 
   private clippedMessage(div: HTMLElement, m: PastMessageRef): ClippedPastMessage {
     div.id = `conv-past-${this.tabId}-${++this.clippedTextSerial}`;
-    const control = document.createElement("button");
-    control.type = "button";
-    control.className = "conv-clipped-more";
-    control.textContent = l10n.t("Show more");
+    const control = buttonElement("conv-clipped-more", l10n.t("Show more"));
     control.setAttribute("aria-expanded", "false");
     control.setAttribute("aria-controls", div.id);
     const state: ClippedPastMessage = { div, m, text: m.text, more: true, control, error: null, loading: null };
@@ -6901,10 +6863,7 @@ export class Tab {
     const record = this.labelledRecords(".block.assistant-turn > .assistant-seg", this.convEl).find((r) => r.uuid === uuid);
     if (record === undefined) return;
     const error = messageLoadError();
-    const retry = document.createElement("button");
-    retry.type = "button";
-    retry.className = "conv-clipped-more";
-    retry.textContent = l10n.t("Retry");
+    const retry = buttonElement("conv-clipped-more", l10n.t("Retry"));
     retry.addEventListener("click", () => void this.completeShownReplyFromRecord(uuid));
     error.append(" ", retry);
     record.seg.after(error);

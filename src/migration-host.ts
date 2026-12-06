@@ -6,6 +6,7 @@ import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { claudeConfigDir, claudeGlobalConfigFile } from "./claude-env";
 import { getLaisoraConfiguration } from "./claude-settings";
+import { listenerSet } from "./listener-set";
 import { sendLaisoraInput } from "./conversation-lifecycle";
 import { output, store } from "./host-context";
 import { exportMigration, importMigration, MigrationError, migrationFailureOf, previewMigration, rebindMigratedFolder, rebindRefusal, scanMigration,
@@ -42,17 +43,15 @@ async function writeLaisoraUserSettings(values: Record<string, unknown>): Promis
 }
 
 let busy = false;
-const listeners = new Set<() => void>();
-const progressListeners = new Set<(progress: MigrationProgress) => void>();
+const listeners = listenerSet();
+const progressListeners = listenerSet<[progress: MigrationProgress]>();
 
 export function onMigrationBusyChange(listener: () => void): { dispose(): void } {
-  listeners.add(listener);
-  return { dispose: () => listeners.delete(listener) };
+  return { dispose: listeners.subscribe(listener) };
 }
 
 export function onMigrationProgress(listener: (progress: MigrationProgress) => void): { dispose(): void } {
-  progressListeners.add(listener);
-  return { dispose: () => progressListeners.delete(listener) };
+  return { dispose: progressListeners.subscribe(listener) };
 }
 
 export function migrationBusy(): boolean {
@@ -74,7 +73,7 @@ function progressReporter(operation: MigrationOperation): MigrationProgressRepor
     sentPhase = latest.phase;
     const progress = latest;
     latest = undefined;
-    progressListeners.forEach(listener => listener(progress));
+    progressListeners.notify(progress);
   };
   progressStops.add(() => {
     stopped = true;
@@ -93,13 +92,13 @@ function progressReporter(operation: MigrationOperation): MigrationProgressRepor
 async function exclusive<T>(work: () => Promise<T>): Promise<T | "busy"> {
   if (busy) return "busy";
   busy = true;
-  listeners.forEach(listener => listener());
+  listeners.notify();
   try { return await work(); }
   finally {
     progressStops.forEach(stop => stop());
     progressStops.clear();
     busy = false;
-    listeners.forEach(listener => listener());
+    listeners.notify();
   }
 }
 

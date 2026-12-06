@@ -1,6 +1,7 @@
 import * as l10n from "@vscode/l10n";
 import type { FileEdit } from "../protocol";
 import { summaryCardShell, summaryFold, summaryStat } from "./summary-card";
+import { buttonElement } from "./element";
 
 export interface TurnFileEdit {
   toolUseId: string;
@@ -59,9 +60,7 @@ export function buildEditSummaryCard(summary: EditSummary, open: (file: EditSumm
   const overflow: HTMLElement[] = [];
   summary.files.forEach((file, index) => {
     const item = document.createElement("li");
-    const row = document.createElement("button");
-    row.type = "button";
-    row.className = "edit-summary-row";
+    const row = buttonElement("edit-summary-row");
     row.title = file.file;
     row.setAttribute("aria-label", l10n.t("Open the changes to {0}", file.file));
     const { name, dir } = splitDisplayPath(file.file);

@@ -14,7 +14,7 @@ import {
   type ElicitationValue,
 } from "../elicitation";
 import { approvalField, approvalLead } from "./approval";
-import { element as el } from "./element";
+import { element as el, buttonElement } from "./element";
 
 export type ElicitationDecision = { behavior: "allow"; content?: Record<string, ElicitationValue> } | { behavior: "deny" };
 
@@ -176,8 +176,7 @@ export function buildElicitationCard(
   lead.classList.add("elicit-message");
   body.push(lead, approvalField(l10n.t("Server"), spec.server));
   const actions = el("div", "approval-actions");
-  const decline = el("button", "danger", l10n.t("Decline"));
-  decline.type = "button";
+  const decline = buttonElement("danger", l10n.t("Decline"));
   decline.dataset.elicitationDecline = "";
   decline.onclick = () => decide({ behavior: "deny" });
 
@@ -185,8 +184,7 @@ export function buildElicitationCard(
     if (spec.urlHost !== undefined) body.push(approvalField(l10n.t("Site"), spec.urlHost));
     if (spec.url !== undefined) body.push(approvalField("URL", spec.url, true));
     if (spec.urlHost !== undefined) {
-      const open = el("button", "primary", l10n.t("Open"));
-      open.type = "button";
+      const open = buttonElement("primary", l10n.t("Open"));
       open.dataset.elicitationOpen = "";
       open.onclick = () => {
         open.disabled = true;
@@ -226,8 +224,7 @@ export function buildElicitationCard(
       form.append(view.root);
     });
     if (fields.length > 0) body.push(form);
-    const send = el("button", "primary", l10n.t("Send"));
-    send.type = "button";
+    const send = buttonElement("primary", l10n.t("Send"));
     send.onclick = () => {
       attempted = true;
       if (!showIssues()) {

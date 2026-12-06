@@ -15,6 +15,7 @@ import type { ApiKeyPolicy } from "./protocol";
 export { isExternalRows, isExternalTimeout } from "./orchestration-roster";
 export type { ExternalRow } from "./orchestration-roster";
 import { EXECUTORS, EXTERNAL_EXECUTORS, EXTERNAL_MODEL_LIST_MAX, EXTERNAL_STDERR_TAIL_MAX, externalTimeoutHint, isExternalExecutorId, isExternalModel, isExternalRunOutcome, isRunMetadata, tokenUsage, type ExternalRunOutcome, type TokenUsage, type ExecutorProbe } from "./orchestration-executors";
+import { isObjectRecord } from "./object-record";
 export { tokenUsage, parseAgyModels, parseCodexModels } from "./orchestration-executors";
 export type { TokenUsage } from "./orchestration-executors";
 export const WINDOWS_COMMAND_LINE_UTF16_LIMIT = 32767;
@@ -119,8 +120,8 @@ export async function appendRunRecord(directory: string, record: OrchestrationRu
 const timestamp = (value: unknown): value is string => typeof value === "string" && Number.isFinite(Date.parse(value));
 
 export function decodeExternalRunRecord(raw: unknown): ExternalRunRecord | undefined {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
-  const r = raw as Record<string, unknown>;
+  if (!isObjectRecord(raw)) return undefined;
+  const r = raw;
   if (r.kind !== "external" || !isRoleName(r.role) || !isExternalExecutorId(r.executor)) return undefined;
   if (!timestamp(r.startedAt) || !timestamp(r.endedAt) || typeof r.durationMs !== "number" || !Number.isFinite(r.durationMs) || r.durationMs < 0) return undefined;
   if (!isExternalRunOutcome(r.outcome)) return undefined;
@@ -155,8 +156,8 @@ export interface SessionExternalRuns {
 }
 
 export function decodeAgentRunRecord(raw: unknown): AgentRunRecord | undefined {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
-  const r = raw as Record<string, unknown>;
+  if (!isObjectRecord(raw)) return undefined;
+  const r = raw;
   if (r.kind !== "agent" || typeof r.agent_id !== "string" || !r.agent_id
     || !timestamp(r.firstSeenAt) || !timestamp(r.lastActivityAt) || r.firstSeenAt > r.lastActivityAt
     || r.outcome !== undefined && !["normal", "stopped", "timeout", "unknown"].includes(String(r.outcome))

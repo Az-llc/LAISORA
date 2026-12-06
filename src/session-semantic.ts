@@ -44,6 +44,7 @@ import { planContextOf, planRowPeriods, unknownLauncherGroups } from "./plan-ste
 import { readTranscriptTimeBucketsWithCoverage, transcriptTimeBucketsOf } from "./transcript-time-buckets";
 import { foldDeferredChildCoverage, openUsageScanOwner, readDeferredChildUsage, releaseUsageScanOwner, transcriptReadStillCurrent, type DeferredChildUsage, type DeferredChildUsageRead, type SessionHistoryRead, type SubagentRestore, type UsageScanOwner } from "./session-transcript";
 import { childSpansChangeRuns, liveWorkToolUseIds, requestActivity, type RequestActivity, type WorkCoverage, type WorkModelState } from "./work-model";
+import { enabledUnlessFalse } from "./setting-enabled";
 
 export const SEMANTIC_MODEL_POST_INTERVAL_MS = 1000;
 const WORK_MODEL_POST_INTERVAL_MS = 120;
@@ -51,10 +52,7 @@ const TRANSCRIPT_TIME_BUCKETS_DELAY_MS = 1500;
 
 export function semanticViewEnabled(): boolean {
   try {
-    return (
-      getLaisoraConfiguration().get<boolean>("workLog.semanticView")! !==
-      false
-    );
+    return enabledUnlessFalse(getLaisoraConfiguration().get<boolean>("workLog.semanticView"));
   } catch {
     return true;
   }

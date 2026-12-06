@@ -6,7 +6,7 @@ import { formatTodoDay, openTodoMenu, todoGenerationField, todoStatePressLabel, 
 import { todoAskNoteEl, todoAskRowEl, type TodoAskActions, type TodoAskRow } from "./todo-asks";
 import { TODO_GRIP_CLASS, todoRowPressDrags } from "./todo-drag";
 import { localDateKey, type TodoFamilyView, type TodoRowView, type TodoSectionView } from "./todo-rows";
-import { element as el } from "./element";
+import { element as el, buttonElement, labelledElement, textInput } from "./element";
 import { todoGroupLabel } from "../todo-labels";
 
 export const TODO_ROW_FLASH_MS = 2400;
@@ -221,9 +221,7 @@ export class TodoRowRenderer {
     const folded = this.host.groups !== undefined && section.folded;
     if (headed) wrap.append(this.headingEl(section, folded));
     if (folded) return wrap;
-    const list = el("div", "todo-rows");
-    list.setAttribute("role", "list");
-    list.setAttribute("aria-label", section.group ?? l10n.t("ToDo list"));
+    const list = labelledElement("div", "todo-rows", "list", section.group ?? l10n.t("ToDo list"));
     const insert = this.host.insert;
     const inline = insert ? section.inline : undefined;
     section.families.forEach((family, index) => {
@@ -257,15 +255,11 @@ export class TodoRowRenderer {
     head.append(fold);
     const group = section.group;
     if (group !== null && groups.renaming() === group) {
-      const input = el("input", "todo-group-rename");
-      input.type = "text";
+      const input = textInput("todo-group-rename", { maxLength: TODO_GROUP_MAX, label: l10n.t("Group name") });
       const draft = groups.renameDraft();
       input.value = draft ?? group;
       input.dataset.focusKey = this.key("grouprename", group);
       input.addEventListener("input", () => groups.setRenameDraft(input.value));
-      input.maxLength = TODO_GROUP_MAX;
-      input.spellcheck = false;
-      input.setAttribute("aria-label", l10n.t("Group name"));
       let done = false;
       const finish = (save: boolean, refocus: boolean) => {
         if (done) return;
@@ -338,12 +332,8 @@ export class TodoRowRenderer {
       title.addEventListener("dblclick", () => this.editTitle(row.id));
       return title;
     }
-    const input = el("input", "todo-title-in");
-    input.type = "text";
+    const input = textInput("todo-title-in", { maxLength: TODO_TITLE_MAX, label: todoTitleLabel() });
     input.value = row.title;
-    input.maxLength = TODO_TITLE_MAX;
-    input.spellcheck = false;
-    input.setAttribute("aria-label", todoTitleLabel());
     let done = false;
     const finish = (save: boolean) => {
       if (done) return;
@@ -473,8 +463,7 @@ export class TodoRowRenderer {
 
   private twistyEl(row: TodoRowView): HTMLElement {
     if (!row.collapsible) return el("span", "todo-twisty-gap");
-    const twisty = el("button", "todo-twisty");
-    twisty.type = "button";
+    const twisty = buttonElement("todo-twisty");
     twisty.dataset.focusKey = this.key("twisty", row.id);
     twisty.setAttribute("aria-expanded", row.collapsed ? "false" : "true");
     const label = row.collapsed ? l10n.t("Show sub-items") : l10n.t("Hide sub-items");

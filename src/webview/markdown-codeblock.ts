@@ -1,6 +1,7 @@
 import * as l10n from "@vscode/l10n";
 import { closeGlyphButton } from "./close-button";
 import { IMPROVEMENT_VERDICTS_FENCE } from "../improvement-brief";
+import { buttonElement } from "./element";
 
 export const PREVIEW_LINE_COUNT = 8;
 export const COLLAPSE_LINE_LIMIT = PREVIEW_LINE_COUNT;
@@ -140,9 +141,7 @@ function rememberWrap(key: string, wrapped: boolean): void {
 }
 
 function wrapToggle(pre: HTMLElement, deps: CodeBlockDeps, key: string | undefined): HTMLButtonElement {
-  const button = document.createElement("button");
-  button.type = "button";
-  button.className = "code-wrap-button";
+  const button = buttonElement("code-wrap-button");
   button.setAttribute("aria-label", l10n.t("Wrap lines"));
   const apply = (wrapped: boolean): void => {
     pre.classList.toggle("is-wrapped", wrapped);
@@ -218,9 +217,7 @@ export function assembleCodeBlock(
   const wrap = wrapToggle(pre, deps, options.key);
 
   const openTitle = l10n.t("Open full view");
-  const open = document.createElement("button");
-  open.type = "button";
-  open.className = "codeblock-open";
+  const open = buttonElement("codeblock-open");
   open.title = openTitle;
   open.setAttribute("aria-label", openTitle);
   open.setAttribute("aria-haspopup", "dialog");
@@ -244,9 +241,7 @@ export function assembleCodeBlock(
       pre.append(head);
       return;
     }
-    const more = document.createElement("button");
-    more.type = "button";
-    more.className = "codeblock-more";
+    const more = buttonElement("codeblock-more");
     more.tabIndex = -1;
     more.setAttribute("aria-hidden", "true");
     more.addEventListener("click", show);
@@ -309,23 +304,16 @@ class CodeReader {
     actions.className = "wi-actions code-reader-actions";
     this.copySlot = document.createElement("span");
     this.copySlot.className = "code-reader-copy";
-    this.wrap = document.createElement("button");
-    this.wrap.type = "button";
-    this.wrap.className = "wi-act";
-    this.wrap.textContent = l10n.t("Wrap lines");
+    this.wrap = buttonElement("wi-act", l10n.t("Wrap lines"));
     this.wrap.addEventListener("click", () => this.setWrapped(!this.code.classList.contains("is-wrapped")));
-    this.max = document.createElement("button");
-    this.max.type = "button";
-    this.max.className = "wi-act wi-max";
+    this.max = buttonElement("wi-act wi-max");
     this.max.title = l10n.t("Maximize / restore");
     this.max.setAttribute("aria-label", this.max.title);
     const maxIcon = document.createElement("span");
     maxIcon.className = "wi-max-icon";
     this.max.append(maxIcon);
     this.max.addEventListener("click", () => this.setMaximized(!this.pop.classList.contains("max")));
-    this.close = document.createElement("button");
-    this.close.type = "button";
-    this.close.className = "wi-act wi-close";
+    this.close = buttonElement("wi-act wi-close");
     this.close.setAttribute("aria-keyshortcuts", "Escape");
     closeGlyphButton(this.close, l10n.t("Close (Esc)"));
     this.close.addEventListener("click", () => this.hide());

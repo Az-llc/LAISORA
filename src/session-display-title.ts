@@ -1,3 +1,5 @@
+import { isObjectRecord } from "./object-record";
+
 export function normalizeTitleValue(raw: unknown): string | null {
   if (typeof raw !== "string") return null;
   const firstLine = raw.split("\n")[0] ?? "";
@@ -57,8 +59,8 @@ export function recordCwds(lines: readonly ScannedLine[]): string[] {
     } catch {
       continue;
     }
-    if (typeof record !== "object" || record === null || Array.isArray(record)) continue;
-    const fields = record as Record<string, unknown>;
+    if (!isObjectRecord(record)) continue;
+    const fields = record;
     const recordSessionId = typeof fields.sessionId === "string" ? fields.sessionId : undefined;
     if (sessionId !== undefined && recordSessionId !== undefined && recordSessionId !== sessionId) continue;
     sessionId ??= recordSessionId;

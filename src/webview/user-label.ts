@@ -1,11 +1,12 @@
 import * as l10n from "@vscode/l10n";
 import { normalizeDisplayName } from "../display-name";
+import { listenerSet } from "../listener-set";
 
 let displayName = "";
 const labels = new Set<WeakRef<HTMLElement>>();
 const PRUNE_FLOOR = 256;
 let pruneAt = PRUNE_FLOOR;
-const listeners = new Set<() => void>();
+const listeners = listenerSet();
 
 export function userLabel(): string {
   return displayName || l10n.t("You").toUpperCase();
@@ -20,12 +21,11 @@ export function setDisplayName(value: unknown): void {
     if (el) fill(el);
     else labels.delete(ref);
   }
-  for (const listener of listeners) listener();
+  listeners.notify();
 }
 
 export function onUserLabelChange(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => listeners.delete(listener);
+  return listeners.subscribe(listener);
 }
 
 export function bindUserLabel<T extends HTMLElement>(el: T, target: "text" | "aria" = "text"): T {

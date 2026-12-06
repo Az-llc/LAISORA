@@ -96,6 +96,7 @@ import {
   seedUnknownLauncherOwners,
   type WorkModelState,
 } from "./work-model";
+import { isObjectRecord } from "./object-record";
 
 export function mergeHistoryCoverage(workModel: WorkModelState, history: Pick<SessionHistoryRead, "coverage">): WorkModelState {
   return {
@@ -224,8 +225,8 @@ interface ResumeOpenOutcome {
 }
 
 function restoredHandoffContextUsage(value: unknown): HandoffContextUsage | undefined {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
-  const { before, after } = value as Record<string, unknown>;
+  if (!isObjectRecord(value)) return undefined;
+  const { before, after } = value;
   if (before !== null && !isHandoffContextMeasurement(before)) return undefined;
   return after === null || isHandoffContextMeasurement(after) ? { before, after } : { before };
 }

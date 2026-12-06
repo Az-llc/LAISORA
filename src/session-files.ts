@@ -10,6 +10,7 @@ import { ALLOWED_IMAGE_MEDIA_TYPES, SESSION_ID_RE, type ImageAttachment, type Se
 import { formatCustomTitleRecord } from "./session-display-title";
 import { sessionRecordId } from "./session-record";
 import { extractHumanUserPrompt } from "./session-transcript";
+import { isObjectRecord } from "./object-record";
 
 export function isInSessionStore(filePath: string): boolean {
   const root = realPathOrNearestSync(claudeProjectsDir());
@@ -140,8 +141,8 @@ export async function resolveSessionImage(
         let obj: Record<string, unknown>;
         try {
           const parsed = JSON.parse(line);
-          if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) continue;
-          obj = parsed as Record<string, unknown>;
+          if (!isObjectRecord(parsed)) continue;
+          obj = parsed;
         } catch {
           continue;
         }

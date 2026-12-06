@@ -1,13 +1,13 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { claudeConfigDir } from "./claude-env";
+import { listenerSet } from "./listener-set";
 
 type ClaudeCodeSettings = { model?: string; defaultMode?: string; autoContinueAtUsageLimit?: boolean; cleanupPeriodDays?: unknown; env?: unknown };
 
-const autoContinueListeners = new Set<() => void>();
+const autoContinueListeners = listenerSet();
 export function onAutoContinueSettingChange(listener: () => void): () => void {
-  autoContinueListeners.add(listener);
-  return () => { autoContinueListeners.delete(listener); };
+  return autoContinueListeners.subscribe(listener);
 }
 
 let claudeCodeSettingsCache: ClaudeCodeSettings | null = null;
@@ -39,5 +39,5 @@ export function readClaudeCodeSettings(fresh = false): ClaudeCodeSettings {
 }
 
 export function notifyAutoContinueSettingChange(): void {
-  for (const listener of autoContinueListeners) listener();
+  autoContinueListeners.notify();
 }

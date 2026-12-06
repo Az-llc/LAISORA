@@ -1393,6 +1393,140 @@ hr.md-hr {
 .md-table tbody tr:nth-child(even) {
   background: color-mix(in srgb, var(--vscode-foreground) 4%, transparent);
 }
+.reply-figure {
+  --rf-line: color-mix(in srgb, var(--vscode-foreground) 12%, transparent);
+  --rf-fill-1: color-mix(in srgb, var(--vscode-foreground) 4%, transparent);
+  --rf-fill-2: color-mix(in srgb, var(--vscode-foreground) 8%, transparent);
+  --rf-ok: var(--vscode-testing-iconPassed);
+  --rf-ng: var(--vscode-errorForeground);
+  --rf-you: var(--laisora-accent);
+  --rf-radius-panel: 14px;
+  --rf-radius-card: 10px;
+  container-type: inline-size;
+  margin: var(--l-space-2) 0 var(--l-space-1);
+  padding: var(--l-space-3) var(--l-space-4);
+  border: 1px solid var(--vscode-contrastBorder, transparent);
+  border-radius: var(--rf-radius-panel);
+  background: var(--rf-fill-1);
+  font-size: var(--l-body);
+  line-height: 1.7;
+  white-space: normal;
+  word-break: normal;
+  overflow-wrap: anywhere;
+}
+.reply-figure .rf-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--l-space-1);
+  padding: 0 var(--l-space-2);
+  border-radius: 999px;
+  font-size: var(--l-label);
+  line-height: 1.6;
+  letter-spacing: .04em;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.reply-figure .rf-pill-ok { color: var(--rf-ok); background: color-mix(in srgb, var(--rf-ok) 14%, transparent); }
+.reply-figure .rf-pill-ng, .reply-figure .rf-pill-plain { color: var(--vscode-descriptionForeground); background: var(--rf-fill-2); }
+.reply-figure .rf-ng-mark { color: var(--rf-ng); }
+.reply-figure .rf-pill-you { color: var(--rf-you); background: color-mix(in srgb, var(--rf-you) 16%, transparent); }
+.reply-figure .rf-pill-solid { color: var(--vscode-editor-background); background: var(--rf-you); }
+.reply-figure .rf-big {
+  font-size: var(--l-step-number);
+  font-weight: 300;
+  line-height: 1;
+  letter-spacing: -.02em;
+  font-variant-numeric: tabular-nums;
+}
+.reply-figure .rf-big small { margin-left: 6px; font-size: var(--l-note); letter-spacing: 0; color: var(--vscode-descriptionForeground); }
+.reply-figure .rf-spacer { flex: 1; }
+.reply-figure .rf-top { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--l-space-3); margin-bottom: var(--l-space-3); }
+.reply-figure .rf-strip { display: flex; gap: var(--l-space-1); margin: 0 0 var(--l-space-3); }
+.reply-figure .rf-strip i { flex: 1; height: 6px; border-radius: 999px; background: var(--rf-fill-2); }
+.reply-figure .rf-strip i.ok { background: color-mix(in srgb, var(--rf-ok) 70%, transparent); }
+.reply-figure .rf-strip i.ng { background: color-mix(in srgb, var(--vscode-foreground) 45%, transparent); }
+.reply-figure .rf-strip i.you { background: var(--rf-you); }
+
+.rf-st-rows { display: grid; grid-template-columns: max-content minmax(var(--l-text-min), max-content) minmax(var(--l-text-min), 1fr); column-gap: var(--l-space-3); }
+.rf-st-row {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: center;
+  padding: var(--l-space-2) 0;
+  border-top: 1px solid var(--rf-line);
+}
+.rf-st-name { font-weight: 600; }
+.rf-st-row.ok .rf-st-name { font-weight: 400; }
+.rf-st-note { font-size: var(--l-note); line-height: 1.5; color: var(--vscode-descriptionForeground); }
+.rf-st-row.you .rf-st-note { color: var(--rf-you); }
+
+.rf-ch-grid { display: grid; grid-template-columns: minmax(var(--l-text-min), 1fr) 28px minmax(var(--l-text-min), 1fr); gap: var(--l-space-2) 0; align-items: stretch; }
+.rf-ch-col-label { padding: 0 2px 2px; }
+.rf-ch-card { padding: var(--l-space-2) var(--l-space-3); border: 1px solid var(--vscode-contrastBorder, transparent); border-radius: var(--rf-radius-card); }
+.rf-ch-before { background: var(--rf-fill-1); color: var(--vscode-descriptionForeground); }
+.rf-ch-before del { color: var(--vscode-descriptionForeground); text-decoration-thickness: 1.5px; }
+.rf-ch-after { background: var(--rf-fill-2); }
+.rf-ch-new { padding: 0 3px; border-radius: 4px; background: color-mix(in srgb, var(--rf-you) 24%, transparent); font-weight: 600; }
+.rf-ch-arrow { display: grid; place-items: center; color: var(--vscode-descriptionForeground); }
+.rf-ch-arrow span { display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: var(--rf-fill-2); font-size: var(--l-note); }
+@container (max-width: 460px) {
+  .rf-ch-grid { grid-template-columns: minmax(var(--l-text-min), 1fr); }
+  .rf-ch-col-label, .rf-ch-arrow { display: none; }
+  .rf-ch-card::before { content: attr(data-label); display: block; margin-bottom: 2px; font-size: var(--l-label); letter-spacing: .08em; color: var(--vscode-descriptionForeground); }
+  .rf-ch-after { margin-bottom: var(--l-space-2); }
+}
+
+.rf-cmp { display: grid; grid-template-columns: repeat(var(--rf-options), minmax(var(--l-text-min), 1fr)); gap: var(--l-space-2); }
+.rf-opt {
+  display: flex;
+  flex-direction: column;
+  gap: var(--l-space-2);
+  padding: var(--l-space-3);
+  border: 1px solid var(--vscode-contrastBorder, transparent);
+  border-radius: var(--rf-radius-card);
+  background: var(--vscode-editor-background);
+  box-shadow: inset 0 0 0 1px var(--rf-line);
+}
+.rf-opt.rec { box-shadow: inset 0 0 0 1.5px var(--rf-you); background: color-mix(in srgb, var(--rf-you) 7%, var(--vscode-editor-background)); }
+.rf-opt-top { display: flex; align-items: flex-start; gap: 6px; }
+.rf-opt-title { font-weight: 600; line-height: 1.4; font-feature-settings: "palt"; text-wrap: balance; }
+.rf-opt-score { display: flex; gap: 3px; }
+.rf-opt-score i { flex: 1; height: 4px; border-radius: 999px; background: var(--rf-fill-2); }
+.rf-opt-score i.good { background: color-mix(in srgb, var(--rf-ok) 75%, transparent); }
+.rf-opt-score i.bad { background: color-mix(in srgb, var(--vscode-foreground) 45%, transparent); }
+.rf-crit { display: grid; grid-template-columns: 20px minmax(var(--l-text-min), 1fr); column-gap: var(--l-space-2); align-items: start; padding-top: var(--l-space-2); border-top: 1px solid var(--rf-line); }
+.rf-mk { grid-row: span 2; display: grid; place-items: center; width: 20px; height: 20px; margin-top: var(--l-space-1); border-radius: 50%; font-size: var(--l-note); font-weight: 700; }
+.rf-mk.good { color: var(--rf-ok); background: color-mix(in srgb, var(--rf-ok) 16%, transparent); }
+.rf-mk.mid { color: var(--vscode-descriptionForeground); background: var(--rf-fill-2); }
+.rf-mk.bad { color: var(--vscode-foreground); background: var(--rf-fill-2); }
+.rf-cl { font-size: var(--l-label); line-height: 1.4; letter-spacing: .06em; color: var(--vscode-descriptionForeground); }
+.rf-cn { font-size: var(--l-note); line-height: 1.5; }
+@container (max-width: 520px) {
+  .rf-cmp { grid-template-columns: minmax(var(--l-text-min), 1fr); }
+}
+
+.rf-fl-step {
+  display: grid;
+  grid-template-columns: 44px minmax(var(--l-text-min), 1fr) fit-content(50%);
+  column-gap: 10px;
+  align-items: center;
+  margin: 0 -10px;
+  padding: var(--l-space-2) 10px;
+  border-top: 1px solid var(--rf-line);
+}
+.rf-fl-no { font-size: var(--l-step-number); font-weight: 300; line-height: 1; letter-spacing: -.02em; color: color-mix(in srgb, var(--vscode-foreground) 45%, transparent); font-variant-numeric: tabular-nums; }
+.rf-fl-step.done .rf-fl-no { color: color-mix(in srgb, var(--vscode-foreground) 22%, transparent); }
+.rf-fl-step.done .rf-fl-title { color: var(--vscode-descriptionForeground); }
+.rf-fl-step.now { border-radius: var(--rf-radius-card); border-top-color: transparent; background: color-mix(in srgb, var(--rf-you) 12%, transparent); }
+.rf-fl-step.now + .rf-fl-step { border-top-color: transparent; }
+.rf-fl-step.now .rf-fl-no { color: var(--rf-you); }
+.rf-fl-step.now .rf-fl-title { font-weight: 600; }
+.rf-fl-step .rf-pill { display: inline-block; justify-self: end; border-radius: var(--rf-radius-card); white-space: normal; text-align: start; }
+@container (max-width: 460px) {
+  .rf-fl-step { grid-template-columns: 44px minmax(var(--l-text-min), 1fr); }
+  .rf-fl-step .rf-pill { grid-column: 2; justify-self: start; margin-top: var(--l-space-1); }
+}
 .codeblock {
   --codeblock-fade: 2lh;
   position: relative;

@@ -2,6 +2,7 @@ import * as vscode from "vscode";
 import * as l10n from "@vscode/l10n";
 import { randomBytes } from "node:crypto";
 import { updateClaudeCodeSettings } from "./claude-settings";
+import { installReplyShape, removeReplyShape } from "./reply-shape-host";
 import { output } from "./host-context";
 import { isSettingsPageToHost, type MigrationNotice, type SettingsRevealTarget, type SettingWriteFailure } from "./protocol";
 import { exportMigrationFromPage, migrationBusy, onMigrationBusyChange, onMigrationProgress, scanMigrationForPage, startMigrationImport } from "./migration-host";
@@ -20,6 +21,7 @@ import {
   writeWorkStageEnabled,
   writeWorkStageCastSetting,
   writeEditSummaryEnabled,
+  writeReplyFiguresEnabled,
   writeRemoteControlCard,
   writeImprovementMenu,
   writeWelcomeSetting,
@@ -171,6 +173,12 @@ export async function handleSettingsPageMessage(webview: vscode.Webview, raw: un
       break;
     case "setEditSummaryEnabled":
       writeFailure = await writeEditSummaryEnabled(raw.enabled);
+      break;
+    case "setReplyFiguresEnabled":
+      writeFailure = await writeReplyFiguresEnabled(raw.enabled);
+      break;
+    case "setReplyShape":
+      await (raw.install ? installReplyShape() : removeReplyShape());
       break;
     case "setRemoteControlCard":
       writeFailure = await writeRemoteControlCard(raw.enabled);

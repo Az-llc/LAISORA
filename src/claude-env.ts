@@ -2,6 +2,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import type { ApiKeyPolicy } from "./protocol";
 import { SKIP_PROMPT_HISTORY_ENV } from "./skip-prompt-history-env";
+import { isObjectRecord } from "./object-record";
 
 export function claudeConfigDir(): string {
   const configured = process.env.CLAUDE_CONFIG_DIR;
@@ -84,7 +85,7 @@ export function hostClaudeTelemetryDisabled(settingsEnv: Readonly<Record<string,
 }
 
 export function settingsEnvObject(env: unknown): Record<string, unknown> {
-  return typeof env === "object" && env !== null && !Array.isArray(env) ? env as Record<string, unknown> : {};
+  return isObjectRecord(env) ? env : {};
 }
 
 function configuredEnvValue(

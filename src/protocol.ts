@@ -28,6 +28,8 @@ import { isOrchestrationView, type OrchestrationView } from "./orchestration-vie
 export type { OrchestrationView } from "./orchestration-view";
 import * as l10n from "@vscode/l10n";
 import { FILE_LINK_TARGET_MAX_LEN } from "./file-link-target";
+import { isObjectRecord } from "./object-record";
+import { REPLY_SHAPE_STATES, type ReplyShapeState } from "./reply-shape";
 export { FILE_LINK_TARGET_MAX_LEN } from "./file-link-target";
 import { agentRuns, backgroundCommandViews, findToolPlacement, findWorkSegment, phaseStateOf, runningMainPlacement } from "./work-model";
 import { ANALYSIS_TIME_PART_KEYS, MAIN_PROCESSING_BUCKETS, planCurrentSteps, type PlanStepMarks } from "./plan-steps";
@@ -900,10 +902,10 @@ export function isHandoffAutoSettingValue(setting: unknown, value: unknown): boo
 }
 
 function isSettingsGroup<T>(value: unknown, keys: Record<string, string>, isValue: (setting: unknown, value: unknown) => boolean): value is T {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  if (!isObjectRecord(value)) return false;
   const names = Object.keys(keys);
-  return hasOnlyKeys(value as Record<string, unknown>, names)
-    && names.every((name) => isValue(name, (value as Record<string, unknown>)[name]));
+  return hasOnlyKeys(value, names)
+    && names.every((name) => isValue(name, value[name]));
 }
 
 function isBoundedInteger(value: unknown, min: number | undefined, max: number | undefined): boolean {
@@ -987,6 +989,8 @@ export type SettingsPageToHost =
   | { type: "setWorkStageEnabled"; requestId: number; enabled: boolean }
   | { type: "setWorkStageCast"; requestId: number; setting: WorkStageCastSetting; value: unknown }
   | { type: "setEditSummaryEnabled"; requestId: number; enabled: boolean }
+  | { type: "setReplyFiguresEnabled"; requestId: number; enabled: boolean }
+  | { type: "setReplyShape"; requestId: number; install: boolean }
   | { type: "setRemoteControlCard"; requestId: number; enabled: boolean }
   | { type: "setImprovementMenu"; requestId: number; enabled: boolean }
   | { type: "setWelcomeSetting"; requestId: number; setting: WelcomeSetting; enabled: boolean }
@@ -1058,7 +1062,7 @@ export type HostToSettingsPage =
   | { type: "revealSetting"; target: SettingsRevealTarget }
   | { type: "migrationState"; scan?: MigrationScan; busy: boolean; notice?: MigrationNotice }
   | { type: "migrationProgress"; progress: MigrationProgress }
-  | ({ type: "settingsState"; appearance?: AccentSettings; displayName?: string; eventLimit?: number; transcriptRetentionDays?: number; transcriptRetentionFallback: TranscriptRetentionFallback; composerSendKey: ComposerSendKey; apiKeyPolicy: ApiKeyPolicy; restoreTabsOnStartup: boolean; cliAutoUpdate: Record<ExecutorId, boolean>; initialModel?: string; autoContinueAtUsageLimit: boolean; guardEnabled: boolean; memoryBlockProjectType: boolean; todoEnabled: boolean; workStage?: WorkStageSettings; editSummaryEnabled: boolean; remoteControlCard: boolean; improvementMenu: boolean; welcome?: WelcomeSettings; handoffAuto?: HandoffAutoSettings; waitNotify?: WaitNotifySettings; waitNotifyTelemetryOff?: true; reloadNeeded: boolean; replyTo?: number; writeFailure?: SettingWriteFailure }
+  | ({ type: "settingsState"; appearance?: AccentSettings; displayName?: string; eventLimit?: number; transcriptRetentionDays?: number; transcriptRetentionFallback: TranscriptRetentionFallback; composerSendKey: ComposerSendKey; apiKeyPolicy: ApiKeyPolicy; restoreTabsOnStartup: boolean; cliAutoUpdate: Record<ExecutorId, boolean>; initialModel?: string; autoContinueAtUsageLimit: boolean; guardEnabled: boolean; memoryBlockProjectType: boolean; todoEnabled: boolean; workStage?: WorkStageSettings; editSummaryEnabled: boolean; replyFiguresEnabled: boolean; replyShape: ReplyShapeState; remoteControlCard: boolean; improvementMenu: boolean; welcome?: WelcomeSettings; handoffAuto?: HandoffAutoSettings; waitNotify?: WaitNotifySettings; waitNotifyTelemetryOff?: true; reloadNeeded: boolean; replyTo?: number; writeFailure?: SettingWriteFailure }
     & SettingsProfileProjection & Record<FileLinkBooleanSetting, boolean> & { openWithSystemApp: string[] } & { orchestrationEnabled: boolean; orchestrationAgents: OrchestrationSettingRow[]; orchestrationDefaults: OrchestrationSettingRow[]; conductorPolicy: string; conductorPolicyDefault: string; externalTimeoutMinutes: number; externalDetection: Record<ExecutorId, ExternalDetection>; externalModels: ExternalModels });
 
 function isSettingsRequestId(v: unknown): v is number {
@@ -1104,8 +1108,11 @@ export function isSettingsPageToHost(v: unknown): v is SettingsPageToHost {
     return isSettingsRequestId(m.requestId)
       && (API_KEY_POLICIES as readonly string[]).includes(m.policy as string) && hasOnlyKeys(m, ["type", "requestId", "policy"]);
   }
-  if (t === "setAutoContinueAtUsageLimit" || t === "setRestoreTabsOnStartup" || t === "setGuardEnabled" || t === "setMemoryBlockProjectType" || t === "setTodoEnabled" || t === "setWorkStageEnabled" || t === "setEditSummaryEnabled" || t === "setRemoteControlCard" || t === "setImprovementMenu") {
+  if (t === "setAutoContinueAtUsageLimit" || t === "setRestoreTabsOnStartup" || t === "setGuardEnabled" || t === "setMemoryBlockProjectType" || t === "setTodoEnabled" || t === "setWorkStageEnabled" || t === "setEditSummaryEnabled" || t === "setReplyFiguresEnabled" || t === "setRemoteControlCard" || t === "setImprovementMenu") {
     return isSettingsRequestId(m.requestId) && typeof m.enabled === "boolean" && hasOnlyKeys(m, ["type", "requestId", "enabled"]);
+  }
+  if (t === "setReplyShape") {
+    return isSettingsRequestId(m.requestId) && typeof m.install === "boolean" && hasOnlyKeys(m, ["type", "requestId", "install"]);
   }
   if (t === "setWorkStageCast") {
     return isSettingsRequestId(m.requestId) && isWorkStageCastSettingValue(m.setting, m.value) && hasOnlyKeys(m, ["type", "requestId", "setting", "value"]);
@@ -1140,11 +1147,10 @@ export function isSettingsPageToHost(v: unknown): v is SettingsPageToHost {
 }
 
 function isCliAutoUpdate(value: unknown): value is Record<ExecutorId, boolean> {
-  if (!isProfileObject(value)) return false;
+  if (!isObjectRecord(value)) return false;
   const ids = Object.keys(EXECUTORS);
   return hasOnlyKeys(value, ids) && ids.every((id) => typeof value[id] === "boolean");
 }
-function isProfileObject(value: unknown): value is Record<string, unknown> { return !!value && typeof value === "object" && !Array.isArray(value); }
 function isSettingsProfiles(m: Record<string, unknown>): boolean {
   const preview = m.conductorPreview as Record<string, unknown> | undefined;
   const checks: { [K in keyof SettingsProfileProjection]-?: () => boolean } = {
@@ -1196,7 +1202,7 @@ export function isHostToSettingsPage(v: unknown): v is HostToSettingsPage {
       && typeof m.restoreTabsOnStartup === "boolean" && isCliAutoUpdate(m.cliAutoUpdate)
       && (m.initialModel === undefined || typeof m.initialModel === "string")
       && typeof m.autoContinueAtUsageLimit === "boolean" && typeof m.guardEnabled === "boolean" && typeof m.memoryBlockProjectType === "boolean" && typeof m.todoEnabled === "boolean"
-      && typeof m.editSummaryEnabled === "boolean" && typeof m.remoteControlCard === "boolean" && typeof m.improvementMenu === "boolean" && typeof m.reloadNeeded === "boolean"
+      && typeof m.editSummaryEnabled === "boolean" && typeof m.replyFiguresEnabled === "boolean" && (REPLY_SHAPE_STATES as readonly string[]).includes(m.replyShape as string) && typeof m.remoteControlCard === "boolean" && typeof m.improvementMenu === "boolean" && typeof m.reloadNeeded === "boolean"
       && (m.welcome === undefined || isWelcomeSettings(m.welcome))
       && (m.workStage === undefined || isWorkStageSettings(m.workStage))
       && (m.handoffAuto === undefined || isSettingsGroup<HandoffAutoSettings>(m.handoffAuto, HANDOFF_AUTO_SETTING_KEYS, isHandoffAutoSettingValue))
@@ -1210,7 +1216,7 @@ export function isHostToSettingsPage(v: unknown): v is HostToSettingsPage {
       && Array.isArray(m.openWithSystemApp) && m.openWithSystemApp.every((item) => typeof item === "string")
       && (m.replyTo === undefined || isSettingsRequestId(m.replyTo))
       && (m.writeFailure === undefined || m.replyTo !== undefined && isSettingWriteFailure(m.writeFailure))
-      && hasOnlyKeys(m, ["type", "initialModel", "appearance", "displayName", "eventLimit", "transcriptRetentionDays", "transcriptRetentionFallback", "composerSendKey", "apiKeyPolicy", "restoreTabsOnStartup", "cliAutoUpdate", "autoContinueAtUsageLimit", "guardEnabled", "memoryBlockProjectType", "todoEnabled", "workStage", "editSummaryEnabled", "remoteControlCard", "improvementMenu", "welcome", "handoffAuto", "waitNotify", "waitNotifyTelemetryOff", "reloadNeeded", ...FILE_LINK_SETTINGS, "orchestrationEnabled", "orchestrationAgents", "orchestrationDefaults", "conductorPolicy", "conductorPolicyDefault", "externalTimeoutMinutes", "externalDetection", "externalModels", "replyTo", "writeFailure", "conductorPreview", "recommendedRosterSame"]);
+      && hasOnlyKeys(m, ["type", "initialModel", "appearance", "displayName", "eventLimit", "transcriptRetentionDays", "transcriptRetentionFallback", "composerSendKey", "apiKeyPolicy", "restoreTabsOnStartup", "cliAutoUpdate", "autoContinueAtUsageLimit", "guardEnabled", "memoryBlockProjectType", "todoEnabled", "workStage", "editSummaryEnabled", "replyFiguresEnabled", "replyShape", "remoteControlCard", "improvementMenu", "welcome", "handoffAuto", "waitNotify", "waitNotifyTelemetryOff", "reloadNeeded", ...FILE_LINK_SETTINGS, "orchestrationEnabled", "orchestrationAgents", "orchestrationDefaults", "conductorPolicy", "conductorPolicyDefault", "externalTimeoutMinutes", "externalDetection", "externalModels", "replyTo", "writeFailure", "conductorPreview", "recommendedRosterSame"]);
   }
   t satisfies never;
   return false;
@@ -1224,7 +1230,7 @@ export interface WorkStageSettings {
 }
 
 function isWorkStageSettings(value: unknown): value is WorkStageSettings {
-  return isProfileObject(value) && hasOnlyKeys(value, ["enabled", "cast", "characters", "rooms"]) && typeof value.enabled === "boolean"
+  return isObjectRecord(value) && hasOnlyKeys(value, ["enabled", "cast", "characters", "rooms"]) && typeof value.enabled === "boolean"
     && isWorkStageCast(value.cast)
     && Array.isArray(value.characters) && value.characters.every(isWorkStageChoice)
     && Array.isArray(value.rooms) && value.rooms.every(isWorkStageChoice);
@@ -1243,10 +1249,10 @@ export const EMPTY_ASK_MARKS: AskMarks = { dismissed: [], resolved: [], checked:
 export const ASK_MARKS_MAX = 500;
 
 export function isAskMarks(v: unknown): v is AskMarks {
-  if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
-  const m = v as Record<string, unknown>;
+  if (!isObjectRecord(v)) return false;
+  const m = v;
   const record = (x: unknown, value: (y: unknown) => boolean): boolean =>
-    typeof x === "object" && x !== null && !Array.isArray(x) && Object.keys(x).length <= ASK_MARKS_MAX && Object.values(x).every(value);
+    isObjectRecord(x) && Object.keys(x).length <= ASK_MARKS_MAX && Object.values(x).every(value);
   return hasOnlyKeys(m, ["dismissed", "resolved", "checked", "checkedTags", "checkedPosted"])
     && isAskMarkStrings(m.dismissed) && isAskMarkStrings(m.resolved)
     && record(m.checked, (steps) => Array.isArray(steps) && steps.every((step) => typeof step === "boolean"))
@@ -1269,8 +1275,8 @@ function isAskMarkStrings(x: unknown): x is string[] {
 }
 
 function isAskMarkEdit(v: unknown): v is AskMarkEdit {
-  if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
-  const e = v as Record<string, unknown>;
+  if (!isObjectRecord(v)) return false;
+  const e = v;
   switch (e.kind) {
     case "check": {
       const key = e.key as Record<string, unknown> | null;
@@ -1292,8 +1298,8 @@ function isAskMarkEdit(v: unknown): v is AskMarkEdit {
 }
 
 function isAskMarksOrigin(v: unknown): v is AskMarksOrigin {
-  if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
-  const o = v as Record<string, unknown>;
+  if (!isObjectRecord(v)) return false;
+  const o = v;
   return hasOnlyKeys(o, ["client", "seq"]) && typeof o.client === "string" &&Number.isSafeInteger(o.seq) && (o.seq as number) > 0;
 }
 
@@ -2107,8 +2113,8 @@ export function displayedAncestorUsageGap(coverage: { ancestorUsageReadError?: s
 }
 
 export function isTimeBucketsCoverage(v: unknown): v is TimeBucketsCoverage {
-  if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
-  const c = v as Record<string, unknown>;
+  if (!isObjectRecord(v)) return false;
+  const c = v;
   return (
     isOptionalString(c.sessionReadError) &&
     isOptionalString(c.subagentReadError) &&
@@ -2707,21 +2713,21 @@ export function isWorkModelPayload(v: unknown): v is WorkModelPayload {
   if (typeof v !== "object" || v === null) return false;
   const m = v as Record<string, unknown>;
   const checks: { [K in keyof WorkModelPayload]-?: () => boolean } = {
-    requests: () => m.requests === undefined || isArrayOf(m.requests, isWorkRequestView),
-    planHistory: () => m.planHistory === undefined || isArrayOf(m.planHistory, isWorkPlanHistoryEntry),
+    requests: () => isOptionalArrayOf(m.requests, isWorkRequestView),
+    planHistory: () => isOptionalArrayOf(m.planHistory, isWorkPlanHistoryEntry),
     planHistoryLostThrough: () => m.planHistoryLostThrough === undefined || isNumber(m.planHistoryLostThrough),
     planContext: () => m.planContext === undefined || isPlanContext(m.planContext),
     requestOpen: () => m.requestOpen === undefined || m.requestOpen === true,
-    earlierPlans: () => m.earlierPlans === undefined || isArrayOf(m.earlierPlans, isPlanContext),
-    blockTotals: () => m.blockTotals === undefined || isArrayOf(m.blockTotals, isBlockTokenTotals),
-    unknownLaunchers: () => m.unknownLaunchers === undefined || isArrayOf(m.unknownLaunchers, value => typeof value === "object" && value !== null
+    earlierPlans: () => isOptionalArrayOf(m.earlierPlans, isPlanContext),
+    blockTotals: () => isOptionalArrayOf(m.blockTotals, isBlockTokenTotals),
+    unknownLaunchers: () => isOptionalArrayOf(m.unknownLaunchers, value => typeof value === "object" && value !== null
       && typeof (value as Record<string, unknown>).turnId === "string" && isArrayOf((value as Record<string, unknown>).toolUseIds, item => typeof item === "string")
       && ((value as Record<string, unknown>).foldCount === undefined || Number.isSafeInteger((value as Record<string, unknown>).foldCount) && ((value as Record<string, unknown>).foldCount as number) >= 0)),
-    externalRuns: () => m.externalRuns === undefined || isArrayOf(m.externalRuns, value => !!value && typeof value === "object"
+    externalRuns: () => isOptionalArrayOf(m.externalRuns, value => !!value && typeof value === "object"
       && typeof (value as { label?: unknown }).label === "string" && isRoleRunView((value as { run?: unknown }).run)),
-    runningMainTools: () => m.runningMainTools === undefined || isArrayOf(m.runningMainTools, isRunningMainToolView),
-    planTools: () => m.planTools === undefined || isArrayOf(m.planTools, isPlanToolView),
-    backgroundCommands: () => m.backgroundCommands === undefined || isArrayOf(m.backgroundCommands, isBackgroundCommandView),
+    runningMainTools: () => isOptionalArrayOf(m.runningMainTools, isRunningMainToolView),
+    planTools: () => isOptionalArrayOf(m.planTools, isPlanToolView),
+    backgroundCommands: () => isOptionalArrayOf(m.backgroundCommands, isBackgroundCommandView),
     version: () => isNumber(m.version),
     revision: () => isNumber(m.revision),
     coverage: () => isWorkCoverage(m.coverage),
@@ -2812,11 +2818,11 @@ function isPlanContextPlacement(value: unknown): boolean {
   const row = value as Record<string, unknown>;
   return typeof row.toolUseId === "string" && (row.agentId === undefined || typeof row.agentId === "string")
     && (row.stepKey === null || typeof row.stepKey === "string")
-    && (row.resumes === undefined || isArrayOf(row.resumes, resume => typeof resume === "object" && resume !== null && isNumber((resume as Record<string, unknown>).at)
-      && ((resume as Record<string, unknown>).stepKey === null || typeof (resume as Record<string, unknown>).stepKey === "string")))
-    && (row.runTokens === undefined || isArrayOf(row.runTokens, run => typeof run === "object" && run !== null
+    && isOptionalArrayOf(row.resumes, resume => typeof resume === "object" && resume !== null && isNumber((resume as Record<string, unknown>).at)
+      && ((resume as Record<string, unknown>).stepKey === null || typeof (resume as Record<string, unknown>).stepKey === "string"))
+    && isOptionalArrayOf(row.runTokens, run => typeof run === "object" && run !== null
       && ((run as Record<string, unknown>).from === null || isNumber((run as Record<string, unknown>).from))
-      && ((run as Record<string, unknown>).tokens === null || isPlanContextTokens((run as Record<string, unknown>).tokens))));
+      && ((run as Record<string, unknown>).tokens === null || isPlanContextTokens((run as Record<string, unknown>).tokens)));
 }
 
 function isPlanContext(value: unknown): boolean {
@@ -2833,13 +2839,13 @@ function isPlanContext(value: unknown): boolean {
     (row.provisional === undefined || typeof row.provisional === "boolean") &&
     (row.blockRunning === undefined || typeof row.blockRunning === "boolean") &&
     typeof row.running === "boolean" &&
-    (row.steps === undefined || isArrayOf(row.steps, isPlanContextStep)) &&
-    (row.placements === undefined || isArrayOf(row.placements, isPlanContextPlacement)) &&
+    isOptionalArrayOf(row.steps, isPlanContextStep) &&
+    isOptionalArrayOf(row.placements, isPlanContextPlacement) &&
     (row.tokens === undefined || row.tokens === null || isPlanContextTokens(row.tokens)) &&
     (row.work === undefined || row.work === null || isPlanContextWork(row.work)) &&
     (row.external === undefined || row.external === null || isPlanContextTokens(row.external)) &&
-    (row.externalRuns === undefined || isArrayOf(row.externalRuns, isPlanContextExternalRun)) &&
-    (row.counted === undefined || isArrayOf(row.counted, value => typeof value === "string"))
+    isOptionalArrayOf(row.externalRuns, isPlanContextExternalRun) &&
+    isOptionalArrayOf(row.counted, value => typeof value === "string")
   );
 }
 
@@ -3067,8 +3073,8 @@ function isSemanticReworkCandidate(v: unknown): boolean {
 
 
 function isAnalysisFactsView(v: unknown): boolean {
-  if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
-  const f = v as Record<string, unknown>;
+  if (!isObjectRecord(v)) return false;
+  const f = v;
   const checks: { [K in keyof AnalysisFactsView]-?: () => boolean } = {
     coverageNote: () => isOptionalString(f.coverageNote),
   };
@@ -3099,7 +3105,7 @@ export function isSemanticModelPayload(v: unknown): v is SemanticModelPayload {
     delegationMismatchCount: () => isNumber(m.delegationMismatchCount),
     taskReopened: () => isArrayOf(m.taskReopened, isSemanticTaskReopened),
     reworkCandidates: () => isArrayOf(m.reworkCandidates, isSemanticReworkCandidate),
-    assignments: () => m.assignments === undefined || isArrayOf(m.assignments, isSemanticAssignment),
+    assignments: () => isOptionalArrayOf(m.assignments, isSemanticAssignment),
     l3: () => m.l3 === undefined || isL3ReportPayload(m.l3),
     timeBucketsCoverage: () => m.timeBucketsCoverage === undefined || isTimeBucketsCoverage(m.timeBucketsCoverage),
     timeBuckets: () => m.timeBuckets === undefined || isTimeBucketsPayload(m.timeBuckets),
@@ -3121,8 +3127,8 @@ const isNullableNumber = (v: unknown): boolean => v === null || isNumber(v);
 const isNullableString = (v: unknown): boolean => v === null || typeof v === "string";
 
 function isSummaryAnalysisView(v: unknown): boolean {
-  if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
-  const s = v as Record<string, unknown>;
+  if (!isObjectRecord(v)) return false;
+  const s = v;
   const count = (n: unknown) => n === null || (Number.isSafeInteger(n) && (n as number) >= 0);
   const percent = (n: unknown) => isNumber(n) && (n as number) >= 0 && (n as number) <= 100;
   return (
@@ -3136,22 +3142,23 @@ const TIME_BUCKET_NAMES: Record<TimeBucket, true> = { generate: true, tool: true
 const TAIL_MAIN_NAMES: Record<NonNullable<TimeBucketView["tail"]["main"]>, true> = { generate: true, tool: true, delegation: true, confirm: true };
 
 function isTimeBucketsPayload(v: unknown): boolean {
-  if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
-  const { blocks, agents, backgroundTasks, bars, main, intervals, tail } = v as Record<string, unknown>;
+  if (!isObjectRecord(v)) return false;
+  const { blocks, agents, backgroundTasks, bars, main, intervals, tail } = v;
+  const view = v as Partial<TimeBucketView>;
   const checks: { [K in keyof TimeBucketView]-?: () => boolean } = {
-    subagentOnlySpans: () => (v as TimeBucketView).subagentOnlySpans === undefined || isSpanList((v as TimeBucketView).subagentOnlySpans),
-    mainToolCallSpans: () => (v as TimeBucketView).mainToolCallSpans === undefined,
-    backgroundOnlySpans: () => (v as TimeBucketView).backgroundOnlySpans === undefined || isSpanList((v as TimeBucketView).backgroundOnlySpans),
-    unmeasuredSpans: () => (v as TimeBucketView).unmeasuredSpans === undefined || isSpanList((v as TimeBucketView).unmeasuredSpans),
-    generationBoundaryAt: () => (v as TimeBucketView).generationBoundaryAt === undefined || isNumber((v as TimeBucketView).generationBoundaryAt),
+    subagentOnlySpans: () => view.subagentOnlySpans === undefined || isSpanList(view.subagentOnlySpans),
+    mainToolCallSpans: () => view.mainToolCallSpans === undefined,
+    backgroundOnlySpans: () => view.backgroundOnlySpans === undefined || isSpanList(view.backgroundOnlySpans),
+    unmeasuredSpans: () => view.unmeasuredSpans === undefined || isSpanList(view.unmeasuredSpans),
+    generationBoundaryAt: () => view.generationBoundaryAt === undefined || isNumber(view.generationBoundaryAt),
     bars: () => isTimeBarsView(bars),
     main: () => main === undefined || isTimeMainView(main),
-    intervals: () => intervals === undefined || isArrayOf(intervals, isTimeIntervalView),
+    intervals: () => isOptionalArrayOf(intervals, isTimeIntervalView),
     tail: () => tail === undefined || isTimeTailView(tail),
-    mainModelSpans: () => (v as TimeBucketView).mainModelSpans === undefined || isArrayOf((v as TimeBucketView).mainModelSpans, value =>
+    mainModelSpans: () => isOptionalArrayOf(view.mainModelSpans, value =>
       typeof value === "object" && value !== null && isNumber((value as Record<string, unknown>).start) && isNumber((value as Record<string, unknown>).end) &&
       typeof (value as Record<string, unknown>).model === "string" && isOptionalString((value as Record<string, unknown>).effort)),
-    blocks: () => blocks === undefined || isArrayOf(blocks, isTimeRequestBlockView),
+    blocks: () => isOptionalArrayOf(blocks, isTimeRequestBlockView),
     fidelity: () => true,
     inheritedBoundaryCount: () => true,
     firstAt: () => true,
@@ -3164,12 +3171,12 @@ function isTimeBucketsPayload(v: unknown): boolean {
     maxConcurrency: () => true,
     turnOpen: () => true,
     // Preserve the shared-array case: the original guard selected by array identity.
-    agents: () => agents === undefined || isArrayOf(agents, agents === backgroundTasks ? isTimeBackgroundTaskView : isTimeAgentView),
-    backgroundTasks: () => backgroundTasks === undefined || isArrayOf(backgroundTasks, isTimeBackgroundTaskView),
-    externalRunCalls: () => (v as TimeBucketView).externalRunCalls === undefined || isArrayOf((v as TimeBucketView).externalRunCalls, isTimeExternalRunCallView),
-    nestedAgents: () => (v as TimeBucketView).nestedAgents === undefined || isArrayOf((v as TimeBucketView).nestedAgents, isTimeAgentView),
-    nestedExternalRuns: () => (v as TimeBucketView).nestedExternalRuns === undefined || isArrayOf((v as TimeBucketView).nestedExternalRuns, isTimeExternalRunCallView),
-    unknownLaunchers: () => (v as TimeBucketView).unknownLaunchers === undefined || isArrayOf((v as TimeBucketView).unknownLaunchers, isTimeAgentView),
+    agents: () => isOptionalArrayOf(agents, agents === backgroundTasks ? isTimeBackgroundTaskView : isTimeAgentView),
+    backgroundTasks: () => isOptionalArrayOf(backgroundTasks, isTimeBackgroundTaskView),
+    externalRunCalls: () => isOptionalArrayOf(view.externalRunCalls, isTimeExternalRunCallView),
+    nestedAgents: () => isOptionalArrayOf(view.nestedAgents, isTimeAgentView),
+    nestedExternalRuns: () => isOptionalArrayOf(view.nestedExternalRuns, isTimeExternalRunCallView),
+    unknownLaunchers: () => isOptionalArrayOf(view.unknownLaunchers, isTimeAgentView),
     droppedIntervalCount: () => true,
     droppedBlockCount: () => true,
   };
@@ -3177,8 +3184,8 @@ function isTimeBucketsPayload(v: unknown): boolean {
 }
 
 function isTimeMainView(v: unknown): boolean {
-  if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
-  const main = v as Record<string, unknown>;
+  if (!isObjectRecord(v)) return false;
+  const main = v;
   const duration = (value: unknown) => isNumber(value) && (value as number) >= 0;
   const checks: { [K in keyof TimeBucketView["main"]]-?: () => boolean } = {
     subagentWaitMs: () => main.subagentWaitMs === undefined || duration(main.subagentWaitMs),
@@ -3195,8 +3202,8 @@ function isTimeMainView(v: unknown): boolean {
 }
 
 function isTimeIntervalView(v: unknown): boolean {
-  if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
-  const interval = v as Record<string, unknown>;
+  if (!isObjectRecord(v)) return false;
+  const interval = v;
   const checks: { [K in keyof TimeBucketView["intervals"][number]]-?: () => boolean } = {
     bucket: () => typeof interval.bucket === "string" && Object.hasOwn(TIME_BUCKET_NAMES, interval.bucket),
     lane: () => true,
@@ -3210,8 +3217,8 @@ function isTimeIntervalView(v: unknown): boolean {
 }
 
 function isTimeTailView(v: unknown): boolean {
-  if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
-  const tail = v as Record<string, unknown>;
+  if (!isObjectRecord(v)) return false;
+  const tail = v;
   const checks: { [K in keyof TimeBucketView["tail"]]-?: () => boolean } = {
     main: () => tail.main === undefined || tail.main === null || typeof tail.main === "string" && Object.hasOwn(TAIL_MAIN_NAMES, tail.main),
     anyOpen: () => true,
@@ -3220,8 +3227,8 @@ function isTimeTailView(v: unknown): boolean {
 }
 
 function isTimeExternalRunCallView(v: unknown): boolean {
-  if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
-  const call = v as Record<string, unknown>;
+  if (!isObjectRecord(v)) return false;
+  const call = v;
   const checks: { [K in keyof NonNullable<TimeBucketView["externalRunCalls"]>[number]]-?: () => boolean } = {
     toolUseId: () => typeof call.toolUseId === "string",
     turnId: () => typeof call.turnId === "string",
@@ -3237,8 +3244,8 @@ function isTimeExternalRunCallView(v: unknown): boolean {
 }
 
 function isTimeBackgroundTaskView(v: unknown): boolean {
-  if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
-  const lane = v as Record<string, unknown>;
+  if (!isObjectRecord(v)) return false;
+  const lane = v;
   const checks: { [K in keyof TimeBucketView["backgroundTasks"][number]]-?: () => boolean } = {
     stepKey: () => lane.stepKey === undefined || typeof lane.stepKey === "string",
     subagent: () => lane.subagent === undefined || typeof lane.subagent === "boolean",
@@ -3260,7 +3267,7 @@ function isTimeRequestBlockView(v: unknown): boolean {
   const block = v as Record<string, unknown>;
   const duration = (value: unknown) => isNumber(value) && (value as number) >= 0;
   const checks: { [K in keyof TimeBucketView["blocks"][number]]-?: () => boolean } = {
-    usageSlices: () => block.usageSlices === undefined || isArrayOf(block.usageSlices, value => {
+    usageSlices: () => isOptionalArrayOf(block.usageSlices, value => {
       if (typeof value !== "object" || value === null) return false;
       const slice = value as Record<string, unknown>;
       return duration(slice.start) && duration(slice.end) && (slice.end as number) >= (slice.start as number) &&
@@ -3272,10 +3279,10 @@ function isTimeRequestBlockView(v: unknown): boolean {
     },
     goal: () => block.goal === undefined || typeof block.goal === "string",
     workEndedAt: () => block.workEndedAt === undefined || isNumber(block.workEndedAt),
-    steps: () => block.steps === undefined || isArrayOf(block.steps, isPlanBlockStep),
-    conductorIntervals: () => block.conductorIntervals === undefined || isArrayOf(block.conductorIntervals, isTimeIntervalView),
+    steps: () => isOptionalArrayOf(block.steps, isPlanBlockStep),
+    conductorIntervals: () => isOptionalArrayOf(block.conductorIntervals, isTimeIntervalView),
     conductorTail: () => block.conductorTail === undefined || isNullableNumber(block.conductorTail),
-    conductorAttribution: () => block.conductorAttribution === undefined || isArrayOf(block.conductorAttribution, value => {
+    conductorAttribution: () => isOptionalArrayOf(block.conductorAttribution, value => {
       if (typeof value !== "object" || value === null) return false;
       const span = value as Record<string, unknown>;
       return isNumber(span.start) && isNumber(span.end) && (span.turnId === undefined || typeof span.turnId === "string")
@@ -3307,8 +3314,8 @@ function isTimeRequestBlockView(v: unknown): boolean {
 }
 
 function isTimeBarsView(v: unknown): boolean {
-  if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
-  const b = v as Record<string, unknown>;
+  if (!isObjectRecord(v)) return false;
+  const b = v;
   const duration = (x: unknown) => isNumber(x) && (x as number) >= 0;
   const { totalMs, mainMs, cumulativeMs } = b;
   const checks: { [K in keyof TimeBucketView["bars"]]-?: () => boolean } = {
@@ -3321,8 +3328,8 @@ function isTimeBarsView(v: unknown): boolean {
 }
 
 function isPlanBlockMetrics(v: unknown, withTokens = true): boolean {
-  if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
-  const m = v as Record<string, unknown>;
+  if (!isObjectRecord(v)) return false;
+  const m = v;
   const duration = (x: unknown) => x === null || isNumber(x) && (x as number) >= 0;
   return (
     (m.provisional === undefined || typeof m.provisional === "boolean") &&
@@ -3351,15 +3358,15 @@ function isPlanBlockStep(v: unknown): boolean {
     typeof step.removed === "boolean" &&
     typeof step.longest === "boolean" &&
     (step.parallel === undefined || typeof step.parallel === "boolean") &&
-    (step.conductorIntervals === undefined || isArrayOf(step.conductorIntervals, isTimeIntervalView)) &&
+    isOptionalArrayOf(step.conductorIntervals, isTimeIntervalView) &&
     (step.conductorTail === undefined || at(step.conductorTail)) &&
     at(step.startedAt) &&
     at(step.endedAt) &&
     at(step.end) &&
     at(step.durationMs) &&
-    (step.activeSpans === undefined || isArrayOf(step.activeSpans, isPlanSpan)) &&
-    (step.settles === undefined || isArrayOf(step.settles, change => typeof change === "object" && change !== null && isNumber((change as Record<string, unknown>).at)
-      && ((change as Record<string, unknown>).settled === undefined || (change as Record<string, unknown>).settled === true))) &&
+    isOptionalArrayOf(step.activeSpans, isPlanSpan) &&
+    isOptionalArrayOf(step.settles, change => typeof change === "object" && change !== null && isNumber((change as Record<string, unknown>).at)
+      && ((change as Record<string, unknown>).settled === undefined || (change as Record<string, unknown>).settled === true)) &&
     (step.carriedTo === undefined || typeof step.carriedTo === "string") &&
     (step.startedAt === null || step.end === null || (step.end as number) >= (step.startedAt as number))
   );
@@ -3390,10 +3397,10 @@ function isRoleRunView(v: unknown): boolean {
     (r.kinds === undefined || isArrayOf(r.kinds, kind => typeof kind === "object" && kind !== null &&
       isNullableNumber((kind as Record<string, unknown>).ms) && isNullableNumber((kind as Record<string, unknown>).percent)) &&
       (r.kinds as unknown[]).length === MAIN_PROCESSING_BUCKETS.length) &&
-    (r.parts === undefined || isArrayOf(r.parts, part => typeof part === "object" && part !== null && isNullableNumber((part as Record<string, unknown>).from)
+    isOptionalArrayOf(r.parts, part => typeof part === "object" && part !== null && isNullableNumber((part as Record<string, unknown>).from)
       && isNullableNumber((part as Record<string, unknown>).durationMs) && isNullableNumber((part as Record<string, unknown>).tokens)
       && isNullableNumber((part as Record<string, unknown>).cacheRead) && isNullableNumber((part as Record<string, unknown>).outputTokens)
-      && ((part as Record<string, unknown>).tokensPartial === undefined || typeof (part as Record<string, unknown>).tokensPartial === "boolean")))
+      && ((part as Record<string, unknown>).tokensPartial === undefined || typeof (part as Record<string, unknown>).tokensPartial === "boolean"))
   );
 }
 
@@ -3613,7 +3620,7 @@ export type HostToWebview =
   | { type: "editorContext"; path: string; startLine: number; endLine: number }
   | { type: "workModel"; tabId: string; model: WorkModelPayload }
   | { type: "semanticModel"; tabId: string; model: SemanticModelPayload }
-  | { type: "userSettings"; appearance?: AccentSettings; displayName?: string; composerSendKey: ComposerSendKey; askQualityCheck?: boolean; editSummaryEnabled: boolean; remoteControlCard?: boolean; waitNotify?: boolean; improvementMenu?: boolean; welcome?: WelcomeState; workStage?: boolean; workStageCast?: WorkStageCast }
+  | { type: "userSettings"; appearance?: AccentSettings; displayName?: string; composerSendKey: ComposerSendKey; askQualityCheck?: boolean; editSummaryEnabled: boolean; replyFiguresEnabled?: boolean; remoteControlCard?: boolean; waitNotify?: boolean; improvementMenu?: boolean; welcome?: WelcomeState; workStage?: boolean; workStageCast?: WorkStageCast }
   | { type: "remoteControlState"; tabId: string; state: RemoteControlView }
   | { type: "tabNotice"; tabId: string; text: string }
   | { type: "elicitationOpenFailed"; tabId: string; requestId: string }
@@ -4492,8 +4499,8 @@ const CONVERSATION_HISTORY_ERROR_REASONS: readonly ConversationHistoryErrorReaso
 ];
 
 function isElicitationContentMessage(value: unknown): boolean {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const entries = Object.entries(value as Record<string, unknown>);
+  if (!isObjectRecord(value)) return false;
+  const entries = Object.entries(value);
   const limits = ELICITATION_CONTENT_LIMITS;
   const shortText = (item: unknown): boolean => typeof item === "string" && elicitationTextLength(item) <= limits.textLength;
   return entries.length <= limits.fields && entries.every(([key, item]) => key.length > 0 && key.length <= limits.keyLength && (
@@ -4502,8 +4509,8 @@ function isElicitationContentMessage(value: unknown): boolean {
 }
 
 function isRestoredApprovalCard(value: unknown): boolean {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const card = value as Record<string, unknown>;
+  if (!isObjectRecord(value)) return false;
+  const card = value;
   return (
     typeof card.requestId === "string" &&
     !!card.requestId &&
@@ -4512,7 +4519,7 @@ function isRestoredApprovalCard(value: unknown): boolean {
     (card.inputClipped === undefined || card.inputClipped === true) &&
     (RESTORED_APPROVAL_RESOLUTIONS as readonly unknown[]).includes(card.resolution) &&
     (card.resolution === "unanswered" ? isAskUnansweredKind(card.unanswered) : card.unanswered === undefined) &&
-    (card.answers === undefined || typeof card.answers === "object" && card.answers !== null && !Array.isArray(card.answers) && Object.values(card.answers).every(answer => typeof answer === "string")) &&
+    (card.answers === undefined || isObjectRecord(card.answers) && Object.values(card.answers).every(answer => typeof answer === "string")) &&
     (card.questions === undefined || isRestoredQuestionSpec(card.questions))
   );
 }
@@ -4671,12 +4678,12 @@ function isToolUseIdRef(value: unknown): value is string {
 }
 
 function isTodoGroupColor(value: unknown): value is TodoGroupColor {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const group = value as Record<string, unknown>;
+  if (!isObjectRecord(value)) return false;
+  const group = value;
   return hasOnlyKeys(group, ["name", "color", "folders", "aliases"]) && isTodoGroupName(group.name)
-    && (group.aliases === undefined || (Array.isArray(group.aliases) && group.aliases.every(alias => isTodoGroupAlias(alias) && hasOnlyKeys(alias as unknown as Record<string, unknown>, ["words", "parentId"]))))
+    && isOptionalArrayOf(group.aliases, alias => isTodoGroupAlias(alias) && hasOnlyKeys(alias as unknown as Record<string, unknown>, ["words", "parentId"]))
     && typeof group.color === "number" && Number.isSafeInteger(group.color) && group.color >= 1 && group.color <= TODO_GROUP_COLOR_COUNT
-    && (group.folders === undefined || (Array.isArray(group.folders) && group.folders.every(isTodoFolderPath)));
+    && isOptionalArrayOf(group.folders, isTodoFolderPath);
 }
 
 function isRevisionGroups(value: unknown): value is number[][] {
@@ -4687,28 +4694,28 @@ function isRevisionGroups(value: unknown): value is number[][] {
 const isRevertView = (value: unknown) => value === "ok" || (TODO_REVERT_BLOCKS as readonly unknown[]).includes(value);
 
 function isTodoTurnRevert(value: unknown): value is TodoTurnRevert {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const turn = value as Record<string, unknown>;
+  if (!isObjectRecord(value)) return false;
+  const turn = value;
   return hasOnlyKeys(turn, ["revisions", "revert"]) && isRevisionGroups([turn.revisions]) && isRevertView(turn.revert);
 }
 
 function isTodoBatchRevert(value: unknown): value is TodoBatchRevert {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const batch = value as Record<string, unknown>;
+  if (!isObjectRecord(value)) return false;
+  const batch = value;
   return hasOnlyKeys(batch, ["revision", "revert"]) && isRevision(batch.revision) && isRevertView(batch.revert);
 }
 
 function isTodoChangePlace(value: unknown): value is TodoChangePlace {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const place = value as Record<string, unknown>;
+  if (!isObjectRecord(value)) return false;
+  const place = value;
   return hasOnlyKeys(place, ["group", "path"]) && (place.group === null || isTodoGroupName(place.group))
     && Array.isArray(place.path) && place.path.length <= TODO_CHANGES_REQUEST_MAX && place.path.every(step => typeof step === "object" && step !== null
       && hasOnlyKeys(step as Record<string, unknown>, ["id", "title"]) && isTodoId((step as { id?: unknown }).id) && typeof (step as { title?: unknown }).title === "string");
 }
 
 function isTodoListItem(value: unknown): value is TodoListItem {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const item = value as Record<string, unknown>;
+  if (!isObjectRecord(value)) return false;
+  const item = value;
   return hasOnlyKeys(item, ["id", "parentId", "title", "state", "completion", "group", "due", "start", "priority", "waiting", "by", "guess", "marks", "markInfo", "captured", "talk"])
     && TODO_LIST_ITEM_FIELDS.every(field => todoItemFieldValid(item, field))
     && (item.talk === undefined || (TODO_TALKS as readonly unknown[]).includes(item.talk))
@@ -4733,61 +4740,61 @@ function isTodoEditFields(edit: Record<string, unknown>, clearable: boolean): bo
 }
 
 function isTodoMarkPart(value: unknown): boolean {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const part = value as Record<string, unknown>;
+  if (!isObjectRecord(value)) return false;
+  const part = value;
   return hasOnlyKeys(part, ["field", "before", "after"]) && TODO_CHANGE_FIELDS.includes(part.field as string)
     && (part.before === null || typeof part.before === "string") && (part.after === null || typeof part.after === "string");
 }
 
 function isTodoGuessView(value: unknown): boolean {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const guess = value as Record<string, unknown>;
+  if (!isObjectRecord(value)) return false;
+  const guess = value;
   return hasOnlyKeys(guess, ["due", "priority"]) && (guess.due === undefined || isTodoGuessReason(guess.due)) && (guess.priority === undefined || isTodoGuessReason(guess.priority));
 }
 
 function isTodoTemplateView(value: unknown): boolean {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const entry = value as Record<string, unknown>;
+  if (!isObjectRecord(value)) return false;
+  const entry = value;
   return hasOnlyKeys(entry, ["id", "name", "title", "size"]) && isTodoId(entry.id) && typeof entry.name === "string" && typeof entry.title === "string" && isRevision(entry.size);
 }
 
 const isOptionalText = (value: unknown, max: number) => value === undefined || value === null || (typeof value === "string" && value.length <= max);
 
 function isTodoTabItem(value: unknown): value is TodoTabItem {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const entry = value as Record<string, unknown>;
+  if (!isObjectRecord(value)) return false;
+  const entry = value;
   return hasOnlyKeys(entry, ["tabId", "itemId", "start", "decisions", "splits"]) && typeof entry.tabId === "string" && entry.tabId.length > 0 && entry.tabId.length <= TAB_ID_MAX && isTodoId(entry.itemId)
     && (entry.start === undefined || isTodoStartView(entry.start)) && (entry.decisions === undefined || isTodoMemoText(entry.decisions))
-    && (entry.splits === undefined || (Array.isArray(entry.splits) && entry.splits.every(split => typeof split === "object" && split !== null
-      && hasOnlyKeys(split as Record<string, unknown>, ["itemId", "at"]) && isTodoId((split as Record<string, unknown>).itemId) && isTodoTime((split as Record<string, unknown>).at))));
+    && isOptionalArrayOf(entry.splits, split => typeof split === "object" && split !== null
+      && hasOnlyKeys(split as Record<string, unknown>, ["itemId", "at"]) && isTodoId((split as Record<string, unknown>).itemId) && isTodoTime((split as Record<string, unknown>).at));
 }
 
 function isTodoStartView(value: unknown): value is TodoStartView {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const start = value as Record<string, unknown>;
+  if (!isObjectRecord(value)) return false;
+  const start = value;
   return hasOnlyKeys(start, ["at", "kind", "brief", "current", "next", "stale"]) && isTodoTime(start.at) && (TODO_START_KINDS as readonly unknown[]).includes(start.kind)
     && isTodoBriefText(start.brief) && (start.current === undefined || isTodoMemoText(start.current)) && (start.next === undefined || isTodoMemoText(start.next))
     && (start.stale === undefined || start.stale === true);
 }
 
 function isTodoSessionLinkView(value: unknown): value is TodoSessionLinkView {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const link = value as Record<string, unknown>;
+  if (!isObjectRecord(value)) return false;
+  const link = value;
   if (!isTodoSessionId(link.sessionId)) return false;
   return "deleted" in link ? hasOnlyKeys(link, ["sessionId", "deleted"]) && typeof link.deleted === "string" : hasOnlyKeys(link, ["sessionId", "itemId"]) && isTodoId(link.itemId);
 }
 
 function isTodoAskSourceRef(value: unknown): value is TodoAskSourceRef {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const entry = value as Record<string, unknown>;
+  if (!isObjectRecord(value)) return false;
+  const entry = value;
   return hasOnlyKeys(entry, ["itemId", "sessionId", "key", "where"]) && isTodoId(entry.itemId) && isTodoSessionId(entry.sessionId)
     && (entry.key === null || (typeof entry.key === "string" && entry.key.length > 0 && entry.key.length <= 100))
     && (TODO_ASK_WHERE as readonly unknown[]).includes(entry.where);
 }
 
 function isTodoAskSourceMessage(value: unknown): value is TodoAskSourceMessage {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const m = value as Record<string, unknown>;
+  if (!isObjectRecord(value)) return false;
+  const m = value;
   return hasOnlyKeys(m, ["uuid", "role", "text", "timestamp", "remote"]) && (m.role === "user" || m.role === "assistant") && isConversationHistoryMessage(m, TODO_ASK_SOURCE_TEXT_MAX);
 }
 const isRevision = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
@@ -4798,14 +4805,14 @@ const isTodoSectionOrder = (value: unknown) => Array.isArray(value) && value.len
 const isTodoImageMediaType = (value: unknown): value is TodoImageMediaType => typeof value === "string" && value in TODO_IMAGE_EXTENSIONS;
 
 function isTodoDocView(value: unknown): value is TodoDocView {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const doc = value as Record<string, unknown>;
+  if (!isObjectRecord(value)) return false;
+  const doc = value;
   return hasOnlyKeys(doc, ["id", "kind", "target", "label", "at"]) && isTodoDocFields(doc);
 }
 
 function isTodoEdit(value: unknown): value is TodoEdit {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const edit = value as Record<string, unknown>;
+  if (!isObjectRecord(value)) return false;
+  const edit = value;
   switch (edit.kind) {
     case "add":
       return hasOnlyKeys(edit, ["kind", "parentId", "title", "group", "due", "start", "priority", "state", "userMemo", "position", "templateId", "waiting", "repeat", "estimate", "tags"])
@@ -4880,8 +4887,8 @@ function isTodoEdit(value: unknown): value is TodoEdit {
 }
 
 function isTodoChangeView(value: unknown): value is TodoChangeView {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const change = value as Record<string, unknown>;
+  if (!isObjectRecord(value)) return false;
+  const change = value;
   return hasOnlyKeys(change, ["id", "generation", "at", "author", "itemId", "itemTitle", "field", "before", "after", "cascade", "revert", "acknowledged", "basis", "by", "from", "to"])
     && (change.generation === undefined || isTodoGenerationId(change.generation))
     && (change.from === undefined || isTodoChangePlace(change.from)) && (change.to === undefined || isTodoChangePlace(change.to))
@@ -4895,8 +4902,8 @@ function isTodoMemoEntryView(section: string, entry: unknown): boolean {
 }
 
 function isTodoDetailItem(value: unknown): value is TodoDetailItem {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const item = value as Record<string, unknown>;
+  if (!isObjectRecord(value)) return false;
+  const item = value;
   const memo = item.workMemo;
   return hasOnlyKeys(item, ["id", "parentId", "title", "state", "completion", "group", "due", "start", "priority", "userMemo", "workMemo", "docs", "createdAt", "updatedAt", "changes", "memoStaleSince",
     "waiting", "repeat", "estimate", "tags", "by", "guesses", "startedAt", "doneAt", "conversations", "briefs", "totals", "source", "decisionLog"])
@@ -4911,35 +4918,35 @@ function isTodoDetailItem(value: unknown): value is TodoDetailItem {
       && hasOnlyKeys(entry as Record<string, unknown>, ["at", "text"]) && isTodoTime((entry as Record<string, unknown>).at) && isTodoBriefText((entry as Record<string, unknown>).text))
     && (item.totals === undefined || isTodoTotalsView(item.totals))
     && (item.memoStaleSince === undefined || isTodoTime(item.memoStaleSince))
-    && typeof memo === "object" && memo !== null && !Array.isArray(memo)
+    && isObjectRecord(memo)
     && Object.entries(memo).every(([section, entry]) => isTodoMemoEntryView(section, entry))
     && isTodoTime(item.createdAt) && isTodoTime(item.updatedAt)
     && Array.isArray(item.changes) && item.changes.every(isTodoChangeView);
 }
 
 function isTodoWorkView(value: unknown): boolean {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const work = value as Record<string, unknown>;
+  if (!isObjectRecord(value)) return false;
+  const work = value;
   return hasOnlyKeys(work, ["ms", "withChildrenMs"]) && isRevision(work.ms) && (work.withChildrenMs === undefined || isRevision(work.withChildrenMs));
 }
 
 function isTodoTotalsView(value: unknown): boolean {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const totals = value as Record<string, unknown>;
+  if (!isObjectRecord(value)) return false;
+  const totals = value;
   return hasOnlyKeys(totals, ["kids", "done", "firstStartedAt", "lastDoneAt"]) && isRevision(totals.kids) && isRevision(totals.done)
     && (totals.firstStartedAt === undefined || isTodoTime(totals.firstStartedAt)) && (totals.lastDoneAt === undefined || isTodoTime(totals.lastDoneAt));
 }
 
 function isTodoDeletedView(value: unknown): value is TodoDeletedView {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const item = value as Record<string, unknown>;
+  if (!isObjectRecord(value)) return false;
+  const item = value;
   return hasOnlyKeys(item, ["id", "title", "group", "deletedAt", "expiresAt", "descendants"]) && TODO_DELETED_ITEM_FIELDS.every(field => todoItemFieldValid(item, field))
     && item.deletedAt !== undefined && isTodoTime(item.expiresAt) && isRevision(item.descendants);
 }
 
 function isResumePreviewMessage(value: unknown): value is ResumePreviewMessage {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const message = value as Record<string, unknown>;
+  if (!isObjectRecord(value)) return false;
+  const message = value;
   return (
     typeof message.uuid === "string" &&
     (message.role === "user" || message.role === "assistant") &&
@@ -4951,8 +4958,8 @@ function isResumePreviewMessage(value: unknown): value is ResumePreviewMessage {
 }
 
 function isResumeHydrationSnapshotState(value: unknown): value is ResumeHydrationSnapshotState {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const state = value as Record<string, unknown>;
+  if (!isObjectRecord(value)) return false;
+  const state = value;
   return (
     (state.phase === "loading" || state.phase === "complete" || state.phase === "failed") &&
     (state.previewMessages === undefined || Array.isArray(state.previewMessages) && state.previewMessages.length <= RESUME_PREVIEW_MESSAGE_MAX && state.previewMessages.every(isResumePreviewMessage)) &&
@@ -5018,8 +5025,8 @@ function isHeadOmitted(v: unknown): boolean {
 }
 
 function isBackgroundActivitySnapshot(v: unknown): boolean {
-  if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
-  const a = v as Record<string, unknown>;
+  if (!isObjectRecord(v)) return false;
+  const a = v;
   return (
     isBackgroundActivityList(a.tasks, isBackgroundTaskSnapshot) &&
     isBackgroundActivityList(a.finishedTaskIds, id => typeof id === "string") &&
@@ -5057,15 +5064,15 @@ export function isIsoTimestamp(value: unknown): value is string {
 }
 
 export function isHandoffContextMeasurement(value: unknown): value is HandoffContextMeasurement {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const item = value as Record<string, unknown>;
+  if (!isObjectRecord(value)) return false;
+  const item = value;
   return typeof item.totalTokens === "number" && Number.isFinite(item.totalTokens) && item.totalTokens >= 0 &&
     isIsoTimestamp(item.measuredAt);
 }
 
 export function isHandoffContextUsage(value: unknown): value is HandoffContextUsage {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const context = value as Record<string, unknown>;
+  if (!isObjectRecord(value)) return false;
+  const context = value;
   return (
     (context.before === null || isHandoffContextMeasurement(context.before)) &&
     (context.after === undefined || context.after === null || context.after === "pending" ||
@@ -5076,8 +5083,8 @@ export function isHandoffContextUsage(value: unknown): value is HandoffContextUs
 
 function isHandoffCompactStats(value: unknown): value is HandoffCompactStats | undefined {
   if (value === undefined) return true;
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const compact = value as Record<string, unknown>;
+  if (!isObjectRecord(value)) return false;
+  const compact = value;
   const tokens = (n: unknown): boolean => n === undefined || (typeof n === "number" && Number.isFinite(n) && n >= 0);
   return tokens(compact.preTokens) && tokens(compact.postTokens) &&
     (compact.retainedResponseCount === undefined ||
@@ -5090,8 +5097,8 @@ function isUnreadableLineCount(v: unknown): boolean {
 }
 
 function isHandoffSource(v: unknown): boolean {
-  if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
-  const h = v as Record<string, unknown>;
+  if (!isObjectRecord(v)) return false;
+  const h = v;
   return typeof h.sessionId === "string" && SESSION_ID_RE.test(h.sessionId) &&
     (h.title === undefined || typeof h.title === "string") &&
     (h.detailRunId === undefined || typeof h.detailRunId === "string") &&
@@ -5375,6 +5382,7 @@ export function isHostToWebview(v: unknown): v is HostToWebview {
       && (COMPOSER_SEND_KEYS as readonly string[]).includes((v as { composerSendKey?: unknown }).composerSendKey as string)
       && [undefined, true, false].includes((v as { askQualityCheck?: unknown }).askQualityCheck as boolean | undefined)
       && typeof (v as { editSummaryEnabled?: unknown }).editSummaryEnabled === "boolean"
+      && [undefined, true, false].includes((v as { replyFiguresEnabled?: unknown }).replyFiguresEnabled as boolean | undefined)
       && [undefined, true, false].includes((v as { remoteControlCard?: unknown }).remoteControlCard as boolean | undefined)
       && [undefined, true, false].includes((v as { waitNotify?: unknown }).waitNotify as boolean | undefined)
       && [undefined, true, false].includes((v as { improvementMenu?: unknown }).improvementMenu as boolean | undefined)
@@ -5814,8 +5822,8 @@ function isBackgroundActivityList(value: unknown, check: (item: unknown) => bool
 }
 
 function isBackgroundTaskSnapshot(value: unknown): boolean {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const row = value as Record<string, unknown>;
+  if (!isObjectRecord(value)) return false;
+  const row = value;
   return (
     typeof row.id === "string" &&
     typeof row.type === "string" &&
@@ -5826,8 +5834,8 @@ function isBackgroundTaskSnapshot(value: unknown): boolean {
 }
 
 function isBackgroundDelegationSnapshot(value: unknown): boolean {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const row = value as Record<string, unknown>;
+  if (!isObjectRecord(value)) return false;
+  const row = value;
   return (
     typeof row.toolUseId === "string" &&
     typeof row.label === "string" &&
@@ -5859,8 +5867,8 @@ function isAgentInspectorOverview(value: unknown): boolean {
 }
 
 function isTimeAgentView(value: unknown): boolean {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const row = value as Record<string, unknown>;
+  if (!isObjectRecord(value)) return false;
+  const row = value;
   const checks: { [K in keyof TimeBucketView["agents"][number]]-?: () => boolean } = {
     stepKey: () => row.stepKey === undefined || typeof row.stepKey === "string",
     toolUseId: () => true,
@@ -5870,13 +5878,13 @@ function isTimeAgentView(value: unknown): boolean {
     end: () => true,
     earlierRuns: () => row.earlierRuns === undefined || isSpanList(row.earlierRuns),
     resumedAt: () => row.resumedAt === undefined || isNumber(row.resumedAt),
-    runPlacements: () => row.runPlacements === undefined || isArrayOf(row.runPlacements, placement => typeof placement === "object" && placement !== null
+    runPlacements: () => isOptionalArrayOf(row.runPlacements, placement => typeof placement === "object" && placement !== null
       && isNumber((placement as Record<string, unknown>).from) && isOptionalString((placement as Record<string, unknown>).blockId)
       && isOptionalString((placement as Record<string, unknown>).stepKey)),
-    runMeasures: () => row.runMeasures === undefined || isArrayOf(row.runMeasures, measure => typeof measure === "object" && measure !== null
+    runMeasures: () => isOptionalArrayOf(row.runMeasures, measure => typeof measure === "object" && measure !== null
       && ["toolCount", "failCount", "toolMs", "generateMs"].every(key => isNumber((measure as Record<string, unknown>)[key]))),
     runSliceKey: () => row.runSliceKey === undefined || typeof row.runSliceKey === "string",
-    resumeStarts: () => row.resumeStarts === undefined || isArrayOf(row.resumeStarts, isNumber),
+    resumeStarts: () => isOptionalArrayOf(row.resumeStarts, isNumber),
     open: () => true,
     isBackground: () => true,
     description: () => true,
@@ -5894,8 +5902,8 @@ function isTimeAgentView(value: unknown): boolean {
 }
 
 function isPlanTokenTotal(value: unknown): boolean {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const row = value as Record<string, unknown>;
+  if (!isObjectRecord(value)) return false;
+  const row = value;
   return (
     isNumber(row.tokens) &&
     (row.tokens as number) >= 0 &&
@@ -5906,8 +5914,8 @@ function isPlanTokenTotal(value: unknown): boolean {
 }
 
 function isResumeDisplayEvent(value: unknown): boolean {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const row = value as Record<string, unknown>;
+  if (!isObjectRecord(value)) return false;
+  const row = value;
   return (
     typeof row.journalEventId === "string" &&
     isPlausibleNormalizedEvent(row.event) &&
@@ -5916,8 +5924,8 @@ function isResumeDisplayEvent(value: unknown): boolean {
 }
 
 function isResumeSendDisposition(value: unknown): boolean {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const row = value as Record<string, unknown>;
+  if (!isObjectRecord(value)) return false;
+  const row = value;
   return (
     typeof row.clientToken === "string" &&
     (row.disposition === "accepted-human" || row.disposition === "accepted-nonhuman" || row.disposition === "rejected") &&
@@ -5937,13 +5945,14 @@ function isPlanToolView(tool: unknown): boolean {
   );
 }
 
-function isSlashCommandInfo(value: unknown): boolean {
+function hasFieldsOfType(value: unknown, type: "string" | "number", keys: readonly string[]): boolean {
   if (typeof value !== "object" || value === null) return false;
   const row = value as Record<string, unknown>;
-  return (
-    typeof row.name === "string" &&
-    typeof row.description === "string"
-  );
+  return keys.every((key) => typeof row[key] === type);
+}
+
+function isSlashCommandInfo(value: unknown): boolean {
+  return hasFieldsOfType(value, "string", ["name", "description"]);
 }
 
 function isModelInfo(value: unknown): boolean {
@@ -6081,40 +6090,19 @@ function isHandoffStatusProgress(value: unknown): boolean {
 }
 
 function isHandoffStatusSource(value: unknown): boolean {
-  if (typeof value !== "object" || value === null) return false;
-  const row = value as Record<string, unknown>;
-  return (
-    typeof row.sessionId === "string" &&
-    typeof row.title === "string"
-  );
+  return hasFieldsOfType(value, "string", ["sessionId", "title"]);
 }
 
 function isHandoffStatusFork(value: unknown): boolean {
-  if (typeof value !== "object" || value === null) return false;
-  const row = value as Record<string, unknown>;
-  return (
-    typeof row.sessionId === "string" &&
-    typeof row.tabId === "string" &&
-    typeof row.title === "string"
-  );
+  return hasFieldsOfType(value, "string", ["sessionId", "tabId", "title"]);
 }
 
 function isAgentInspectorFingerprint(value: unknown): boolean {
-  if (typeof value !== "object" || value === null) return false;
-  const row = value as Record<string, unknown>;
-  return (
-    typeof row.size === "number" &&
-    typeof row.mtimeMs === "number"
-  );
+  return hasFieldsOfType(value, "number", ["size", "mtimeMs"]);
 }
 
 function isSessionSummarySnapshot(value: unknown): boolean {
-  if (typeof value !== "object" || value === null) return false;
-  const row = value as Record<string, unknown>;
-  return (
-    typeof row.text === "string" &&
-    typeof row.model === "string"
-  );
+  return hasFieldsOfType(value, "string", ["text", "model"]);
 }
 
 function isSessionSummaryResult(value: unknown): boolean {
@@ -6128,8 +6116,8 @@ function isSessionSummaryResult(value: unknown): boolean {
 }
 
 function isModelFallbackState(value: unknown): boolean {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const row = value as Record<string, unknown>;
+  if (!isObjectRecord(value)) return false;
+  const row = value;
   return (
     isPlausibleNormalizedEvent(row.notice) &&
     row.notice.kind === "model_refusal_fallback" &&
@@ -6138,15 +6126,15 @@ function isModelFallbackState(value: unknown): boolean {
     (row.resolvedAt === undefined || isNumber(row.resolvedAt)) &&
     (row.reopenedAt === undefined || isNumber(row.reopenedAt)) &&
     (row.turnOriginalModel === undefined || typeof row.turnOriginalModel === "string") &&
-    (row.turnOutcomes === undefined || (typeof row.turnOutcomes === "object" && row.turnOutcomes !== null && !Array.isArray(row.turnOutcomes) &&
+    (row.turnOutcomes === undefined || (isObjectRecord(row.turnOutcomes) &&
       Object.values(row.turnOutcomes).every(outcome => (FALLBACK_NOTICE_OUTCOMES as readonly unknown[]).includes(outcome)))) &&
     (row.autoRevert === undefined || ([...FALLBACK_AUTO_REVERT_STARTS, ...FALLBACK_REVERT_OUTCOMES] as readonly unknown[]).includes(row.autoRevert))
   );
 }
 
 function isConductorPreview(value: unknown): boolean {
-  if (!isProfileObject(value)) return false;
-  const row = value as Record<string, unknown>;
+  if (!isObjectRecord(value)) return false;
+  const row = value;
   return (
     typeof row.text === "string" &&
     typeof row.tokens === "number" &&
@@ -6156,12 +6144,7 @@ function isConductorPreview(value: unknown): boolean {
 }
 
 function isReadyCursor(value: unknown): boolean {
-  if (typeof value !== "object" || value === null) return false;
-  const row = value as Record<string, unknown>;
-  return (
-    typeof row.generation === "number" &&
-    typeof row.seq === "number"
-  );
+  return hasFieldsOfType(value, "number", ["generation", "seq"]);
 }
 
 function isHistoryRequestAnchor(value: unknown): boolean {

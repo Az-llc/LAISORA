@@ -18,6 +18,8 @@ import { welcomeSettings } from "./gateway-host-actions";
 import { releaseConversationHistory } from "./conversation-history";
 import { createEvidenceIndex, type SemanticEvidenceIndex } from "./evidence-index";
 import {
+  conversationDrop,
+  dropLogLine,
   stampEventMeta,
   foldEventState,
   type EventMeta,
@@ -81,6 +83,7 @@ import type { HostArtifactAccess } from "./artifact-access";
 import type { WritesLostShown } from "./session-writes-lost";
 import type { InvalidConfigShown } from "./invalid-config-file";
 import { handoffInProgress } from "./handoff-runs";
+import { capOldest } from "./evict-oldest";
 
 const RESUME_DISPLAY_BYPASS_KINDS: ReadonlySet<string> = new Set([
   "approval_request",
@@ -424,22 +427,18 @@ export class Session {
     meta?: EventMeta,
     clientToken?: string
   ): void {
-    if (conversationId !== undefined && this.detachedConversationIds.has(conversationId)) {
-      output.appendLine(`[${this.title}] [drop] detached conversation event: ${partial.kind}`);
+    const drop = conversationDrop(conversationId, this.detachedConversationIds, this.expectedConversationId);
+    if (drop === "detached") {
+      output.appendLine(dropLogLine(this.title, drop, partial.kind));
       return;
     }
-    const stale = Boolean(
-      conversationId &&
-        this.expectedConversationId &&
-        conversationId !== this.expectedConversationId
-    );
     const guardrailOnly = GUARDRAIL_ONLY_EVENT_KINDS.has(partial.kind);
     const commandsChanged = partial.kind === "commands_changed";
     let verdict: HydrationVerdict = "accepted";
     let stampedMeta = meta;
-    if (stale) {
+    if (drop === "stale") {
       verdict = "dropped-stale";
-      output.appendLine(`[${this.title}] [drop] stale event from old conversation: ${partial.kind}`);
+      output.appendLine(dropLogLine(this.title, drop, partial.kind));
     } else {
       const stamped = stampEventMeta(partial, meta, h.arrivalTimestamp, Date.now());
       if (stamped === undefined) {
@@ -591,9 +590,7 @@ export class Session {
           : {}),
       });
     }
-    return merged.length > RESUME_PREVIEW_MESSAGE_MAX
-      ? merged.slice(merged.length - RESUME_PREVIEW_MESSAGE_MAX)
-      : merged;
+    return capOldest(merged, RESUME_PREVIEW_MESSAGE_MAX).items;
   }
 
   private hydrationProjected(h: ResumeHydration): {
