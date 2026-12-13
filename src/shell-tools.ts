@@ -18,6 +18,8 @@ export function toolDialect(tool: string): ShellDialect {
 
 export const MAX_SCRIPT_NESTING = 64;
 
+export const FIND_EXEC_ACTIONS: ReadonlySet<string> = new Set(["-exec", "-execdir", "-ok", "-okdir"]);
+
 export interface ShellHeredoc { readonly body: string; readonly literal: boolean }
 export interface ShellBlock { readonly index: number; readonly body: string; readonly script: boolean }
 
@@ -245,6 +247,11 @@ function scan(source: string, start: number, dialect: ShellDialect, stop: ")" | 
     }
     word = ""; inWord = false; wordQuoted = false; wordStartQuoted = false; parts = []; calleeStart = 0;
   };
+  const substitute = (start: number, bodyStart: number, close: number): number => {
+    substitutions.push(source.slice(bodyStart, close));
+    word += source.slice(start, close + 1);
+    return close;
+  };
   const endSegment = (ended: ShellSeparator = ";") => {
     endWord();
     const listItems = new Map<string, string[]>();
@@ -363,17 +370,13 @@ function scan(source: string, start: number, dialect: ShellDialect, stop: ")" | 
         if (inner === "$" && source[end + 1] === "(") {
           const close = nested(source, end + 2, ")")?.end;
           if (close === undefined) { end = source.length; break; }
-          substitutions.push(source.slice(end + 2, close));
-          word += source.slice(end, close + 1);
-          end = close;
+          end = substitute(end, end + 2, close);
           continue;
         }
         if (posix && inner === "`") {
           const close = backtickEnd(source, end + 1);
           if (close < 0) { literalBackticks = true; word += inner; continue; }
-          substitutions.push(source.slice(end + 1, close));
-          word += source.slice(end, close + 1);
-          end = close;
+          end = substitute(end, end + 1, close);
           continue;
         }
         word += inner;
@@ -408,17 +411,15 @@ function scan(source: string, start: number, dialect: ShellDialect, stop: ")" | 
     if (!cmd && source[i + 1] === "(" && (ch === "$" || !inWord && (powershell && ch === "@" || posix && (ch === "<" || ch === ">")))) {
       const close = nested(source, i + 2, ")")?.end;
       if (close === undefined) { balanced = false; break; }
-      substitutions.push(source.slice(i + 2, close));
-      word += source.slice(i, close + 1);
-      inWord = true; i = close;
+      i = substitute(i, i + 2, close);
+      inWord = true;
       continue;
     }
     if (posix && ch === "`") {
       const close = backtickEnd(source, i + 1);
       if (close < 0) { literalBackticks = true; word += ch; inWord = true; continue; }
-      substitutions.push(source.slice(i + 1, close));
-      word += source.slice(i, close + 1);
-      inWord = true; i = close;
+      i = substitute(i, i + 1, close);
+      inWord = true;
       continue;
     }
     if (!cmd && ch === "{") {
@@ -479,8 +480,7 @@ function scan(source: string, start: number, dialect: ShellDialect, stop: ")" | 
           const args = [i, ...inner.commas].map((from, k, cuts) => source.slice(from + 1, cuts[k + 1] ?? inner.end).trim());
           calls.push({ word: words.length, callee: word.slice(calleeStart), args: args.length === 1 && args[0] === "" ? [] : args });
         }
-        substitutions.push(source.slice(i + 1, inner.end));
-        word += source.slice(i, inner.end + 1); inWord = true; i = inner.end;
+        i = substitute(i, i + 1, inner.end); inWord = true;
         continue;
       }
       endSegment("(");

@@ -39,6 +39,9 @@ const FIGURE_CLASS = "reply-figure";
 interface Flat { text: string; plain: boolean[] }
 interface Item { nodes: Inline; flat: Flat }
 
+const isInlineWrapper = (node: MdNode): node is Extract<MdNode, { type: "strong" | "em" | "del" | "link" }> =>
+  node.type === "strong" || node.type === "em" || node.type === "del" || node.type === "link";
+
 function flatten(nodes: Inline, flat: Flat = { text: "", plain: [] }): Flat {
   const add = (text: string, plain: boolean): void => {
     flat.text += text;
@@ -48,7 +51,7 @@ function flatten(nodes: Inline, flat: Flat = { text: "", plain: [] }): Flat {
     if (node.type === "text") add(node.value, true);
     else if (node.type === "code_inline") add(node.value, false);
     else if (node.type === "softbreak" || node.type === "hardbreak") add(" ", true);
-    else if (node.type === "strong" || node.type === "em" || node.type === "del" || node.type === "link") flatten(node.children, flat);
+    else if (isInlineWrapper(node)) flatten(node.children, flat);
   }
   return flat;
 }
@@ -70,7 +73,7 @@ function sliceInline(nodes: Inline, start: number, end: number): MdNode[] {
     const a = Math.max(start, from) - from;
     const b = Math.min(end, to) - from;
     if (node.type === "text" || node.type === "code_inline") out.push({ ...node, value: node.value.slice(a, b) });
-    else if (node.type === "strong" || node.type === "em" || node.type === "del" || node.type === "link") {
+    else if (isInlineWrapper(node)) {
       const children = sliceInline(node.children, a, b);
       if (children.length > 0) out.push({ ...node, children });
     } else out.push(node);

@@ -3,7 +3,8 @@ import type { AgentRunRecord, TokenUsage } from "./orchestration-external";
 import { orchestrationVariants, type ExternalRow, type OrchestrationRow } from "./orchestration-roster";
 import type { ClaudeConversation, ClaudeHostOptions } from "./claudeHost";
 import type { RosterEvidence } from "./roster-evidence";
-import { isObjectRecord } from "./object-record";
+import { isExactObjectRecord, isObjectRecord } from "./object-record";
+import { isNonNegativeNumber } from "./number-guards";
 
 export interface OrchestrationView {
   roster: {
@@ -44,7 +45,7 @@ const metadata = isRunMetadata;
 function observed(value: unknown): string | null { return metadata(value) ? value : null; }
 
 function usageView(usage: TokenUsage | undefined): TokenUsage | null {
-  const entries = Object.entries(usage ?? {}).filter(([key, value]) => USAGE_KEYS.includes(key) && finite(value));
+  const entries = Object.entries(usage ?? {}).filter(([key, value]) => USAGE_KEYS.includes(key) && isNonNegativeNumber(value));
   return entries.length > 0 ? Object.fromEntries(entries) : null;
 }
 
@@ -72,23 +73,18 @@ export function projectOrchestrationView(
   };
 }
 
-function object(value: unknown, keys: string[]): value is Record<string, unknown> {
-  return isObjectRecord(value)
-    && Object.keys(value).length === keys.length && Object.keys(value).every((key) => keys.includes(key));
-}
-function finite(value: unknown): value is number { return typeof value === "number" && Number.isFinite(value) && value >= 0; }
 function isoTimestampShape(value: unknown): boolean {
   return typeof value === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value) && Number.isFinite(Date.parse(value));
 }
 function nullableMetadata(value: unknown): boolean { return value === null || metadata(value); }
 function usageShape(value: unknown): boolean {
   return value === null || (isObjectRecord(value)
-    && Object.entries(value).length > 0 && Object.entries(value).every(([key, count]) => USAGE_KEYS.includes(key) && finite(count)));
+    && Object.entries(value).length > 0 && Object.entries(value).every(([key, count]) => USAGE_KEYS.includes(key) && isNonNegativeNumber(count)));
 }
 function executor(value: unknown): boolean { return isExternalExecutorId(value); }
 
 export function isOrchestrationView(value: unknown): value is OrchestrationView {
-  if (!object(value, ["roster", "settingsChanged", "agents"])) return false;
+  if (!isExactObjectRecord(value, ["roster", "settingsChanged", "agents"])) return false;
   return (
     typeof value.settingsChanged === "boolean" &&
     isOrchestrationRosterView(value.roster) &&
@@ -119,7 +115,7 @@ export class OrchestrationViewPublisher {
 }
 
 function isOrchestrationRosterView(value: unknown): boolean {
-  if (!object(value, ["agents", "external"])) return false;
+  if (!isExactObjectRecord(value, ["agents", "external"])) return false;
   return (
     Array.isArray(value.agents) &&
     value.agents.every(isOrchestrationRosterAgent) &&
@@ -129,7 +125,7 @@ function isOrchestrationRosterView(value: unknown): boolean {
 }
 
 function isOrchestrationRosterAgent(value: unknown): boolean {
-  if (!object(value, ["role", "agentKey", "model", "effort", "efforts"])) return false;
+  if (!isExactObjectRecord(value, ["role", "agentKey", "model", "effort", "efforts"])) return false;
   return (
     metadata(value.role) &&
     Array.isArray(value.efforts) &&
@@ -142,7 +138,7 @@ function isOrchestrationRosterAgent(value: unknown): boolean {
 }
 
 function isOrchestrationRosterExternal(value: unknown): boolean {
-  if (!object(value, ["role", "executor", "model", "effort"])) return false;
+  if (!isExactObjectRecord(value, ["role", "executor", "model", "effort"])) return false;
   return (
     metadata(value.role) &&
     executor(value.executor) &&
@@ -152,7 +148,7 @@ function isOrchestrationRosterExternal(value: unknown): boolean {
 }
 
 function isOrchestrationAgentView(value: unknown): boolean {
-  if (!object(value, ["agentId", "role", "agentType", "model", "effort", "firstSeenAt", "lastActivityAt", "usage"])) return false;
+  if (!isExactObjectRecord(value, ["agentId", "role", "agentType", "model", "effort", "firstSeenAt", "lastActivityAt", "usage"])) return false;
   return (
     metadata(value.agentId) &&
     nullableMetadata(value.role) &&

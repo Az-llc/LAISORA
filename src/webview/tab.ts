@@ -47,7 +47,7 @@ import { pastRecordAction, type ShownConversationRecord } from "../event-window"
 import * as l10n from "@vscode/l10n";
 import { inputEl, logsEl, tabbarEl, usagePanelEl, sessionActionsEl, vscode } from "./dom";
 import { closeGlyphButton } from "./close-button";
-import { approvalCardTone, approvalRefSuffix, approvalTitle, approvalVerdict, approvalVerdictLabel, approvalVerdictTone, buildApprovalBody, buildRestoredApprovalCard } from "./approval";
+import { approvalCardTone, approvalRefSuffix, approvalTitle, approvalVerdict, approvalVerdictLabel, approvalVerdictTone, buildApprovalActions, buildApprovalBody, buildRawJsonDetails, buildRestoredApprovalCard } from "./approval";
 import { buildElicitationCard, enableElicitationOpen } from "./elicitation-form";
 import { approvalDraftOf, dropApprovalDrafts, saveApprovalDraft, type AskQuestionDraft } from "./approval-drafts";
 import { clock, clockRange, formatDuration, monthDayClock, toolSummary } from "./format";
@@ -61,7 +61,7 @@ import { composerLockOf } from "./composer-action";
 import { askQualityCheckEnabled, editSummaryEnabled, onEditSummaryChange, onWaitNotifyChange, waitNotifyEnabled } from "./menu";
 import { PUSH_NOTIFICATION_TOOL, foldWakeVisibility, waitNotifyLine, wakeLineAfterCall, wakeTurnHidden, type WakeLine, type WakeVisibility } from "../wait-notify";
 import { aggregateTurnEdits, buildEditSummaryCard, type TurnFileEdit } from "./edit-summary-card";
-import { askStateLookup, createYouItems, encodeAskDismissal, encodeAskResolution, youAnchor, type AskIdentity, type AskResolutionRecord, type AskStateKey, type YouItemsReader } from "./you-items";
+import { approvalItemId, askStateLookup, createYouItems, encodeAskDismissal, encodeAskResolution, youAnchor, type AskIdentity, type AskResolutionRecord, type AskStateKey, type YouItemsReader } from "./you-items";
 import { findCommitBoundary, joinRecordTexts, prependRecordParts, recordSeparator, withoutRetracted, type RecordTextPart } from "../commit-boundary";
 import { SEG_TAIL_CLASS, breaksParagraph, cardHome, compareTurnOrder, editSummaryPlace, labelPendingParts, legacyAskKeys, locateInParts, mergedParagraph, paragraphKey, paragraphText, prependTurnLayout, turnLabelModel, type ModelMark, type TurnItem, type TurnOrder, type TurnParagraph } from "./turn-layout";
 import { isConvMessageEvent, isConvRenderableEvent, permissionDeniedTarget } from "../conv-renderable";
@@ -69,7 +69,7 @@ import { writesLostNotices, type WritesLostNotice } from "../session-writes-lost
 import { CONFIG_FILE_INVALID, type InvalidConfigOpenTarget, type InvalidConfigShown } from "../invalid-config-file";
 import { accountErrorText, claudeAiSignInExpired, type AccountAuthSource } from "../account-error";
 import { isFailedToolResult, taskNotificationOutcome, taskNotificationTerminal } from "../tool-result-signals";
-import { MARKS } from "./marks";
+import { FAILURE_GLYPH, MARKS, failureMark } from "./marks";
 import {
   applyActivityEvent,
   backgroundActivityFromSnapshot,
@@ -104,7 +104,9 @@ import {
   swapPreservingConvView,
   refreshComposer,
 } from "./main";
-import { buttonElement, element, flashClass, labelledElement, liveStatus } from "./element";
+import { buttonElement, element, flashClass, labelledElement, liveStatus, setTitleAndAriaLabel } from "./element";
+import { setRovingState } from "./segmented-keys";
+import { setNewest } from "../evict-oldest";
 import { tabPanel, viewPanelId, viewTabId, type ViewPane } from "./view-pane";
 
 export function requestIsOpen(id: string, latest: string | undefined, overrides: ReadonlyMap<string, boolean>): boolean {
@@ -225,7 +227,7 @@ function setHandoffDetailFailed(body: HTMLElement, retry: () => void): void {
     retry();
   };
   body.appendChild(handoffNode("div", "handoff-detail-state",
-    handoffNode("span", "handoff-detail-failed", handoffNode("span", "handoff-detail-failed-mark", "✗"), " ", HANDOFF_DETAIL_UNAVAILABLE),
+    handoffNode("span", "handoff-detail-failed", handoffNode("span", "handoff-detail-failed-mark", FAILURE_GLYPH), " ", HANDOFF_DETAIL_UNAVAILABLE),
     retryBtn));
 }
 
@@ -364,8 +366,7 @@ function drainImageLoadQueue(): void {
       try {
         ref = JSON.parse(refStr);
       } catch {
-        slot.dataset.imageState = "error";
-        slot.textContent = l10n.t("Could not load the image");
+        markImageSlotFailed(slot);
         continue;
       }
       slot.dataset.imageState = "loading";
@@ -393,6 +394,27 @@ export function scheduleImageLoads(tab: Tab): void {
   });
 }
 
+function userImage(mediaType: ImageAttachment["mediaType"], data: string): HTMLImageElement {
+  const img = document.createElement("img");
+  img.className = "user-image";
+  img.src = `data:${mediaType};base64,${data}`;
+  img.alt = l10n.t("Attached image");
+  return img;
+}
+
+function appendInlineImages(block: HTMLElement, tabId: string, images: readonly ImageAttachment[] | undefined): void {
+  for (const im of images ?? []) {
+    const img = userImage(im.mediaType, im.data);
+    attachLightboxHandlers(img, tabId, { inline: im });
+    block.appendChild(img);
+  }
+}
+
+function markImageSlotFailed(slot: HTMLElement): void {
+  slot.dataset.imageState = "error";
+  slot.textContent = l10n.t("Could not load the image");
+}
+
 export function handleSessionImageResult(
   tabId: string,
   requestId: string,
@@ -402,10 +424,7 @@ export function handleSessionImageResult(
   if (!inFlightImageJob || inFlightImageJob.requestId !== requestId) return;
   const { slot, ref } = inFlightImageJob;
   inFlightImageJob = null;
-  const img = document.createElement("img");
-  img.className = "user-image";
-  img.src = `data:${mediaType};base64,${data}`;
-  img.alt = l10n.t("Attached image");
+  const img = userImage(mediaType, data);
   img.dataset.imageRef = JSON.stringify(ref);
   attachLightboxHandlers(img, tabId, { ref });
   const place = (): void => {
@@ -419,8 +438,7 @@ export function handleSessionImageError(requestId: string): void {
   if (!inFlightImageJob || inFlightImageJob.requestId !== requestId) return;
   const { slot } = inFlightImageJob;
   inFlightImageJob = null;
-  slot.dataset.imageState = "error";
-  slot.textContent = l10n.t("Could not load the image");
+  markImageSlotFailed(slot);
   drainImageLoadQueue();
 }
 
@@ -606,15 +624,68 @@ interface ClippedPastMessage {
   loading: Promise<boolean> | null;
 }
 
+function pastBlock(className: string): HTMLDivElement {
+  const div = document.createElement("div");
+  div.className = className;
+  div.dataset.convPast = "1";
+  return div;
+}
+
+function workStatsText(
+  totals: { failCount: number; childFailCount: number; elapsedMs: number },
+  head = ""
+): { failed: number; text: string } {
+  const failed = totals.failCount + totals.childFailCount;
+  let text = head;
+  if (failed > 0) text += (text ? " " : "") + `${FAILURE_GLYPH}${failed}`;
+  if (totals.elapsedMs > 0) text += (text ? " · " : "") + formatDuration(totals.elapsedMs);
+  return { failed, text };
+}
+
+function turnSegSelector(turnId: string): string {
+  return `.block.assistant-turn[data-turn-id="${CSS.escape(turnId)}"] > .assistant-seg`;
+}
+
+function restoreFailedText(original: string): string {
+  return l10n.t("Could not restore the original model {0}. Please switch the model manually.", original);
+}
+
+function pastMessageBlock(role: "user" | "assistant" | "system"): HTMLDivElement {
+  return pastBlock(role === "system" ? "block system" : role === "user" ? "block user replayed" : "block assistant replayed");
+}
+
+function pastApprovalCard(approval: RestoredApprovalCard, tabId: string): HTMLElement {
+  const card = buildRestoredApprovalCard(approval, tabId);
+  card.dataset.convPast = "1";
+  return card;
+}
+
 function messageLoadError(): HTMLSpanElement {
   const error = document.createElement("span");
   error.className = "conv-clipped-error";
   error.setAttribute("role", "alert");
-  const mark = document.createElement("span");
-  mark.className = "l-failure";
-  mark.textContent = "✗ ";
-  error.append(mark, l10n.t("Could not load the rest of this message."));
+  error.append(failureMark(), l10n.t("Could not load the rest of this message."));
   return error;
+}
+
+export function closeTabAction(tabId: string, title: string): { label: string; run: () => void } {
+  return { label: l10n.t("Close {0}", title), run: () => vscode.postMessage({ type: "closeTab", tabId }) };
+}
+
+function setToolMeta(rowSummary: Element, text: string): void {
+  let metaEl = rowSummary.querySelector<HTMLElement>(".tool-meta");
+  if (!metaEl) {
+    metaEl = document.createElement("span");
+    metaEl.className = "tool-meta";
+    rowSummary.insertBefore(metaEl, rowSummary.querySelector(".tool-elapsed"));
+  }
+  metaEl.textContent = text;
+}
+
+function scrollFlashBelowSticky(target: HTMLElement, stickyHeight: number): void {
+  target.style.scrollMarginTop = `${Math.ceil(stickyHeight) + 8}px`;
+  target.scrollIntoView({ block: "start" });
+  flashClass(target, "flash", TARGET_FLASH_MS);
 }
 
 function unconfirmedStaleText(): string {
@@ -681,8 +752,7 @@ function fillInvalidConfigBlock(block: HTMLElement, ev: Extract<NormalizedEvent,
     row.textContent = line;
     block.append(row);
   }
-  const actions = document.createElement("div");
-  actions.className = "approval-actions";
+  const actions = buildApprovalActions();
   const open = (label: string, file: InvalidConfigOpenTarget, primary: boolean): void => {
     const button = document.createElement("button");
     button.type = "button";
@@ -870,7 +940,7 @@ function buildSegParts(seg: HTMLElement): { committed: HTMLElement; tail: HTMLEl
   return { committed, tail };
 }
 
-const TOOL_STATUS_GLYPH: Record<WorkRowData["status"], string> = { running: "", done: "✓", failed: "✗", stale: "⏸" };
+const TOOL_STATUS_GLYPH: Record<WorkRowData["status"], string> = { running: "", done: "✓", failed: FAILURE_GLYPH, stale: "⏸" };
 function setTextIfChanged(el: HTMLElement, text: string): void {
   if (el.textContent !== text) el.textContent = text;
 }
@@ -932,6 +1002,25 @@ type InsertedTurn = boolean | "laisora";
 
 type EditTurnEnd = { kind: "live" } | { kind: "after"; el: HTMLElement };
 const EDIT_TURN_ENDS_MAX = 512;
+
+function* hitsInVisibleLogs(port: DOMRect, headEl: HTMLElement): Generator<Element> {
+  const top = Math.max(port.top, headEl.getBoundingClientRect().bottom);
+  const bottom = Math.min(port.bottom, window.innerHeight);
+  const left = Math.max(port.left, 0);
+  const right = Math.min(port.right, window.innerWidth);
+  if (bottom <= top || right <= left) return;
+  const inset = Math.min(12, (right - left) / 2);
+  const xs = [left + inset, left + (right - left) / 2, right - inset];
+  for (let y = top + 2; y < bottom; y += 16) {
+    for (const x of xs) yield* document.elementsFromPoint(x, y);
+  }
+}
+
+const PAST_FAILURES_MAX = 5;
+
+function notePastFailure(failures: string[], detail: string): void {
+  if (failures.length < PAST_FAILURES_MAX) failures.push(detail);
+}
 
 export class Tab {
   private youStoreValue?: ReturnType<typeof createYouItems>;
@@ -1041,9 +1130,13 @@ export class Tab {
   private askCountersScheduled = false;
 
   private observeYouEvent(ev: NormalizedEvent): void {
+    this.observeYouRecord(ev);
+    if (ev.kind === "assistant_text_delta") this.askReplyEvents.set(ev.turnId, ev);
+  }
+
+  private observeYouRecord(ev: NormalizedEvent): void {
     this.youStore.observe(ev);
     if (ev.kind === "user_message" || (ev.kind === "replayed_message" && ev.role === "user")) this.persistAskResolutions();
-    if (ev.kind === "assistant_text_delta") this.askReplyEvents.set(ev.turnId, ev);
   }
 
   private readonly askChoiceLines = new Map<string, string>();
@@ -1403,9 +1496,13 @@ export class Tab {
     }
   }
 
+  private agentStateOf(toolUseId: string): WorkAgentStateView | undefined {
+    return this.agentStates.get(toolUseId) ?? this.pastAgentStates.get(toolUseId);
+  }
+
   private agentTodoLabel(data: WorkRowData): HTMLElement | undefined {
     if (!todoLinkHub()) return undefined;
-    const state = this.agentStates.get(data.toolUseId) ?? this.pastAgentStates.get(data.toolUseId);
+    const state = this.agentStateOf(data.toolUseId);
     return todoAgentLabel(this.tabId, data.summaryText, (state?.status ?? data.status) === "running") ?? undefined;
   }
 
@@ -1434,10 +1531,14 @@ export class Tab {
     }
     if (ev.turnId !== null && !this.turnFirstBreaks.has(ev.turnId)) this.turnFirstBreaks.set(ev.turnId, breaksParagraph(item));
     if (breaksParagraph(item) && ev.turnId !== null && ev.turnId === this.currentTurnId) this.endAssistantBlock();
-    const anchor = document.createComment("");
-    this.cardAnchors.set(ev.toolUseId, anchor);
-    this.liveTurnFrame(ev.turnId).appendChild(anchor);
+    this.liveTurnFrame(ev.turnId).appendChild(this.createCardAnchor(ev.toolUseId));
     this.placeTodoCard(card, key);
+  }
+
+  private createCardAnchor(toolUseId: string): Comment {
+    const anchor = document.createComment("");
+    this.cardAnchors.set(toolUseId, anchor);
+    return anchor;
   }
 
   private applyPendingTodoFinish(toolUseId: string): void {
@@ -1475,8 +1576,8 @@ export class Tab {
     if (frame !== null && this.frameEmpty(frame)) this.dropFrame(frame);
   }
 
-  private frameEmpty(frame: HTMLElement): boolean {
-    return frame.matches(".block.assistant-turn") && frame.querySelector(":scope > :not(.turn-label)") === null;
+  private frameEmpty(frame: HTMLElement, alsoIgnored = ""): boolean {
+    return frame.matches(".block.assistant-turn") && frame.querySelector(`:scope > :not(.turn-label)${alsoIgnored}`) === null;
   }
 
   private dropFrame(frame: HTMLElement): void {
@@ -1578,9 +1679,7 @@ export class Tab {
     const card = ev.taskNotification === undefined ? this.todoToolCards.get(ev.toolUseId) : undefined;
     if (!card) {
       if (ev.taskNotification !== undefined) return;
-      this.pendingTodoFinishes.delete(ev.toolUseId);
-      this.pendingTodoFinishes.set(ev.toolUseId, ev);
-      if (this.pendingTodoFinishes.size > ORPHAN_FINISH_MAX) this.pendingTodoFinishes.delete(this.pendingTodoFinishes.keys().next().value!);
+      setNewest(this.pendingTodoFinishes, ev.toolUseId, ev, ORPHAN_FINISH_MAX);
       return;
     }
     const failed = isFailedToolResult(ev);
@@ -1615,17 +1714,15 @@ export class Tab {
       }
       return;
     }
-    if (this.handoffClearTimer !== null) {
-      clearTimeout(this.handoffClearTimer);
-      this.handoffClearTimer = null;
-    }
+    this.stopHandoffClearTimer();
     const terminal = msg.state === "failed";
     const failed = terminal && !cancelled;
     this.handoffCancelledNotice = cancelled;
     this.handoffRunId = terminal ? null : msg.runId;
-    this.setHandoffStatusKind(failed ? "failed" : cancelled ? "cancelled" : "running");
-    this.handoffStatusEl.setAttribute("role", failed ? "alert" : "status");
-    this.handoffStatusIconEl.replaceChildren(terminal ? document.createTextNode(failed ? "✗" : "◼") : createLoader());
+    this.showHandoffStatusKind(
+      failed ? "failed" : cancelled ? "cancelled" : "running",
+      terminal ? document.createTextNode(failed ? FAILURE_GLYPH : "◼") : createLoader()
+    );
     if (failed) {
       const detail = typeof msg.detail === "string" && msg.detail.length > 0
         ? l10n.t("Reason: {0}", msg.detail)
@@ -1644,11 +1741,7 @@ export class Tab {
       this.handoffStatusTextEl.textContent = handoffRunningText(msg);
       if (msg.auto !== undefined) this.handoffStatusSubEl.appendChild(handoffNode("div", "handoff-status-auto", handoffAutoStartText(msg.auto)));
     }
-    this.handoffCancelEl.classList.toggle("hidden", terminal);
-    this.handoffCancelEl.onclick = terminal
-      ? null
-      : () => vscode.postMessage({ type: "cancelHandoff", tabId: this.tabId, runId: msg.runId });
-    this.handoffStatusEl.classList.remove("hidden");
+    this.revealHandoffStatus(terminal ? null : () => vscode.postMessage({ type: "cancelHandoff", tabId: this.tabId, runId: msg.runId }));
     if (!terminal && msg.phase === "compacting" && (msg.progress?.heartbeats ?? 0) > 0) {
       this.showHandoffPlayful(this.nextHandoffPlayful(), true);
       this.armHandoffQuiet();
@@ -1656,16 +1749,37 @@ export class Tab {
       this.endHandoffPlayful();
     }
     if (failed) {
-      this.endHandoffPlayful();
-      this.noteHandoffEnded(msg.runId);
-      this.handoffClearTimer = setTimeout(() => this.clearHandoffStatus(), HANDOFF_FAILURE_VISIBLE_MS);
+      this.endHandoffRun(msg.runId, () => this.clearHandoffStatus(), HANDOFF_FAILURE_VISIBLE_MS);
       this.flagConvAttention();
     }
     if (cancelled) {
-      this.endHandoffPlayful();
-      this.noteHandoffEnded(msg.runId);
-      this.handoffClearTimer = setTimeout(() => this.clearCancelledHandoffNotice(), HANDOFF_CANCEL_VISIBLE_MS);
+      this.endHandoffRun(msg.runId, () => this.clearCancelledHandoffNotice(), HANDOFF_CANCEL_VISIBLE_MS);
     }
+  }
+
+  private endHandoffRun(runId: string, clear: () => void, visibleMs: number): void {
+    this.endHandoffPlayful();
+    this.noteHandoffEnded(runId);
+    this.handoffClearTimer = setTimeout(clear, visibleMs);
+  }
+
+  private stopHandoffClearTimer(): void {
+    if (this.handoffClearTimer !== null) {
+      clearTimeout(this.handoffClearTimer);
+      this.handoffClearTimer = null;
+    }
+  }
+
+  private showHandoffStatusKind(kind: "running" | "failed" | "cancelled" | "done", icon: Node): void {
+    this.setHandoffStatusKind(kind);
+    this.handoffStatusEl.setAttribute("role", kind === "failed" ? "alert" : "status");
+    this.handoffStatusIconEl.replaceChildren(icon);
+  }
+
+  private revealHandoffStatus(onCancel: (() => void) | null): void {
+    this.handoffCancelEl.classList.toggle("hidden", onCancel === null);
+    this.handoffCancelEl.onclick = onCancel;
+    this.handoffStatusEl.classList.remove("hidden");
   }
 
   private setHandoffStatusKind(kind: "running" | "failed" | "cancelled" | "done" | null): void {
@@ -1690,23 +1804,16 @@ export class Tab {
   }
 
   private showHandoffDoneNotice(fork: { tabId: string; title: string }): void {
-    if (this.handoffClearTimer !== null) {
-      clearTimeout(this.handoffClearTimer);
-      this.handoffClearTimer = null;
-    }
+    this.stopHandoffClearTimer();
     this.handoffRunId = null;
     this.endHandoffPlayful();
     this.handoffCancelledNotice = true;
-    this.setHandoffStatusKind("done");
-    this.handoffStatusEl.setAttribute("role", "status");
-    this.handoffStatusIconEl.replaceChildren(document.createTextNode("✓"));
+    this.showHandoffStatusKind("done", document.createTextNode("✓"));
     const open = handoffNode("button", "handoff-status-link", `${l10n.t("Open new tab")} ${MARKS.go}`) as HTMLButtonElement;
     open.type = "button";
     open.onclick = () => setActiveTab(fork.tabId);
     this.writeHandoffStatusText(l10n.t("Handed off"), l10n.t("New tab \"{0}\"", fork.title), document.createTextNode(" "), open);
-    this.handoffCancelEl.classList.add("hidden");
-    this.handoffCancelEl.onclick = null;
-    this.handoffStatusEl.classList.remove("hidden");
+    this.revealHandoffStatus(null);
     this.handoffClearTimer = setTimeout(() => this.clearCancelledHandoffNotice(), HANDOFF_CANCEL_VISIBLE_MS);
   }
 
@@ -1825,10 +1932,7 @@ export class Tab {
   }
 
   private clearHandoffStatus(): void {
-    if (this.handoffClearTimer !== null) {
-      clearTimeout(this.handoffClearTimer);
-      this.handoffClearTimer = null;
-    }
+    this.stopHandoffClearTimer();
     this.endHandoffPlayful();
     this.handoffRunId = null;
     this.handoffCancelledNotice = false;
@@ -1941,7 +2045,7 @@ export class Tab {
     const outcome = fallbackNoticeOutcome(this.modelFallback, ev);
     if (outcome === "resolved") return undefined;
     const original = this.modelLabel(fallbackNoticeOriginal(this.modelFallback, ev));
-    return outcome === "failed" ? l10n.t("Could not restore the original model {0}. Please switch the model manually.", original)
+    return outcome === "failed" ? restoreFailedText(original)
       : outcome === "pending" ? l10n.t("{0} will be restored automatically when this turn ends.", original)
         : l10n.t("The original model was {0}. Switch the model manually if needed.", original);
   }
@@ -1950,7 +2054,7 @@ export class Tab {
     const original = this.modelLabel(ev.originalModel);
     return ev.outcome === "applied" ? l10n.t("Restored the original model {0} automatically.", original)
       : ev.outcome === "deferred" ? l10n.t("The conversation will start on the original model {0} next time.", original)
-        : ev.outcome === "failed" ? l10n.t("Could not restore the original model {0}. Please switch the model manually.", original)
+        : ev.outcome === "failed" ? restoreFailedText(original)
           : l10n.t("Your model selection replaced the fallback model.");
   }
 
@@ -2227,10 +2331,11 @@ export class Tab {
     dot.className = "tab-dot";
     const close = document.createElement("button");
     close.className = "tab-close";
-    closeGlyphButton(close, l10n.t("Close tab"), l10n.t("Close {0}", title));
+    const closeAction = closeTabAction(this.tabId, title);
+    closeGlyphButton(close, l10n.t("Close tab"), closeAction.label);
     close.onclick = (e) => {
       e.stopPropagation();
-      vscode.postMessage({ type: "closeTab", tabId: this.tabId });
+      closeAction.run();
     };
     this.todoTabDotEl.className = "todo-dot tab-todo-dot";
     this.todoTabDotEl.setAttribute("aria-hidden", "true");
@@ -2449,8 +2554,7 @@ export class Tab {
     if (this.tabBtn !== undefined) this.updateStrip();
     for (const [pane, btn] of Object.entries(this.viewTabs)) {
       btn.classList.toggle("active", pane === selected);
-      btn.setAttribute("aria-selected", String(pane === selected));
-      btn.tabIndex = pane === selected ? 0 : -1;
+      setRovingState(btn, "aria-selected", pane === selected);
     }
     if (moveFocus && activeTabId === this.tabId) {
       const btn = this.viewTabs[selected];
@@ -2582,7 +2686,7 @@ export class Tab {
     if (mode !== this.viewMode) {
       if (activeTabId === this.tabId) {
         this.scrollPos[this.viewMode] = logsEl.scrollTop;
-        this.knownAnchor[this.viewMode] = this.atBottom[this.viewMode] ? undefined : this.measureAnchor(this.viewMode);
+        this.recordKnownAnchor();
         this.anchorMeasuredTop = undefined;
         this.measureReadingRow();
       }
@@ -2624,10 +2728,7 @@ export class Tab {
       details.open = true;
       details = details.parentElement?.closest("details") ?? null;
     }
-    const stickyHeight = this.headEl.getBoundingClientRect().height + (this.workEl.querySelector(".wl-head")?.getBoundingClientRect().height ?? 0);
-    target.style.scrollMarginTop = `${Math.ceil(stickyHeight) + 8}px`;
-    target.scrollIntoView({ block: "start" });
-    flashClass(target, "flash", TARGET_FLASH_MS);
+    scrollFlashBelowSticky(target, this.headEl.getBoundingClientRect().height + (this.workEl.querySelector(".wl-head")?.getBoundingClientRect().height ?? 0));
     target.querySelector<HTMLElement>("summary")?.focus();
     this.atBottom.work = false;
     this.scrollPos.work = logsEl.scrollTop;
@@ -2680,9 +2781,7 @@ export class Tab {
       details.open = true;
       details = details.parentElement?.closest("details") ?? null;
     }
-    target.style.scrollMarginTop = `${Math.ceil(this.headEl.getBoundingClientRect().height) + 8}px`;
-    target.scrollIntoView({ block: "start" });
-    flashClass(target, "flash", TARGET_FLASH_MS);
+    scrollFlashBelowSticky(target, this.headEl.getBoundingClientRect().height);
     target.tabIndex = -1;
     target.focus({ preventScroll: true });
     this.leaveConvBottom();
@@ -2696,10 +2795,7 @@ export class Tab {
     const target = this.convEl.querySelector<HTMLElement>(`[data-turn-id="${CSS.escape(turnId)}"]`);
     if (target === null) return;
     if (this.viewMode !== "conv") this.setViewMode("conv");
-    const stickyHeight = this.headEl.getBoundingClientRect().height;
-    target.style.scrollMarginTop = `${Math.ceil(stickyHeight) + 8}px`;
-    target.scrollIntoView({ block: "start" });
-    flashClass(target, "flash", TARGET_FLASH_MS);
+    scrollFlashBelowSticky(target, this.headEl.getBoundingClientRect().height);
     this.leaveConvBottom();
   }
 
@@ -2750,28 +2846,15 @@ export class Tab {
       element: () => logsEl,
       setHold: (hold) => {
         this.graphHold = hold;
-        if (hold && this.workView === "graph") this.atBottom.work = false;
+        if (this.holdsWorkScroll()) this.atBottom.work = false;
       },
     };
   }
 
   private topVisibleToolRow(): HTMLElement | null {
-    const port = logsEl.getBoundingClientRect();
-    const top = Math.max(port.top, this.headEl.getBoundingClientRect().bottom);
-    const bottom = Math.min(port.bottom, window.innerHeight);
-    const left = Math.max(port.left, 0);
-    const right = Math.min(port.right, window.innerWidth);
-    if (bottom <= top || right <= left) return null;
-
-    const inset = Math.min(12, (right - left) / 2);
-    const xs = [left + inset, left + (right - left) / 2, right - inset];
-    for (let y = top + 2; y < bottom; y += 16) {
-      for (const x of xs) {
-        for (const hit of document.elementsFromPoint(x, y)) {
-          const row = hit.closest<HTMLElement>(".tool-row");
-          if (row !== null && this.workEl.contains(row)) return row;
-        }
-      }
+    for (const hit of hitsInVisibleLogs(logsEl.getBoundingClientRect(), this.headEl)) {
+      const row = hit.closest<HTMLElement>(".tool-row");
+      if (row !== null && this.workEl.contains(row)) return row;
     }
     return null;
   }
@@ -2796,10 +2879,7 @@ export class Tab {
     if (index < 0) return;
     const target = blocks[index];
     this.convCursorEl = target;
-    const stickyHeight = this.headEl.getBoundingClientRect().height;
-    target.style.scrollMarginTop = `${Math.ceil(stickyHeight) + 8}px`;
-    target.scrollIntoView({ block: "start" });
-    flashClass(target, "flash", TARGET_FLASH_MS);
+    scrollFlashBelowSticky(target, this.headEl.getBoundingClientRect().height);
     this.leaveConvBottom();
   }
 
@@ -3181,32 +3261,21 @@ export class Tab {
     if (mode === "work" && this.workView !== "log") return undefined;
     const root = mode === "conv" ? this.convEl : this.workEl;
     const port = logsEl.getBoundingClientRect();
-    const top = Math.max(port.top, this.headEl.getBoundingClientRect().bottom);
-    const bottom = Math.min(port.bottom, window.innerHeight);
-    const left = Math.max(port.left, 0);
-    const right = Math.min(port.right, window.innerWidth);
-    if (bottom <= top || right <= left) return undefined;
     const selector = this.anchorSelector(mode);
-    const inset = Math.min(12, (right - left) / 2);
-    const xs = [left + inset, left + (right - left) / 2, right - inset];
-    for (let y = top + 2; y < bottom; y += 16) {
-      for (const x of xs) {
-        for (const hit of document.elementsFromPoint(x, y)) {
-          const row = hit.closest<HTMLElement>(selector);
-          if (row === null || !root.contains(row)) continue;
-          const offset = row.getBoundingClientRect().top - port.top;
-          const uuid = row.dataset.msgUuid;
-          if (mode === "conv" && uuid !== undefined && uuid.length > 0) return { attr: "msgUuid", id: uuid, ordinal: 0, offset };
-          const toolUseId = row.dataset.toolUseId;
-          if (mode === "work" && toolUseId !== undefined && toolUseId.length > 0) return { attr: "toolUseId", id: toolUseId, ordinal: 0, offset };
-          const turnId = row.dataset.turnId;
-          if (turnId === undefined || turnId.length === 0) continue;
-          const user = mode === "conv" ? row.classList.contains("user") : undefined;
-          const same = Array.from(root.querySelectorAll<HTMLElement>(this.anchorSelector(mode, "turnId", turnId)))
-            .filter((el) => user === undefined || el.classList.contains("user") === user);
-          return { attr: "turnId", id: turnId, ...(user === undefined ? {} : { user }), ordinal: Math.max(0, same.indexOf(row)), offset };
-        }
-      }
+    for (const hit of hitsInVisibleLogs(port, this.headEl)) {
+      const row = hit.closest<HTMLElement>(selector);
+      if (row === null || !root.contains(row)) continue;
+      const offset = row.getBoundingClientRect().top - port.top;
+      const uuid = row.dataset.msgUuid;
+      if (mode === "conv" && uuid !== undefined && uuid.length > 0) return { attr: "msgUuid", id: uuid, ordinal: 0, offset };
+      const toolUseId = row.dataset.toolUseId;
+      if (mode === "work" && toolUseId !== undefined && toolUseId.length > 0) return { attr: "toolUseId", id: toolUseId, ordinal: 0, offset };
+      const turnId = row.dataset.turnId;
+      if (turnId === undefined || turnId.length === 0) continue;
+      const user = mode === "conv" ? row.classList.contains("user") : undefined;
+      const same = Array.from(root.querySelectorAll<HTMLElement>(this.anchorSelector(mode, "turnId", turnId)))
+        .filter((el) => user === undefined || el.classList.contains("user") === user);
+      return { attr: "turnId", id: turnId, ...(user === undefined ? {} : { user }), ordinal: Math.max(0, same.indexOf(row)), offset };
     }
     return undefined;
   }
@@ -3271,10 +3340,14 @@ export class Tab {
 
   noteLeavingScroll(): void {
     this.awaitedAnchor = undefined;
-    this.knownAnchor[this.viewMode] = this.atBottom[this.viewMode] ? undefined : this.measureAnchor(this.viewMode);
+    this.recordKnownAnchor();
     this.measureReadingRow();
     this.anchorMeasuredTop = undefined;
     this.scrollRestored = false;
+  }
+
+  private recordKnownAnchor(): void {
+    this.knownAnchor[this.viewMode] = this.atBottom[this.viewMode] ? undefined : this.measureAnchor(this.viewMode);
   }
 
   realignScrollAnchor(mode: ViewMode): void {
@@ -3370,15 +3443,7 @@ export class Tab {
         const rowSummary = row.querySelector("summary");
         if (rowSummary) {
           if (data.elapsedLabel === undefined) rowSummary.querySelector(".tool-elapsed")?.remove();
-          let metaEl = rowSummary.querySelector<HTMLElement>(".tool-meta");
-          if (!metaEl) {
-            metaEl = document.createElement("span");
-            metaEl.className = "tool-meta";
-            const elapsed = rowSummary.querySelector(".tool-elapsed");
-            if (elapsed) rowSummary.insertBefore(metaEl, elapsed);
-            else rowSummary.appendChild(metaEl);
-          }
-          metaEl.textContent = unconfirmedStaleText();
+          setToolMeta(rowSummary, unconfirmedStaleText());
         }
       }
       const agent = this.agentCards.get(toolUseId);
@@ -3390,7 +3455,7 @@ export class Tab {
   }
 
   private fillSegmentSummary(summaryEl: HTMLElement, totals: WorkSegmentView, lastLabel: string): void {
-    const failed = totals.failCount + totals.childFailCount;
+    const { failed, text } = workStatsText(totals);
     summaryEl.textContent = "";
     const status = document.createElement("span");
     status.className =
@@ -3414,9 +3479,6 @@ export class Tab {
       const stats = document.createElement("span");
       stats.className = "toolgroup-stats";
       if (failed > 0) stats.classList.add("has-fail");
-      let text = "";
-      if (failed > 0) text += `✗${failed}`;
-      if (totals.elapsedMs > 0) text += (text ? " · " : "") + formatDuration(totals.elapsedMs);
       stats.textContent = text;
       summaryEl.append(stats);
     }
@@ -3504,11 +3566,16 @@ export class Tab {
     if (ev.subagentType) setRowChip(data, "type", ev.subagentType);
     if (ev.subagentModel) setRowChip(data, "model", ev.subagentModel);
     if (ev.subagentEffort) setRowChip(data, "effort", `effort: ${ev.subagentEffort}`);
-    this.rowData.set(ev.toolUseId, data);
-    const entry = this.buildAgentCardDom(data);
-    this.agentCards.set(ev.toolUseId, entry);
+    const entry = this.registerAgentCard(data);
     this.registerLogRow(entry.card, ev);
     return entry.card;
+  }
+
+  private registerAgentCard(data: WorkRowData): AgentCardEntry {
+    this.rowData.set(data.toolUseId, data);
+    const entry = this.buildAgentCardDom(data);
+    this.agentCards.set(data.toolUseId, entry);
+    return entry;
   }
 
   private buildAgentCardDom(data: WorkRowData): AgentCardEntry {
@@ -3555,7 +3622,7 @@ export class Tab {
   }
 
   private paintAgent(entry: AgentCardEntry, data: WorkRowData): void {
-    const state = this.agentStates.get(data.toolUseId) ?? this.pastAgentStates.get(data.toolUseId);
+    const state = this.agentStateOf(data.toolUseId);
     if (!state) return;
     entry.card.dataset.workRevision = String(state.revision);
     entry.statusEl.className = `tool-status ${
@@ -3564,7 +3631,7 @@ export class Tab {
     entry.statusEl.replaceChildren(...(state.status === "running" ? [createLoader(12)] : []));
     entry.card.classList.toggle("running", state.status === "running");
     entry.card.classList.toggle("failed", state.status === "failed");
-    if (state.status !== "running") entry.statusEl.textContent = state.status === "failed" ? "✗" : state.status === "completed" ? "✓" : TOOL_STATUS_GLYPH.stale;
+    if (state.status !== "running") entry.statusEl.textContent = state.status === "failed" ? TOOL_STATUS_GLYPH.failed : state.status === "completed" ? "✓" : TOOL_STATUS_GLYPH.stale;
     const elapsed = agentElapsedMs(state, Date.now());
     entry.metaEl.textContent = l10n.t("{0} calls · {1}", state.childCount, formatDuration(elapsed));
     entry.metaEl.title = workEndStatusWord(workEndStatus(state));
@@ -3720,10 +3787,7 @@ export class Tab {
     const seg = document.createElement("div");
     seg.className = "assistant-seg streaming";
     seg.dataset.askSource = paragraphKey(this.pendingDeltaTurnId ?? this.currentTurnId ?? "", this.pendingDeltaOrder ?? [0, 0]);
-    const parts = buildSegParts(seg);
-    this.segCommittedEl = parts.committed;
-    this.segTailEl = parts.tail;
-    this.committedLen = 0;
+    this.adoptSegParts(buildSegParts(seg));
     turn.appendChild(seg);
     return seg;
   }
@@ -3764,6 +3828,12 @@ export class Tab {
     if (this.replyFinished && !this.liveRecordOpen) this.endAssistantTurn();
   }
 
+  private registerConvMessageUuid(node: HTMLElement, uuid: string | undefined): void {
+    if (!uuid) return;
+    node.dataset.msgUuid = uuid;
+    this.convMessageUuids.add(uuid);
+  }
+
   private noteRestoredRecord(block: HTMLElement | undefined, uuid: string | undefined): void {
     if (uuid === undefined || uuid.length === 0) return;
     this.convMessageUuids.add(uuid);
@@ -3801,13 +3871,7 @@ export class Tab {
     if (!text.trim() && this.pastParagraphs.get(askSource ?? "")?.live !== true) {
       const turn = seg.parentElement;
       seg.remove();
-      if (open) {
-        this.currentAssistantBlock = null;
-        this.segCommittedEl = null;
-        this.segTailEl = null;
-        this.committedLen = 0;
-        this.assistantBuffer = "";
-      }
+      if (open) this.resetAssistantSegState();
       if (turn !== null && !turn.querySelector(":scope > .assistant-seg")) {
         const footer = turn.nextElementSibling;
         if (footer !== null && footer.classList.contains("reply-footer")) footer.remove();
@@ -3818,9 +3882,7 @@ export class Tab {
     }
     const parts = buildSegParts(seg);
     if (open) {
-      this.segCommittedEl = parts.committed;
-      this.segTailEl = parts.tail;
-      this.committedLen = 0;
+      this.adoptSegParts(parts);
       this.assistantBuffer = text;
       this.renderReplyMarkdown(parts.tail, text, askSource);
     } else {
@@ -3958,21 +4020,22 @@ export class Tab {
   private buildTaskBadge(taskKey: string): HTMLElement | null {
     const totals = this.taskTotals.get(taskKey);
     if (!totals || totals.toolCount === 0) return null;
-    const failed = totals.failCount + totals.childFailCount;
+    const { failed, text } = workStatsText(totals, `⚙${totals.toolCount}`);
     const badge = document.createElement("span");
     badge.className = "todo-work-badge";
-    let text = `⚙${totals.toolCount}`;
-    if (failed > 0) text += ` ✗${failed}`;
-    if (totals.elapsedMs > 0) text += ` · ${formatDuration(totals.elapsedMs)}`;
     badge.textContent = text;
     badge.classList.toggle("has-fail", failed > 0);
     return badge;
   }
 
+  private findTaskRow(taskKey: string): HTMLElement | null | undefined {
+    return this.todoListEl?.querySelector<HTMLElement>(`[data-todo-key="${CSS.escape(taskKey)}"]`);
+  }
+
   private refreshTaskTotals(taskKeys: readonly string[]): void {
     if (!this.todoListEl || !this.todoSummaryEl) return;
     for (const taskKey of taskKeys) {
-      const row = this.todoListEl.querySelector<HTMLElement>(`[data-todo-key="${CSS.escape(taskKey)}"]`);
+      const row = this.findTaskRow(taskKey);
       const summary = row?.querySelector("summary");
       if (!summary) continue;
       summary.querySelector(".todo-work-badge")?.remove();
@@ -3991,7 +4054,7 @@ export class Tab {
       this.todoWork.set(key, container);
       this.pastRender?.createdNow.add(container);
     }
-    const row = this.todoListEl?.querySelector<HTMLElement>(`[data-todo-key="${CSS.escape(key)}"]`);
+    const row = this.findTaskRow(key);
     if (row && container.parentElement !== row) {
       row.appendChild(container);
     }
@@ -4021,12 +4084,22 @@ export class Tab {
         }
       }
     }
+    this.resetAssistantSegState();
+    if (seg?.parentNode) this.renderLivePrefix(seg);
+  }
+
+  private resetAssistantSegState(): void {
     this.currentAssistantBlock = null;
     this.segCommittedEl = null;
     this.segTailEl = null;
     this.committedLen = 0;
     this.assistantBuffer = "";
-    if (seg?.parentNode) this.renderLivePrefix(seg);
+  }
+
+  private adoptSegParts(parts: ReturnType<typeof buildSegParts>): void {
+    this.segCommittedEl = parts.committed;
+    this.segTailEl = parts.tail;
+    this.committedLen = 0;
   }
 
   private endAssistantTurnBeforeConvBlock(): void {
@@ -4137,8 +4210,7 @@ export class Tab {
     }
     const previous = node.dataset.logRequestId;
     if (previous !== undefined && previous !== id) {
-      this.logRequests.get(previous)?.members.delete(node);
-      this.logDirty.add(previous);
+      this.detachLogMember(previous, node);
     }
     node.dataset.logRequestId = id;
     this.logRequest(id).members.add(node);
@@ -4171,7 +4243,7 @@ export class Tab {
     const data = this.rowData.get(id);
     const row = this.toolCards.get(id);
     const agent = this.agentCards.get(id);
-    const state = this.agentStates.get(id) ?? this.pastAgentStates.get(id);
+    const state = this.agentStateOf(id);
     this.logRunningLabels.delete(id);
     if (agent && state?.status === "running") {
       const update = (now: number) => { agent.metaEl.textContent = l10n.t("{0} calls · {1}", state.childCount, formatDuration(agentElapsedMs(state, now))); };
@@ -4312,10 +4384,7 @@ export class Tab {
         const delegations = delegationCount(totals);
         if (delegations > 0) nextMeta.append(" · " + l10n.t("Subagents {0}", delegations));
         if (totals.failCount > 0) {
-          const failure = document.createElement("span");
-          failure.className = "l-failure";
-          failure.textContent = l10n.t("Failures {0}", totals.failCount);
-          nextMeta.append(" · ", failure);
+          nextMeta.append(" · ", failureMark("l-failure", l10n.t("Failures {0}", totals.failCount)));
         }
       }
       if (meta.textContent !== nextMeta.textContent) meta.replaceChildren(...Array.from(nextMeta.childNodes));
@@ -4395,9 +4464,10 @@ export class Tab {
     this.pastPendingAnchor = null;
   }
 
-  private static footerTime(at: number | undefined): HTMLElement | null {
+  private static footerTime(at: number | undefined, className: string): HTMLElement | null {
     if (at === undefined || at <= 0) return null;
     const time = document.createElement("span");
+    time.className = className;
     time.textContent = monthDayClock(at);
     return time;
   }
@@ -4406,11 +4476,8 @@ export class Tab {
     const footer = document.createElement("div");
     footer.className = "reply-footer";
     const { button, status } = createCopyButton("msg-copy-button", l10n.t("Copy reply"), source);
-    const time = Tab.footerTime(at);
-    if (time !== null) {
-      time.className = "reply-footer-time";
-      footer.appendChild(time);
-    }
+    const time = Tab.footerTime(at, "reply-footer-time");
+    if (time !== null) footer.appendChild(time);
     footer.appendChild(this.replyTodoButton("todoAdd", l10n.t("Add to ToDo"), replyId, false));
     footer.appendChild(this.replyTodoButton("todoStart", l10n.t("Add to ToDo and start a new conversation"), replyId, true));
     const separator = document.createElement("span");
@@ -4424,8 +4491,7 @@ export class Tab {
   private replyTodoButton(icon: "todoAdd" | "todoStart", label: string, replyId: () => string | undefined, start: boolean): HTMLButtonElement {
     const button = buttonElement("reply-todo-button");
     button.appendChild(codeActionIcon(icon));
-    button.title = label;
-    button.setAttribute("aria-label", label);
+    setTitleAndAriaLabel(button, label);
     this.replyTodoIds.set(button, { find: replyId });
     this.syncReplyTodoButton(button);
     button.addEventListener("click", () => {
@@ -4464,15 +4530,13 @@ export class Tab {
 
   private turnReplyId(turnId: string): string | undefined {
     if (this.priorGenerationTurns.has(turnId)) return undefined;
-    return this.labelledRecords(`.block.assistant-turn[data-turn-id="${CSS.escape(turnId)}"] > .assistant-seg`, this.convEl).at(-1)?.uuid;
+    return this.labelledRecords(turnSegSelector(turnId), this.convEl).at(-1)?.uuid;
   }
 
   private static applyFooterTime(footer: HTMLElement, at: number | undefined): void {
     if (footer.querySelector(".reply-footer-time") !== null) return;
-    const time = Tab.footerTime(at);
-    if (time === null) return;
-    time.className = "reply-footer-time";
-    footer.prepend(time);
+    const time = Tab.footerTime(at, "reply-footer-time");
+    if (time !== null) footer.prepend(time);
   }
 
   private appendReplyFooter(at: number | undefined, source: () => string, replyId: () => string | undefined, anchor: HTMLElement | null = null): void {
@@ -4497,11 +4561,8 @@ export class Tab {
   private buildUserFoot(at: number | undefined, text: string, source: () => string | Promise<string> = () => text): HTMLElement {
     const foot = document.createElement("div");
     foot.className = "msg-foot";
-    const time = Tab.footerTime(at);
-    if (time !== null) {
-      time.className = "msg-foot-time";
-      foot.appendChild(time);
-    }
+    const time = Tab.footerTime(at, "msg-foot-time");
+    if (time !== null) foot.appendChild(time);
     if (text.length > 0) {
       const { button, status } = createCopyButton("msg-copy-button", l10n.t("Copy message"), source);
       foot.appendChild(button);
@@ -4578,18 +4639,15 @@ export class Tab {
         break;
       case "turn_completed":
         this.onTurnCompleted(ev);
-        this.settleAskChecks(ev.turnId);
-        this.showEditSummary(ev);
+        this.finishTurnEnd(ev);
         break;
       case "turn_interrupted":
         this.onTurnInterrupted(ev);
-        this.settleAskChecks(ev.turnId);
-        this.showEditSummary(ev);
+        this.finishTurnEnd(ev);
         break;
       case "turn_failed":
         this.onTurnFailed(ev);
-        this.settleAskChecks(ev.turnId);
-        this.showEditSummary(ev);
+        this.finishTurnEnd(ev);
         break;
       case "api_retry":
         this.onApiRetry(ev);
@@ -4691,10 +4749,7 @@ export class Tab {
     this.suspendedReplies.clear();
     this.autoResumeBlock?.remove();
     this.autoResumeBlock = null;
-    this.endAssistantTurn();
-    this.applyWork(ev.work);
-    this.runningChildTools.clear();
-    this.runningMainTools.clear();
+    this.finishTurnWork(ev.work);
     this.stripStartedAt = null;
     if (ev.stopped !== true && ev.reason !== CONFIG_FILE_INVALID) this.addBlock("system", l10n.t("Conversation ended: {0}", ev.reason));
     this.setTurnState("idle");
@@ -4779,11 +4834,7 @@ export class Tab {
     if (this.liveRecordOpen && this.currentTurnId !== null) {
       this.suspendedReplies.set(this.currentTurnId, this.captureReply());
       this.currentAssistantTurn = null;
-      this.currentAssistantBlock = null;
-      this.segCommittedEl = null;
-      this.segTailEl = null;
-      this.assistantBuffer = "";
-      this.committedLen = 0;
+      this.resetAssistantSegState();
       this.liveRecordOpen = false;
       this.convBlockAfterRecordIn = null;
     } else {
@@ -4799,8 +4850,7 @@ export class Tab {
     this.appendTurnAnchor(turnId, timestamp, headline, cliInserted);
     this.applyWork(work);
     this.clearRetryBlock();
-    this.runningChildTools.clear();
-    this.runningMainTools.clear();
+    this.clearRunningTools();
     this.stripStartedAt = timestamp > 0 ? timestamp : Date.now();
     this.setTurnState("running");
   }
@@ -4862,10 +4912,7 @@ export class Tab {
   private onTurnCompleted(ev: Extract<NormalizedEvent, { kind: "turn_completed" }>): void {
     if (this.finishSuspendedReply(ev)) return;
     this.knownTurnIds.add(ev.turnId);
-    this.endAssistantTurn();
-    this.applyWork(ev.work);
-    this.runningChildTools.clear();
-    this.runningMainTools.clear();
+    this.finishTurnWork(ev.work);
     this.clearRetryBlock();
     this.stripStartedAt = null;
     this.setTurnState("idle");
@@ -4886,7 +4933,7 @@ export class Tab {
   }
 
   private turnCopyText(turnId: string): string {
-    const segs = this.convEl.querySelectorAll<HTMLElement>(`.block.assistant-turn[data-turn-id="${CSS.escape(turnId)}"] > .assistant-seg`);
+    const segs = this.convEl.querySelectorAll<HTMLElement>(turnSegSelector(turnId));
     return paragraphText(Array.from(segs, (seg) => this.segParts(seg)).flat());
   }
 
@@ -4944,7 +4991,7 @@ export class Tab {
       if (holder !== null && holder !== frame && this.frameEmpty(holder)) this.dropFrame(holder);
       return;
     }
-    if (holder !== null && holder.querySelector(":scope > :not(.turn-label):not(.edit-summary-slot)") === null) {
+    if (holder !== null && this.frameEmpty(holder, ":not(.edit-summary-slot)")) {
       holder.replaceWith(slot);
       this.dropFrame(holder);
     }
@@ -5028,15 +5075,18 @@ export class Tab {
 
   private endEditTurn(turnId: string, end: EditTurnEnd): void {
     if (!this.editSummarySlots.has(turnId)) {
-      this.editTurnEnds.delete(turnId);
-      this.editTurnEnds.set(turnId, end);
-      if (this.editTurnEnds.size > EDIT_TURN_ENDS_MAX) this.editTurnEnds.delete(this.editTurnEnds.keys().next().value!);
+      setNewest(this.editTurnEnds, turnId, end, EDIT_TURN_ENDS_MAX);
     }
     this.settleEditSummary(turnId);
   }
 
   private dropLiveEditTurnEnds(): void {
     for (const [turnId, end] of this.editTurnEnds) if (end.kind === "live") this.editTurnEnds.delete(turnId);
+  }
+
+  private finishTurnEnd(ev: Extract<NormalizedEvent, { kind: "turn_completed" | "turn_interrupted" | "turn_failed" }>): void {
+    this.settleAskChecks(ev.turnId);
+    this.showEditSummary(ev);
   }
 
   private showEditSummary(ev: Extract<NormalizedEvent, { kind: "turn_completed" | "turn_interrupted" | "turn_failed" }>): void {
@@ -5069,10 +5119,7 @@ export class Tab {
   private onTurnInterrupted(ev: Extract<NormalizedEvent, { kind: "turn_interrupted" }>): void {
     if (this.finishSuspendedReply(ev)) return;
     this.knownTurnIds.add(ev.turnId);
-    this.endAssistantTurn();
-    this.applyWork(ev.work);
-    this.runningChildTools.clear();
-    this.runningMainTools.clear();
+    this.finishTurnWork(ev.work);
     this.clearRetryBlock();
     this.stripStartedAt = null;
     this.addBlock("system warn", l10n.t("Turn interrupted"));
@@ -5111,10 +5158,7 @@ export class Tab {
     if (this.finishSuspendedReply(ev)) return;
     this.knownTurnIds.add(ev.turnId);
     this.flagConvAttention();
-    this.endAssistantTurn();
-    this.applyWork(ev.work);
-    this.runningChildTools.clear();
-    this.runningMainTools.clear();
+    this.finishTurnWork(ev.work);
     this.clearRetryBlock();
     this.stripStartedAt = null;
     if (ev.errorKind === "usage_limit") {
@@ -5217,14 +5261,7 @@ export class Tab {
     if (ev.turnId !== null) block.dataset.turnId = ev.turnId;
     if (isHistoryEvent(ev)) this.noteRestoredRecord(block, ev.uuid);
     else if (ev.uuid !== undefined) block.dataset.userUuid = ev.uuid;
-    for (const im of ev.images ?? []) {
-      const img = document.createElement("img");
-      img.className = "user-image";
-      img.src = `data:${im.mediaType};base64,${im.data}`;
-      img.alt = l10n.t("Attached image");
-      attachLightboxHandlers(img, this.tabId, { inline: im });
-      block.appendChild(img);
-    }
+    appendInlineImages(block, this.tabId, ev.images);
     appendImageSlots(block, this.tabId, ev.imageRefs);
     if (ev.cancelled === true) markUserMessageCancelled(block);
   }
@@ -5270,10 +5307,7 @@ export class Tab {
     if (ev.restoredApproval) {
       if (ev.uuid && this.convMessageUuids.has(ev.uuid)) return;
       const card = buildRestoredApprovalCard(ev.restoredApproval, this.tabId);
-      if (ev.uuid) {
-        card.dataset.msgUuid = ev.uuid;
-        this.convMessageUuids.add(ev.uuid);
-      }
+      this.registerConvMessageUuid(card, ev.uuid);
       this.convEl.append(card);
       return;
     }
@@ -5291,10 +5325,7 @@ export class Tab {
       this.prependTurnLabel(block, "assistant", ev.model ?? null);
       if (this.tabId === activeTabId) refreshFind();
     }
-    if (ev.uuid !== undefined && ev.uuid.length > 0) {
-      block.dataset.msgUuid = ev.uuid;
-      this.convMessageUuids.add(ev.uuid);
-    }
+    this.registerConvMessageUuid(block, ev.uuid);
     if (ev.role === "user" && ev.imageRefs && ev.imageRefs.length > 0) {
       appendImageSlots(block, this.tabId, ev.imageRefs);
       scheduleImageLoads(this);
@@ -5303,6 +5334,17 @@ export class Tab {
     if (ev.role === "user") this.appendUserFoot(block, ev.recordedAt ?? ev.sentAt ?? undefined, ev.text);
     else if (ev.role === "assistant") this.appendReplyFooter(ev.recordedAt, () => ev.text, () => ev.uuid || undefined);
     this.scrollToBottom("conv");
+  }
+
+  private finishTurnWork(work: WorkEventInfo | undefined): void {
+    this.endAssistantTurn();
+    this.applyWork(work);
+    this.clearRunningTools();
+  }
+
+  private clearRunningTools(): void {
+    this.runningChildTools.clear();
+    this.runningMainTools.clear();
   }
 
   private applyWork(work: WorkEventInfo | undefined): void {
@@ -5434,9 +5476,7 @@ export class Tab {
       if (agent.agentType) setRowChip(data, "type", agent.agentType);
       const model = agent.modelMeasured ?? agent.modelDeclared;
       if (model) setRowChip(data, "model", model);
-      this.rowData.set(agent.toolUseId, data);
-      entry = this.buildAgentCardDom(data);
-      this.agentCards.set(agent.toolUseId, entry);
+      entry = this.registerAgentCard(data);
     }
     const data = this.rowData.get(agent.toolUseId)!;
     for (const row of this.unplacedOwnedRows.get(agent.toolUseId) ?? []) {
@@ -5564,11 +5604,10 @@ export class Tab {
   }
 
   private applyToolFinishDom(ev: Extract<NormalizedEvent, { kind: "tool_call_finished" }>): boolean {
-    if (ev.backgroundTaskId !== undefined && !ev.isError) {
-      this.bgTaskIdToToolUseId.set(ev.backgroundTaskId, ev.toolUseId);
-    }
-    if (ev.asyncLaunchedAgentId !== undefined && !ev.isError) {
-      this.bgTaskIdToToolUseId.set(ev.asyncLaunchedAgentId, ev.toolUseId);
+    if (!ev.isError) {
+      for (const taskId of [ev.backgroundTaskId, ev.asyncLaunchedAgentId]) {
+        if (taskId !== undefined) this.bgTaskIdToToolUseId.set(taskId, ev.toolUseId);
+      }
     }
 
     const finishedId = this.finishedRowId(ev);
@@ -5626,19 +5665,8 @@ export class Tab {
         }
         const rowSummary = row.querySelector("summary");
         if (rowSummary) {
-          let metaEl = rowSummary.querySelector<HTMLElement>(".tool-meta");
-          if (finalStatus === "stale") {
-            if (!metaEl) {
-              metaEl = document.createElement("span");
-              metaEl.className = "tool-meta";
-              const elapsed = rowSummary.querySelector(".tool-elapsed");
-              if (elapsed) rowSummary.insertBefore(metaEl, elapsed);
-              else rowSummary.appendChild(metaEl);
-            }
-            metaEl.textContent = notifiedStaleText(notifStatus);
-          } else if (metaEl) {
-            metaEl.remove();
-          }
+          if (finalStatus === "stale") setToolMeta(rowSummary, notifiedStaleText(notifStatus));
+          else rowSummary.querySelector(".tool-meta")?.remove();
           if (startedAt !== undefined) {
             let elapsedEl = rowSummary.querySelector<HTMLElement>(".tool-elapsed");
             if (!elapsedEl) {
@@ -5685,15 +5713,7 @@ export class Tab {
         }
         const rowSummary = row.querySelector("summary");
         if (rowSummary) {
-          let metaEl = rowSummary.querySelector<HTMLElement>(".tool-meta");
-          if (!metaEl) {
-            metaEl = document.createElement("span");
-            metaEl.className = "tool-meta";
-            const elapsed = rowSummary.querySelector(".tool-elapsed");
-            if (elapsed) rowSummary.insertBefore(metaEl, elapsed);
-            else rowSummary.appendChild(metaEl);
-          }
-          metaEl.textContent = l10n.t("Running in background");
+          setToolMeta(rowSummary, l10n.t("Running in background"));
         }
         if (ev.resultPreview) {
           let resultPre = row.querySelector<HTMLPreElement>(".tool-result");
@@ -5921,9 +5941,7 @@ export class Tab {
   }
 
   private rememberCall<V>(calls: Map<string, V>, toolUseId: string, value: V): void {
-    calls.delete(toolUseId);
-    calls.set(toolUseId, value);
-    if (calls.size > FINISHED_CALL_MAX) calls.delete(calls.keys().next().value!);
+    setNewest(calls, toolUseId, value, FINISHED_CALL_MAX);
   }
 
   private settleDenialRows(ev: Extract<NormalizedEvent, { kind: "tool_call_finished" }>): void {
@@ -5937,12 +5955,16 @@ export class Tab {
     this.scheduleLogRefresh();
   }
 
+  private detachLogMember(requestId: string, node: HTMLElement): void {
+    this.logRequests.get(requestId)?.members.delete(node);
+    this.logDirty.add(requestId);
+  }
+
   private dropDenialRow(row: HTMLElement): void {
     if (row.parentNode === null) return;
     const requestId = row.dataset.logRequestId;
     if (requestId !== undefined) {
-      this.logRequests.get(requestId)?.members.delete(row);
-      this.logDirty.add(requestId);
+      this.detachLogMember(requestId, row);
     }
     if (row.dataset.convPast === "1") this.convPrependedTotal--;
     else if (row.classList.contains("hll-past")) this.pastRenderedTotal--;
@@ -6037,7 +6059,7 @@ export class Tab {
     const div = document.createElement("div");
     div.className = "block approval";
     div.dataset.approval = requestId;
-    div.id = youAnchor(this.tabId, `approval:${requestId}`);
+    div.id = youAnchor(this.tabId, approvalItemId(requestId));
     this.approvalCards.set(requestId, div);
     const savedDraft = approvalDraftOf(this.tabId, requestId);
     const det = document.createElement("details");
@@ -6188,28 +6210,17 @@ export class Tab {
         });
       };
 
-      const actions = document.createElement("div");
-      actions.className = "approval-actions";
-      actions.append(allowBtn, denyBtn);
-      det.append(title, ...cards, actions);
+      det.append(title, ...cards, buildApprovalActions(allowBtn, denyBtn));
       div.append(det);
     } else {
       const body = buildApprovalBody(toolName, ev.inputJson, ev.inputSummary);
-      const detail = document.createElement("details");
-      const detailSummary = document.createElement("summary");
-      detailSummary.textContent = l10n.t("Show raw data (JSON)");
-      const pre = document.createElement("pre");
-      pre.textContent = rawInputJson;
-      detail.append(detailSummary, pre);
+      const detail = buildRawJsonDetails(rawInputJson);
       const allowBtn = document.createElement("button");
       allowBtn.className = "primary";
       allowBtn.textContent = l10n.t("Allow");
       allowBtn.onclick = () =>
         vscode.postMessage({ type: "approvalDecision", tabId: this.tabId, requestId, behavior: "allow" });
-      const actions = document.createElement("div");
-      actions.className = "approval-actions";
-      actions.append(allowBtn, denyBtn);
-      det.append(title, ...body, detail, actions);
+      det.append(title, ...body, detail, buildApprovalActions(allowBtn, denyBtn));
       div.append(det);
     }
     this.placeApprovalCard(div, ev);
@@ -6258,6 +6269,12 @@ export class Tab {
     this.convHistoryEl = head;
     this.convHistoryBodyEl = body;
     return head;
+  }
+
+  private prependConvHistory(frag: DocumentFragment): void {
+    this.installConvHistoryHead();
+    const body = this.convHistoryBodyEl!;
+    body.insertBefore(frag, body.firstChild);
   }
 
   setConvHistoryNote(text: string): void {
@@ -6342,16 +6359,14 @@ export class Tab {
           else rendered++;
         } catch (error) {
           failed++;
-          if (failures.length < 5) failures.push(`${ev.kind}: ${String(error)}`);
+          notePastFailure(failures, `${ev.kind}: ${String(error)}`);
         }
       }
       for (const [turnId, items] of turns.items) this.settlePastTurn(turnId, items, turns);
     } finally {
       this.pastTurns = null;
     }
-    this.installConvHistoryHead();
-    const body = this.convHistoryBodyEl!;
-    body.insertBefore(frag, body.firstChild);
+    this.prependConvHistory(frag);
     this.relabelFrames();
     for (const turnId of turns.touched) this.settleTurnTail(turnId);
     for (const [turnId, slot] of turns.slots) this.adoptEditSummarySlot(turnId, slot);
@@ -6416,9 +6431,7 @@ export class Tab {
     const ref = label === null ? frame.firstChild : label.nextSibling;
     for (const slot of join.slots) {
       if (slot.kind === "card") {
-        const anchor = document.createComment("");
-        this.cardAnchors.set(slot.toolUseId, anchor);
-        frame.insertBefore(anchor, ref);
+        frame.insertBefore(this.createCardAnchor(slot.toolUseId), ref);
         continue;
       }
       const seg = document.createElement("div");
@@ -6489,18 +6502,14 @@ export class Tab {
     }
     const wakeText = this.wakeLineOf(ev);
     if (wakeText !== undefined) {
-      const div = document.createElement("div");
-      div.className = "block system";
-      div.dataset.convPast = "1";
+      const div = pastBlock("block system");
       div.textContent = wakeText;
       frag.append(div);
     }
     if (!isConvRenderableEvent(ev)) return "skipped";
     if (ev.kind === "permission_denied") {
       if (this.permissionDeniedTargetOf(ev) !== "conv") return "skipped";
-      const div = document.createElement("div");
-      div.className = `block ${permissionDeniedStyle(ev)}`;
-      div.dataset.convPast = "1";
+      const div = pastBlock(`block ${permissionDeniedStyle(ev)}`);
       div.textContent = permissionDeniedText(ev);
       frag.append(div);
       this.noteDenialRow(ev.toolUseId, div);
@@ -6508,47 +6517,34 @@ export class Tab {
     }
     if (ev.kind === "local_command_output") {
       if (ev.uuid && this.convMessageUuids.has(ev.uuid)) return "duplicate";
-      const div = document.createElement("div");
-      div.className = "block system";
-      div.dataset.convPast = "1";
+      const div = pastBlock("block system");
       div.textContent = ev.text;
-      if (ev.uuid) {
-        div.dataset.msgUuid = ev.uuid;
-        this.convMessageUuids.add(ev.uuid);
-      }
+      this.registerConvMessageUuid(div, ev.uuid);
       frag.append(div);
       return "created";
     }
     if (ev.kind === "account_error") {
-      const div = document.createElement("div");
-      div.className = "block error";
-      div.dataset.convPast = "1";
+      const div = pastBlock("block error");
       this.placeAccountError(div, ev);
       frag.append(div);
       return "created";
     }
     if (ev.kind === CONFIG_FILE_INVALID) {
-      const div = document.createElement("div");
-      div.className = "block error";
-      div.dataset.convPast = "1";
+      const div = pastBlock("block error");
       fillInvalidConfigBlock(div, ev, this.tabId);
       frag.append(div);
       return "created";
     }
     if (ev.kind === "session_writes_lost") {
       for (const notice of writesLostNotices(ev)) {
-        const div = document.createElement("div");
-        div.className = "block system";
-        div.dataset.convPast = "1";
+        const div = pastBlock("block system");
         div.textContent = writesLostText(notice);
         frag.append(div);
       }
       return "created";
     }
     if (ev.kind === "model_refusal_fallback" || ev.kind === "model_fallback_revert") {
-      const div = document.createElement("div");
-      div.className = "block system";
-      div.dataset.convPast = "1";
+      const div = pastBlock("block system");
       if (ev.kind === "model_refusal_fallback") {
         this.decorateFallbackBlock(this.bindModelText(div, () => this.fallbackText(ev)), ev);
       } else {
@@ -6561,39 +6557,25 @@ export class Tab {
       const uuid = ev.uuid;
       if (uuid !== undefined && this.convMessageUuids.has(uuid)) return "duplicate";
       if (ev.restoredApproval) {
-        const card = buildRestoredApprovalCard(ev.restoredApproval, this.tabId);
-        card.dataset.convPast = "1";
-        if (uuid) {
-          card.dataset.msgUuid = uuid;
-          this.convMessageUuids.add(uuid);
-        }
+        const card = pastApprovalCard(ev.restoredApproval, this.tabId);
+        this.registerConvMessageUuid(card, uuid);
         frag.append(card);
         return "created";
       }
-      const div = document.createElement("div");
-      div.className = ev.role === "system" ? "block system" : ev.role === "user" ? "block user replayed" : "block assistant replayed";
-      div.dataset.convPast = "1";
-      if (uuid !== undefined && uuid.length > 0) {
-        div.dataset.msgUuid = uuid;
-        this.convMessageUuids.add(uuid);
-      }
+      const div = pastMessageBlock(ev.role);
+      this.registerConvMessageUuid(div, uuid);
       if (ev.role === "assistant") {
         if (uuid) this.recordReplyIds.add(uuid);
         this.renderReplyMarkdown(div, ev.text, ev.uuid ?? `replay:${ev.generation}:${ev.seq}`, 0, ev.recordedAt ?? 0, ev.seq, ev.generation);
       }
       else div.textContent = ev.text;
-      if (ev.role !== "system") this.prependTurnLabel(div, ev.role, ev.model ?? null);
-      this.observeSessionTime(ev.recordedAt ?? ev.sentAt);
-      if (ev.role === "user") appendImageSlots(div, this.tabId, ev.imageRefs);
-      frag.appendChild(div);
+      this.placePastMessage(frag, div, ev, ev.recordedAt ?? ev.sentAt);
       if (ev.role === "user") this.appendUserFoot(div, ev.recordedAt ?? ev.sentAt ?? undefined, ev.text);
       else if (ev.role === "assistant") frag.appendChild(this.buildReplyFooter(ev.recordedAt, () => ev.text, () => uuid || undefined));
       return "created";
     }
     if (ev.kind === "user_message") {
-      const div = document.createElement("div");
-      div.className = "block user";
-      div.dataset.convPast = "1";
+      const div = pastBlock("block user");
       div.textContent = ev.text;
       this.prependTurnLabel(div, "user");
       this.fillUserMessageBlock(div, ev);
@@ -6610,9 +6592,7 @@ export class Tab {
       if (key === undefined) return "skipped";
       let created = false;
       if (this.lastPastModel !== null && this.lastPastModel !== key) {
-        const div = document.createElement("div");
-        div.className = "block system";
-        div.dataset.convPast = "1";
+        const div = pastBlock("block system");
         frag.appendChild(this.modelDivider(div, key));
         created = true;
       }
@@ -6620,9 +6600,7 @@ export class Tab {
       return created ? "created" : "skipped";
     }
     if (ev.kind === "compact_boundary") {
-      const div = document.createElement("div");
-      div.className = "block system";
-      div.dataset.convPast = "1";
+      const div = pastBlock("block system");
       div.dataset.compactBoundary = ev.trigger;
       div.textContent = compactBoundaryText(ev);
       frag.appendChild(div);
@@ -6668,9 +6646,8 @@ export class Tab {
       }
       try {
         if (m.restoredApproval) {
-          const card = buildRestoredApprovalCard(m.restoredApproval, this.tabId);
+          const card = pastApprovalCard(m.restoredApproval, this.tabId);
           card.dataset.msgUuid = m.uuid;
-          card.dataset.convPast = "1";
           frag.append(card);
           this.youStore.restoreApproval(m.restoredApproval, m.timestamp ?? 0);
           this.convMessageUuids.add(m.uuid);
@@ -6679,24 +6656,17 @@ export class Tab {
         }
         if (m.role === "assistant" && m.model) {
           pastModel = this.observeModelSwitch(m.model, pastModel, (key) => {
-            const div = document.createElement("div");
-            div.className = "block system";
-            div.dataset.convPast = "1";
+            const div = pastBlock("block system");
             frag.appendChild(this.modelDivider(div, key));
             dividersCreated++;
           });
         }
-        const div = document.createElement("div");
-        div.className = m.role === "system" ? "block system" : m.role === "user" ? "block user replayed" : "block assistant replayed";
+        const div = pastMessageBlock(m.role);
         div.dataset.msgUuid = m.uuid;
-        div.dataset.convPast = "1";
         if (m.role === "assistant") this.recordReplyIds.add(m.uuid);
         this.drawPastMessageBody(div, m, m.text);
         const clipped = m.clipped ? this.clippedMessage(div, m) : undefined;
-        if (m.role !== "system") this.prependTurnLabel(div, m.role, m.model ?? null);
-        this.observeSessionTime(m.timestamp);
-        if (m.role === "user") appendImageSlots(div, this.tabId, m.imageRefs);
-        frag.appendChild(div);
+        this.placePastMessage(frag, div, m, m.timestamp);
         const copySource = clipped === undefined ? () => m.text : () => this.loadClippedRest(clipped, true, true).then((loaded) => {
           if (!loaded) throw new Error("the rest of the message did not load");
           return clipped.text;
@@ -6706,15 +6676,13 @@ export class Tab {
         if (clipped !== undefined && m.asksPastCut) void this.loadClippedRest(clipped, true, true);
       } catch (error) {
         failed++;
-        if (failures.length < 5) failures.push(String(error));
+        notePastFailure(failures, String(error));
         continue;
       }
       this.convMessageUuids.add(m.uuid);
       rendered++;
     }
-    this.installConvHistoryHead();
-    const body = this.convHistoryBodyEl!;
-    body.insertBefore(frag, body.firstChild);
+    this.prependConvHistory(frag);
     this.refreshLatestReplyFooter();
     this.convPrependedTotal += rendered + dividersCreated;
     scheduleImageLoads(this);
@@ -6728,6 +6696,18 @@ export class Tab {
       expectedConnected: this.convPrependedTotal,
     };
     });
+  }
+
+  private placePastMessage(
+    frag: DocumentFragment,
+    div: HTMLDivElement,
+    message: { role: "user" | "assistant" | "system"; model?: string; imageRefs?: ImageRefInfo[] },
+    sessionTime: number | null | undefined
+  ): void {
+    if (message.role !== "system") this.prependTurnLabel(div, message.role, message.model ?? null);
+    this.observeSessionTime(sessionTime);
+    if (message.role === "user") appendImageSlots(div, this.tabId, message.imageRefs);
+    frag.appendChild(div);
   }
 
   private drawPastMessageBody(div: HTMLElement, m: PastMessageRef, text: string): void {
@@ -6785,21 +6765,21 @@ export class Tab {
     state.div.setAttribute("aria-busy", "true");
     state.error?.remove();
     state.error = null;
-    const piece = await this.requestMessageText(state.m.uuid, state.text.length);
+    const next = await this.requestExtendedMessageText(state.m.uuid, state.text);
     state.div.removeAttribute("aria-busy");
     state.control.disabled = false;
     if (!this.convEl.contains(state.div)) {
       state.more = false;
       return false;
     }
-    if (piece === undefined) {
+    if (next === undefined) {
       const error = messageLoadError();
       state.control.after(error);
       state.error = error;
       return false;
     }
-    state.text += piece.text;
-    state.more = piece.clipped === true;
+    state.text = next.text;
+    state.more = next.more;
     const { div } = state;
     const redraw = (): void => {
       const label = div.querySelector(":scope > .turn-label");
@@ -6815,6 +6795,11 @@ export class Tab {
     } else preservingViewAt(logsEl, this.convEl, this.convViewAnchor(div), redraw);
     if (this.tabId === activeTabId) refreshFind();
     return true;
+  }
+
+  private async requestExtendedMessageText(uuid: string, text: string): Promise<{ text: string; more: boolean } | undefined> {
+    const piece = await this.requestMessageText(uuid, text.length);
+    return piece === undefined ? undefined : { text: text + piece.text, more: piece.clipped === true };
   }
 
   private requestMessageText(uuid: string, offset: number): Promise<ClippedPiece | undefined> {
@@ -6838,13 +6823,12 @@ export class Tab {
     this.replyLoadErrors.delete(uuid);
     let text = "";
     for (let more = true; more; ) {
-      const piece = await this.requestMessageText(uuid, text.length);
-      if (piece === undefined) {
+      const next = await this.requestExtendedMessageText(uuid, text);
+      if (next === undefined) {
         this.showReplyLoadError(uuid);
         return;
       }
-      text += piece.text;
-      more = piece.clipped === true;
+      ({ text, more } = next);
     }
     const shown = Array.from(this.shownConversationRecords()).find((record) => record.uuid === uuid && record.reply !== undefined);
     const action = pastRecordAction(shown, { text });
@@ -6940,7 +6924,7 @@ export class Tab {
           if (ev.kind === "tool_call_started" || ev.kind === "tool_call_finished" || ev.kind === "subagent_info") this.refreshLogRow(ev.kind === "tool_call_finished" ? this.finishedRowId(ev) : ev.toolUseId);
         } catch (error) {
           ctx.failed++;
-          if (ctx.failures.length < 5) ctx.failures.push(`${ev.kind}: ${String(error)}`);
+          notePastFailure(ctx.failures, `${ev.kind}: ${String(error)}`);
           continue;
         }
         this.renderedEventKeys.add(key);
@@ -6973,8 +6957,7 @@ export class Tab {
   }
 
   private renderPastEvent(ev: NormalizedEvent): PastRenderOutcome {
-    this.youStore.observe(ev);
-    if (ev.kind === "user_message" || (ev.kind === "replayed_message" && ev.role === "user")) this.persistAskResolutions();
+    this.observeYouRecord(ev);
     this.notePastWork(ev.work);
     switch (ev.kind) {
       case "turn_started":
@@ -7151,23 +7134,20 @@ export class Tab {
     const block = this.addBlock("user", text);
     block.dataset.hydrationOptimistic = "true";
     block.dataset.clientToken = clientToken;
-    for (const im of images ?? []) {
-      const img = document.createElement("img");
-      img.className = "user-image";
-      img.src = `data:${im.mediaType};base64,${im.data}`;
-      img.alt = l10n.t("Attached image");
-      attachLightboxHandlers(img, this.tabId, { inline: im });
-      block.appendChild(img);
-    }
+    appendInlineImages(block, this.tabId, images);
     this.optimisticFoots.set(clientToken, this.appendUserFoot(block, Date.now(), text));
     this.scrollToBottom("conv");
     return block;
   }
 
-  removeOptimisticBubble(clientToken: string): void {
-    const el = this.convEl.querySelector<HTMLElement>(
+  private findOptimisticBubble(clientToken: string): HTMLElement | null {
+    return this.convEl.querySelector<HTMLElement>(
       `.block.user[data-hydration-optimistic="true"][data-client-token="${CSS.escape(clientToken)}"]`
     );
+  }
+
+  removeOptimisticBubble(clientToken: string): void {
+    const el = this.findOptimisticBubble(clientToken);
     const foot = this.optimisticFoots.get(clientToken);
     if (foot !== undefined) {
       foot.remove();
@@ -7177,9 +7157,7 @@ export class Tab {
   }
 
   markOptimisticBubbleAccepted(clientToken: string): void {
-    const el = this.convEl.querySelector<HTMLElement>(
-      `.block.user[data-hydration-optimistic="true"][data-client-token="${CSS.escape(clientToken)}"]`
-    );
+    const el = this.findOptimisticBubble(clientToken);
     if (el) {
       el.dataset.hydrationAccepted = "true";
       el.dataset.disposition = "accepted-human";

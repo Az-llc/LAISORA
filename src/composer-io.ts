@@ -1,4 +1,5 @@
 import { decideOpenMode, systemAppExtensions } from "./file-link-open-mode";
+import { isJapaneseLanguage } from "./ui-language";
 import * as vscode from "vscode";
 import * as l10n from "@vscode/l10n";
 import { createHash } from "node:crypto";
@@ -9,6 +10,7 @@ import { dirname, extname, isAbsolute, join, parse, relative, resolve, sep, win3
 
 import { pathIsInside, realPathOrNearestSync } from "./agent-inspector";
 import { lexicalPathIsInsideForEarlyRejectOnly, type RealPath } from "./path-containment";
+import { isAbsentPathError } from "./transient-fs";
 import { ArtifactServer, type ArtifactMime } from "./artifactServer";
 import type { Session } from "./extension";
 import {
@@ -23,6 +25,7 @@ import {
 } from "./file-link-target";
 import { artifactServer, output, setArtifactServer } from "./host-context";
 import { configuredDisplayName } from "./claude-settings";
+import { confirmModal } from "./confirm-modal";
 import { base64LengthOfBytes, imageAttachRejectionText, imageSizeRejection, type ImageAttachRejection } from "./image-limits";
 import {
   PICKED_FILE_MAX_COUNT,
@@ -149,7 +152,7 @@ function heldEventsForExport(events: readonly NormalizedEvent[]): NormalizedEven
 }
 
 async function buildExportMarkdown(s: Session): Promise<string> {
-  const dateLocale = String(vscode.env.language ?? "").toLowerCase().startsWith("ja") ? "ja-JP" : "en-US";
+  const dateLocale = isJapaneseLanguage(vscode.env.language) ? "ja-JP" : "en-US";
   const userHeading = `## ${(configuredDisplayName() || "User").replace(/[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]/g, "\\$&")}`;
   const lines: string[] = [`# ${s.title}`, "", l10n.t("- Exported: {0}", new Date().toLocaleString(dateLocale)), `- cwd: ${s.cwd}`];
   if (s.handoffSource !== undefined) {
@@ -315,8 +318,7 @@ function hasSymlinkBelowRoot(root: string, target: string): boolean | null {
     try {
       if (lstatSync(current).isSymbolicLink()) return true;
     } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code === "ENOENT" || code === "ENOTDIR") return false;
+      if (isAbsentPathError(error)) return false;
       return null;
     }
   }
@@ -338,8 +340,7 @@ function linkChainReachesNetworkOrDevice(target: string, depth: number): boolean
       if (!info.isSymbolicLink()) continue;
       if (linkChainReachesNetworkOrDevice(resolve(dirname(current), readlinkSync(current)), depth + 1)) return true;
     } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code === "ENOENT" || code === "ENOTDIR") return false;
+      if (isAbsentPathError(error)) return false;
       return true;
     }
   }
@@ -482,9 +483,8 @@ async function statResolvedFileLink(
   try {
     info = await stat(realCandidate);
   } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
     return {
-      refused: code === "ENOENT" || code === "ENOTDIR"
+      refused: isAbsentPathError(error)
         ? fileNotFoundText()
         : fileLinkRefusedText(),
     };
@@ -548,13 +548,7 @@ async function openResolvedFile(
   }
 
   if (outside?.confirm) {
-    const open = l10n.t("Open");
-    const answer = await vscode.window.showWarningMessage(
-      l10n.t("This file is outside the workspace. Open it?"),
-      { modal: true, detail: realCandidate },
-      open
-    );
-    if (answer !== open) return;
+    if (!await confirmModal(l10n.t("This file is outside the workspace. Open it?"), realCandidate, l10n.t("Open"))) return;
   }
 
   const uri = outside?.readOnly ? approvedReadOnlyUri(realCandidate) : vscode.Uri.file(realCandidate);

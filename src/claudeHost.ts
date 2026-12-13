@@ -14,13 +14,7 @@ import { homedir, tmpdir } from "node:os";
 import { prepareOrchestrationPlugin } from "./orchestration-plugin";
 import * as l10n from "@vscode/l10n";
 
-declare const __LAISORA_SDK_CLAUDE_CODE_VERSION__: string | undefined;
-
-export function sdkClaudeCodeVersion(): string | undefined {
-  return typeof __LAISORA_SDK_CLAUDE_CODE_VERSION__ === "string"
-    ? __LAISORA_SDK_CLAUDE_CODE_VERSION__
-    : undefined;
-}
+import { sdkClaudeCodeVersion } from "./sdk-cli-version";
 import type {
   Options as ClaudeCodeOptions,
   PermissionResult as ClaudeCodePermissionResult,
@@ -153,6 +147,7 @@ const PLAN_IN_PROGRESS_FIRST = "mark the step in_progress with TaskUpdate first,
 const PLAN_RESUME_NUMBER = "start the SendMessage summary with the number of the step the new work serves and a space, as in an Agent description; the resumed run is then placed on that step";
 const PLAN_RESUMED_AGENT_PLACE = "Without a number, a resumed agent stays on the step it started on";
 const PLAN_COMPLETION_WAIT = "wait for them to finish or stop them with TaskStop";
+const PLAN_NUMBERED_DESCRIPTION_EXAMPLE = 'as in "03 Remove model research"';
 
 export const PLAN_INSTRUCTION = [
   `Only for ${CLEAR_WORK_INSTRUCTION}, write a laisora-plan block with the goal as you understand it before your first tool call, then the TaskCreate steps; do not restate the user's words.`,
@@ -161,7 +156,7 @@ export const PLAN_INSTRUCTION = [
   `Do not mark a step completed while an agent or external run placed on it is still running: first ${PLAN_COMPLETION_WAIT}; otherwise the update is rejected before it runs.`,
   "Do not write in the reply the progress the PLAN panel already shows (a step in progress, a step done).",
   "Put an action that waits for the user's approval (such as merging or publishing) in its own step, separate from work you can finish yourself, and do not mark it in_progress until the user answers.",
-  `While TaskCreate steps exist, start the description of every Agent call and external run with the number of the step it serves exactly as the PLAN panel shows it (the task id, zero-padded to at least two digits) followed by a space, as in "03 Remove model research". A delegation without a valid step number, or for a step that is not in progress, is rejected before it runs: before the delegation, ${PLAN_IN_PROGRESS_FIRST}.`,
+  `While TaskCreate steps exist, start the description of every Agent call and external run with the number of the step it serves exactly as the PLAN panel shows it (the task id, zero-padded to at least two digits) followed by a space, ${PLAN_NUMBERED_DESCRIPTION_EXAMPLE}. A delegation without a valid step number, or for a step that is not in progress, is rejected before it runs: before the delegation, ${PLAN_IN_PROGRESS_FIRST}.`,
   `When you resume a finished agent with SendMessage, ${PLAN_RESUME_NUMBER}. That step must be a step of the current PLAN in progress, as for a delegation. ${PLAN_RESUMED_AGENT_PLACE}: resuming without a number an agent placed on a completed step is rejected before it runs unless you first ${PLAN_IN_PROGRESS_FIRST}.`,
   "When you need the user's decision or a real-machine check, do not bury it in prose. Write a ```laisora-ask block (format below) at the point you ask; the fence name is laisora-ask for both kinds. Where the reply text asks for that decision or check, name only the card's title; the card takes the place of any options section, and its options, steps and why are not repeated elsewhere in the reply.",
   "Before asking, check earlier decisions (ledger, contracts, earlier answers here) instead of re-asking, and investigate first if the current state is unknown.",
@@ -175,6 +170,14 @@ export const PLAN_INSTRUCTION = [
   "A real-machine check requires kind, title, why, steps and default. Every step requires do (the action) and look (what to observe). Do not mix options and steps.",
   "```laisora-ask\nkind: check\ntitle: Check the result on your machine\nwhy: What I cannot verify here, and why.\nsteps:\n  - do: Open the changed screen.\n    look: Confirm the labels fit without clipping.\n  - do: Resize the window.\n    look: Confirm every action remains reachable.\ndefault: While awaiting the result, I will continue with the independent work.\n```",
   "</format>",
+].join("\n");
+
+export const TERM_INSTRUCTION = [
+  "The user is a software developer who knows the standard engineering terminology of the reply language, covering code, architecture, workflow roles, testing, and UI/system behavior.",
+  "- Write prose in the reply language. Call each concept by the term developers in that language use in technical writing: the established engineering term or the established loanword/transliteration. Never substitute an everyday or general-dictionary word and never coin a literal translation, even when an instruction file, the reported material, or the user's message does.",
+  "- A word from another language stays in prose as-is only when developers in the reply language have neither an established term nor an established loanword for it.",
+  "- An exact token is a string the reader could search for in the code, a file, or tool output: an identifier, path, command, field name, literal value, or state token. Keep each exact token unchanged in backticks, even when the source shows it without them. A word that names a kind of thing rather than one searchable string (a role, a level on a scale, a UI element, a general concept) is not an exact token: write it as prose under the rules above, without backticks.",
+  "- When an exact token or a project-specific name would be unclear to the reader, add a short gloss in parentheses at first use that says what the thing does; a gloss never translates the name.",
 ].join("\n");
 
 const remoteOriginNotice = (fences: readonly string[]): string =>
@@ -194,7 +197,7 @@ export function remoteOriginInstruction(planInstruction: boolean, summary: boole
 const planStepList = (numbers: readonly number[]): string => `current steps: ${numbers.map(planItemLabel).join(", ")}`;
 
 export function planItemDenial(numbers: readonly number[]): string {
-  return `Rejected before running: start the description with the number of the PLAN step this delegation serves as shown in the PLAN panel and a space (${planStepList(numbers)}), as in "03 Remove model research", then send the same call again.`;
+  return `Rejected before running: start the description with the number of the PLAN step this delegation serves as shown in the PLAN panel and a space (${planStepList(numbers)}), ${PLAN_NUMBERED_DESCRIPTION_EXAMPLE}, then send the same call again.`;
 }
 
 export function planUnknownItemDenial(number: number, numbers: readonly number[], todoNextNumber?: number): string {
@@ -233,8 +236,8 @@ export function planCompletionDenial(verdict: CompletionVerdict): string | undef
 export const ASK_QUALITY_REWRITE_LIMIT = 2;
 export const RENAME_SESSION_TIMEOUT_MS = 5000;
 
-export function conversationSystemPrompt(fileLinkInstruction: boolean, planInstruction = true, cwd = "", tail: string, closingSummary?: { linked: boolean }, replyFigures = false): { type: "custom"; prompt: string; snapshot: false } {
-  return { type: "custom", prompt: [fileLinkInstruction ? FILE_LINK_INSTRUCTION(cwd) : "", planInstruction ? PLAN_INSTRUCTION : "", replyFigures ? replyFiguresInstruction() : "", closingSummary ? closingSummaryInstruction("single", closingSummary.linked) : "", tail].filter(Boolean).join("\n\n"), snapshot: false };
+export function conversationSystemPrompt(fileLinkInstruction: boolean, planInstruction = true, cwd = "", tail: string, closingSummary?: { linked: boolean }, replyFigures = false, termInstruction = false): { type: "custom"; prompt: string; snapshot: false } {
+  return { type: "custom", prompt: [fileLinkInstruction ? FILE_LINK_INSTRUCTION(cwd) : "", planInstruction ? PLAN_INSTRUCTION : "", termInstruction ? TERM_INSTRUCTION : "", replyFigures ? replyFiguresInstruction() : "", closingSummary ? closingSummaryInstruction("single", closingSummary.linked) : "", tail].filter(Boolean).join("\n\n"), snapshot: false };
 }
 
 interface QueryHandle extends AsyncIterable<any> {
@@ -274,6 +277,7 @@ export interface ClaudeHostOptions {
   apiKeyPolicy?: ApiKeyPolicy;
   fileLinkInstruction?: boolean;
   planInstruction?: boolean;
+  termInstruction?: boolean;
   replyFiguresInstruction?: boolean;
   closingSummary?: boolean;
   continuedWorkSummary?: () => boolean;
@@ -482,7 +486,7 @@ export class ClaudeConversation {
 
   get orchestrationExternalRoster(): readonly ExternalRow[] { return this.externalRows; }
 
-  private orchestrationSettings(options: Partial<ClaudeHostOptions>): unknown {
+  private orchestrationSettings(options: Partial<ClaudeHostOptions>) {
     return { enabled: options.orchestrationEnabled === true, agents: options.orchestrationAgents ?? [],
       guardEnabled: options.guardEnabled !== false,
       memoryBlockProjectType: options.memoryBlockProjectType === true,
@@ -595,14 +599,15 @@ export class ClaudeConversation {
     this.unsubscribeAutoContinue = onAutoContinueSettingChange(() => {
       if (readClaudeCodeSettings(true).autoContinueAtUsageLimit === false) this.cancelAutoResume();
     });
-    this.initialOrchestrationSettings = { settings: structuredClone(this.orchestrationSettings(opts)) };
-    this.orchestrationEnabled = opts.orchestrationEnabled === true;
+    const settings = this.orchestrationSettings(opts);
+    this.initialOrchestrationSettings = { settings: structuredClone(settings) };
+    this.orchestrationEnabled = settings.enabled;
     const resolved = resolveOrchestrationRoster(this.orchestrationEnabled ? opts.orchestrationAgents : []);
     this.roster = resolved.roster;
     this.externalRows = orchestrationExternalTargets(this.roster, opts.externalModels, opts.log);
     this.externalTimeoutMinutes = isExternalTimeout(opts.externalTimeoutMinutes) ? opts.externalTimeoutMinutes : EXTERNAL_TIMEOUT_DEFAULT_MINUTES;
-    this.conductorPolicy = opts.conductorPolicy ?? "";
-    this.placement = placementOf({ guardEnabled: opts.guardEnabled !== false, blockProjectType: opts.memoryBlockProjectType === true });
+    this.conductorPolicy = settings.policy;
+    this.placement = placementOf({ guardEnabled: settings.guardEnabled, blockProjectType: settings.memoryBlockProjectType });
     for (const dropped of resolved.droppedRows) opts.log(dropped);
     if (opts.rosterEvidenceDirectory && opts.resumeSessionId) {
       for (const injection of readRosterEvidence(opts.rosterEvidenceDirectory, opts.resumeSessionId, opts.log).injections)
@@ -840,7 +845,7 @@ ${ctxJson}`
     const linkedItem = this.opts.todoStore ? this.opts.todoLinkedItem : undefined;
     const singleSummary = this.opts.closingSummary === true;
     const systemPrompt = (tail: string) => conversationSystemPrompt(this.opts.fileLinkInstruction === true, this.opts.planInstruction !== false, this.opts.cwd, tail,
-      singleSummary ? { linked: linkedItem !== undefined } : undefined, this.opts.replyFiguresInstruction === true);
+      singleSummary ? { linked: linkedItem !== undefined } : undefined, this.opts.replyFiguresInstruction === true, this.opts.termInstruction === true);
     options.systemPrompt = systemPrompt(this.placement.line);
     this.rosterInjections.push(injectionOf(this.orchestrationEnabled ? orchestrationVariants(this.roster, this.opts.externalModels) : [], Date.now(), true));
     if (this.orchestrationEnabled) {
@@ -884,11 +889,10 @@ ${ctxJson}`
             const suppliedId = (extra as { _meta?: Record<string, unknown> } | undefined)?._meta?.["claudecode/toolUseId"];
             const toolUse = this.externalToolUses.find(entry => typeof suppliedId === "string" ? entry.id === suppliedId : isDeepStrictEqual(entry.input, input));
             if (toolUse) this.externalToolUses.splice(this.externalToolUses.indexOf(toolUse), 1);
-            const runId = randomUUID(), dispatchId = randomUUID(), recipient = `external:${runId}`;
             const run = await runExternal(row, input, { cwd: this.opts.cwd, configDir: claudeConfigDir(), timeoutMinutes: this.externalTimeoutMinutes, apiKeyPolicy: this.opts.apiKeyPolicy }, {
               signal: controller.signal,
             });
-            const record = await this.recordRun({ ...run.record, runId, dispatchId, recipient,
+            const record = await this.recordRun({ ...run.record,
               ...(toolUse ? { toolUseId: toolUse.id } : typeof suppliedId === "string" ? { toolUseId: suppliedId } : {}) });
             const result = record.outcome !== "ok" && record.reason !== run.record.reason
               ? { isError: true, content: [...run.result.content, { type: "text" as const, text: record.reason! }] } : run.result;
@@ -1172,59 +1176,42 @@ ${ctxJson}`
     return this.opts.orderInput === undefined ? Promise.resolve(queue()) : this.opts.orderInput(queue);
   }
 
-  sendSteeringEnvelope(envelopeText: string): SteeringSendResult {
-    const admit = (): SteeringAdmission => admitSteeringSend(
-      { closed: this.closed, turnState: this.normalizer.turnState },
-      envelopeText,
-      checkEnvelopeRedaction
-    );
-    const admission = admit();
-    if (!admission.ok) return admission;
-    void this.inSendOrder(() => {
-      if (!admit().ok) return false;
-      const uuid = randomUUID();
-      this.normalizer.noteAutomaticInput(uuid);
-      this.queueUserInput([{ type: "text", text: envelopeText }], { uuid });
-      return true;
-    });
-    return { ok: true };
+  private envelopeAdmission(admitEnvelope: typeof admitSteeringSend, envelopeText: string): () => SteeringAdmission {
+    return () => admitEnvelope({ closed: this.closed, turnState: this.normalizer.turnState }, envelopeText, checkEnvelopeRedaction);
   }
 
-  sendReportEnvelope(envelopeText: string): SteeringSendResult {
-    const admit = (): SteeringAdmission => admitReportSend(
-      { closed: this.closed, turnState: this.normalizer.turnState },
-      envelopeText,
-      checkEnvelopeRedaction
-    );
-    const admission = admit();
-    if (!admission.ok) return admission;
-    void this.inSendOrder(() => {
-      if (!admit().ok) return false;
-      const uuid = randomUUID();
-      this.normalizer.noteAutomaticInput(uuid);
-      this.queueUserInput([{ type: "text", text: envelopeText }], { uuid });
-      return true;
-    });
-    return { ok: true };
-  }
-
-  sendHandoffNotice(envelopeText: string, notice: HandoffNoticeFacts): HandoffNoticeSendResult {
-    const admit = (): SteeringAdmission => admitHandoffNoticeSend(
-      { closed: this.closed, turnState: this.normalizer.turnState },
-      envelopeText,
-      checkEnvelopeRedaction
-    );
+  private queueAdmittedEnvelope(admitEnvelope: typeof admitSteeringSend, envelopeText: string, beforeQueue: (uuid: ReturnType<typeof randomUUID>) => void): HandoffNoticeSendResult {
+    const admit = this.envelopeAdmission(admitEnvelope, envelopeText);
     const admission = admit();
     if (!admission.ok) return admission;
     const handedOff = this.inSendOrder(() => {
       if (!admit().ok) return false;
       const uuid = randomUUID();
-      this.normalizer.startTurn(undefined, { timestamp: Date.now() }, true);
-      this.emit({ kind: "local_command_output", text: handoffNoticeCardText(notice), uuid, handoffNotice: notice });
+      beforeQueue(uuid);
       this.queueUserInput([{ type: "text", text: envelopeText }], { uuid });
       return true;
     });
     return { ok: true, handedOff };
+  }
+
+  private sendAutomaticEnvelope(admitEnvelope: typeof admitSteeringSend, envelopeText: string): SteeringSendResult {
+    const sent = this.queueAdmittedEnvelope(admitEnvelope, envelopeText, (uuid) => this.normalizer.noteAutomaticInput(uuid));
+    return sent.ok ? { ok: true } : sent;
+  }
+
+  sendSteeringEnvelope(envelopeText: string): SteeringSendResult {
+    return this.sendAutomaticEnvelope(admitSteeringSend, envelopeText);
+  }
+
+  sendReportEnvelope(envelopeText: string): SteeringSendResult {
+    return this.sendAutomaticEnvelope(admitReportSend, envelopeText);
+  }
+
+  sendHandoffNotice(envelopeText: string, notice: HandoffNoticeFacts): HandoffNoticeSendResult {
+    return this.queueAdmittedEnvelope(admitHandoffNoticeSend, envelopeText, (uuid) => {
+      this.normalizer.startTurn(undefined, { timestamp: Date.now() }, true);
+      this.emit({ kind: "local_command_output", text: handoffNoticeCardText(notice), uuid, handoffNotice: notice });
+    });
   }
 
   private queueUserInput(content: UserContentBlock[], extra: { isMeta?: true; uuid: `${string}-${string}-${string}-${string}-${string}` }, typed = false): void {
@@ -1316,7 +1303,7 @@ ${ctxJson}`
     const drained = this.inputQueue.map((input) => input.uuid);
     this.inputQueue = [];
     this.retractCancelledInputs(drained);
-    for (const requestId of this.pendingApprovals.keys()) this.resolveApproval(requestId, "deny", undefined, APPROVAL_RESOLVED_BY.interrupt);
+    this.denyPendingApprovals(APPROVAL_RESOLVED_BY.interrupt);
     const timeoutMs = this.opts.interruptForceKillTimeoutMs;
     this.interruptTimer = setTimeout(() => {
       if (this.normalizer.turnState === "interrupting" && this.normalizer.currentTurnId === turnId) {
@@ -1503,7 +1490,7 @@ ${ctxJson}`
       clearTimeout(this.interruptTimer);
       this.interruptTimer = null;
     }
-    for (const requestId of this.pendingApprovals.keys()) this.resolveApproval(requestId, "deny", undefined, APPROVAL_RESOLVED_BY.dispose);
+    this.denyPendingApprovals(APPROVAL_RESOLVED_BY.dispose);
     this.inputWaiter?.();
     this.inputWaiter = null;
     try {
@@ -1539,15 +1526,19 @@ ${ctxJson}`
     }
   }
 
-  async setEffort(effort: OrchestrationEffort | null): Promise<void> {
+  private connectedQuery(): NonNullable<typeof this.q> {
     if (!this.q || this.closed) throw new Error("Claude conversation is not connected");
+    return this.q;
+  }
+
+  async setEffort(effort: OrchestrationEffort | null): Promise<void> {
+    const q = this.connectedQuery();
     this.invalidateHandoffContextUsage();
-    await this.q.applyFlagSettings({ effortLevel: effort });
+    await q.applyFlagSettings({ effortLevel: effort });
   }
 
   async setRemoteControl(enabled: boolean, reattachSessionId?: string): Promise<RemoteControlSession | null> {
-    if (!this.q || this.closed) throw new Error("Claude conversation is not connected");
-    return enableRemoteControl(this.q, enabled, reattachSessionId);
+    return enableRemoteControl(this.connectedQuery(), enabled, reattachSessionId);
   }
 
   async remoteControlAutoEnable(): Promise<boolean> {
@@ -1657,6 +1648,10 @@ ${ctxJson}`
       const useContent = behavior === "allow" ? content : undefined;
       p.resolve({ behavior, resolvedBy, ...(useAnswers ? { answers: useAnswers } : {}), ...(useContent ? { content: useContent } : {}) });
     }
+  }
+
+  private denyPendingApprovals(resolvedBy: string): void {
+    for (const requestId of this.pendingApprovals.keys()) this.resolveApproval(requestId, "deny", undefined, resolvedBy);
   }
 
   elicitationUrlToOpen(requestId: string): string | undefined {

@@ -246,9 +246,14 @@ export function todoInsertPosition(items: readonly TodoSlotItem[], slot: TodoIns
 export function todoSlotNear(items: readonly TodoSlotItem[], id: string, where: "above" | "below"): TodoInsertSlot | undefined {
   const item = items.find(entry => entry.id === id);
   if (!item) return undefined;
+  const after = todoSlotAfter(items, item);
+  return where === "above" ? { ...after, before: item.id } : after;
+}
+
+function todoSlotAfter(items: readonly TodoSlotItem[], item: TodoSlotItem): TodoInsertSlot {
   const siblings = todoSiblings(items, item.parentId, undefined);
   const next = siblings[siblings.indexOf(item) + 1];
-  return { parentId: item.parentId, group: item.parentId === null ? item.group ?? null : null, before: where === "above" ? item.id : next?.id ?? null };
+  return { parentId: item.parentId, group: item.parentId === null ? item.group ?? null : null, before: next?.id ?? null };
 }
 
 export function todoSlotIndent(items: readonly TodoSlotItem[], slot: TodoInsertSlot, direction: 1 | -1): TodoInsertSlot | undefined {
@@ -260,9 +265,7 @@ export function todoSlotIndent(items: readonly TodoSlotItem[], slot: TodoInsertS
   }
   const parent = slot.parentId === null ? undefined : items.find(item => item.id === slot.parentId);
   if (!parent) return undefined;
-  const siblings = todoSiblings(items, parent.parentId, undefined);
-  const after = siblings[siblings.indexOf(parent) + 1];
-  return { parentId: parent.parentId, group: parent.parentId === null ? parent.group ?? null : null, before: after?.id ?? null };
+  return todoSlotAfter(items, parent);
 }
 
 export function deriveTodoList(items: readonly TodoListItem[], options: TodoListOptions): TodoListView {

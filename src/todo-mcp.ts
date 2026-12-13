@@ -8,11 +8,12 @@ import {
   TODO_PRIORITIES, TODO_SERVER_NAME, TODO_STATE_BRACKETS, TODO_STATE_CHECKBOXES, TODO_STATE_SEPARATORS, TODO_STATE_TRAILING_WORDS, TODO_STATE_WORDS, TODO_TITLE_PARTICLES, todoTitlePlaceOf, todoTitleRepeat, TODO_TOOL_KINDS, todoToolName, type TodoToolKind, TODO_STATES, TODO_TITLE_MAX, TODO_WRITE_TOOLS, WORK_MEMO_SECTIONS, type WorkMemoSection, type TodoDocument, type TodoItem, type TodoMemoVersion,
   type TodoChange, type TodoOperation, type TodoOperationError, type TodoPlacementBasis, type TodoOperationFailure, type TodoOperationResult, type TodoRevertBlock, type TodoTidyStep,
 } from "./todo-model";
-import { TodoStoreError, type TodoStore } from "./todo-store";
+import { describeTodoError, TodoStoreError, type TodoStore } from "./todo-store";
 import { changeGeneration, TODO_CLAUDE_CHANGES_MAX, todoClaudeChangeUnits, todoClipped } from "./todo-change-view";
 import { TODO_CHANGES_REQUEST_MAX } from "./protocol";
 import { TODO_SPLIT_FENCE_INFO } from "./markdown-ast";
 import { MIGRATION_CATEGORIES } from "./migration-categories";
+import { CLAUDE_ENV_ENTRIES } from "./migration-plan";
 import { todoGroupLabel } from "./todo-labels";
 
 export { TODO_SERVER_NAME } from "./todo-model";
@@ -264,8 +265,12 @@ function listView(document: TodoDocument): ListView {
   return { live, numbers, path: itemId => todoPlaceText(todoPlaceOf(live, itemId, entry => numbers.get(entry) ?? ""), todoGroupLabel()) };
 }
 
+function shownChildren(view: ListView, parentId: string | null, hidden: ReadonlySet<string>): TodoItem[] {
+  return liveChildren(view.live, parentId).filter(child => !hidden.has(child.id));
+}
+
 function itemView(view: ListView, item: TodoItem, detail: boolean, hidden: ReadonlySet<string> = new Set()): Record<string, unknown> {
-  const children = liveChildren(view.live, item.id).filter(child => !hidden.has(child.id)).map(child => itemView(view, child, false, hidden));
+  const children = shownChildren(view, item.id, hidden).map(child => itemView(view, child, false, hidden));
   return {
     id: item.id, number: view.numbers.get(item.id) ?? "", title: item.title, state: item.state, ...(item.by === TODO_LAISORA ? { by: TODO_LAISORA } : {}),
     ...(item.due ? { due: item.due } : {}), ...(item.start ? { start: item.start } : {}), ...(item.priority ? { priority: item.priority } : {}), ...(item.group ? { group: item.group } : {}),
@@ -315,14 +320,14 @@ function aliasViews(document: TodoDocument, view: ListView): Array<Record<string
 function treeView(view: ListView, input: Record<string, unknown>, context: Record<string, string> | undefined, noGroupNames: readonly string[]): Record<string, unknown> {
   const finished = todoFinishedIds(view.live);
   const hidden: ReadonlySet<string> = input.done === true ? new Set() : finished;
-  const roots = liveChildren(view.live, null).filter(item => !hidden.has(item.id)).sort((a, b) => Number(view.numbers.get(a.id)) - Number(view.numbers.get(b.id)));
+  const roots = shownChildren(view, null, hidden).sort((a, b) => Number(view.numbers.get(a.id)) - Number(view.numbers.get(b.id)));
   const asked = typeof input.group === "string" ? (noGroupNames.includes(input.group) ? null : input.group) : undefined;
   const contextGroup = context?.group;
   const chosen: string | null | undefined = input.all === true ? undefined : asked !== undefined ? asked
     : contextGroup !== undefined && roots.some(item => (item.group ?? null) === contextGroup) ? contextGroup : undefined;
   const fallback = input.all !== true && asked === undefined && chosen === undefined;
   const picked = roots.filter(item => chosen === undefined || (item.group ?? null) === chosen);
-  const size = (item: TodoItem): number => 1 + liveChildren(view.live, item.id).filter(child => !hidden.has(child.id)).reduce((count, child) => count + size(child), 0);
+  const size = (item: TodoItem): number => 1 + shownChildren(view, item.id, hidden).reduce((count, child) => count + size(child), 0);
   const shownRoots: TodoItem[] = [];
   let total = 0;
   for (const item of picked) {
@@ -375,12 +380,19 @@ function changeUnitsView(document: TodoDocument, view: ListView, itemId: string 
 
 type AddInput = { readonly title?: string; readonly group?: string; readonly children?: readonly AddInput[] };
 
-function addNodeOf(input: Record<string, unknown>, sessionId: string | undefined, placedFrom: string | undefined): TodoAddNode {
+function itemFieldValuesOf(input: Record<string, unknown>) {
   const value = input as Record<string, never>;
   return { title: value.title, group: value.group, due: value.due, start: value.start, priority: value.priority,
     waiting: value.waiting, repeat: value.repeat, estimate: value.estimate, tags: value.tags,
-    ...(value.new_group === true ? { newGroup: true } : {}), ...(placedFrom ? { placedFrom } : {}), ...(value.case_words !== undefined ? { caseWords: value.case_words } : {}), ...(value.basis !== undefined ? { basis: value.basis } : {}), ...(value.imported === true ? { imported: true } : {}),
-    ...(sessionId ? { sourceSession: sessionId } : {}), ...(value.due_reason !== undefined ? { dueReason: value.due_reason } : {}), ...(value.priority_reason !== undefined ? { priorityReason: value.priority_reason } : {}),
+    ...(value.new_group === true ? { newGroup: true as const } : {}),
+    ...(value.due_reason !== undefined ? { dueReason: value.due_reason } : {}), ...(value.priority_reason !== undefined ? { priorityReason: value.priority_reason } : {}) };
+}
+
+function addNodeOf(input: Record<string, unknown>, sessionId: string | undefined, placedFrom: string | undefined): TodoAddNode {
+  const value = input as Record<string, never>;
+  return { ...itemFieldValuesOf(input),
+    ...(placedFrom ? { placedFrom } : {}), ...(value.case_words !== undefined ? { caseWords: value.case_words } : {}), ...(value.basis !== undefined ? { basis: value.basis } : {}), ...(value.imported === true ? { imported: true } : {}),
+    ...(sessionId ? { sourceSession: sessionId } : {}),
     ...(Array.isArray(input.children) ? { children: (input.children as Record<string, unknown>[]).map(child => addNodeOf(child, sessionId, placedFrom)) } : {}) };
 }
 
@@ -475,9 +487,7 @@ function operationOf(kind: Exclude<TodoToolKind, "list">, input: Record<string, 
       if (link !== undefined && typeof link !== "string") return { kind: "addDoc", id: value.id, doc: link };
       if (typeof input.remove_reference === "string") return { kind: "removeDoc", id: value.id, docId: input.remove_reference };
       if (labelled) return { kind: "docLabel", id: value.id, docId: labelled.id, label: labelled.label };
-      return { kind: "update", id: value.id, title: value.title, group: value.group, due: value.due, start: value.start, priority: value.priority,
-        waiting: value.waiting, repeat: value.repeat, estimate: value.estimate, tags: value.tags, ...(value.new_group === true ? { newGroup: true } : {}),
-        ...(value.due_reason !== undefined ? { dueReason: value.due_reason } : {}), ...(value.priority_reason !== undefined ? { priorityReason: value.priority_reason } : {}),
+      return { kind: "update", id: value.id, ...itemFieldValuesOf(input),
         ...(value.requested === true ? { basis: "requested" } : {}) };
     }
     case "move": return { kind: "move", id: value.id, parentId: value.parent ?? null, position: value.position, ...(value.requested === true ? { basis: "requested" } : {}) };
@@ -606,7 +616,7 @@ export interface TodoMigrationTools {
   rebind(input: { dirName: string; newCwd: string; oldCwd?: string }, runningCwd?: string): Promise<{ text: string; isError: boolean }>;
 }
 
-const MIGRATION_EXPORT_DESCRIPTION = "Write the user's LAISORA migration ZIP, the same export as the Migration tab of LAISORA's settings: the latest ToDo with its images, the LAISORA settings the user set, the Claude environment (CLAUDE.md, rules, hooks, skills, agents, commands, output-styles, plugins, settings.json, settings.local.json, keybindings.json and the user's MCP servers of ~/.claude.json, never login credentials), the conversation records of every work folder and Claude's memory of every work folder. Use it only when the user asks to export or move to another PC; the user confirms the destination and categories in a VS Code dialog first. The result lists what went in, the size of the conversation records and memory and a warning naming (never showing) the MCP servers and settings entries that look like keys and went in; tell the user. The ZIP holds LAISORA-MIGRATION.md, which explains the import and what to finish by hand on the new PC.";
+const MIGRATION_EXPORT_DESCRIPTION = "Write the user's LAISORA migration ZIP, the same export as the Migration tab of LAISORA's settings: the latest ToDo with its images, the LAISORA settings the user set, the Claude environment (" + CLAUDE_ENV_ENTRIES.join(", ") + " and the user's MCP servers of ~/.claude.json, never login credentials), the conversation records of every work folder and Claude's memory of every work folder. Use it only when the user asks to export or move to another PC; the user confirms the destination and categories in a VS Code dialog first. The result lists what went in, the size of the conversation records and memory and a warning naming (never showing) the MCP servers and settings entries that look like keys and went in; tell the user. The ZIP holds LAISORA-MIGRATION.md, which explains the import and what to finish by hand on the new PC.";
 const MIGRATION_IMPORT_DESCRIPTION = "Import a LAISORA migration ZIP the user names (the Migration tab's import starts a conversation that uses this tool): the user confirms in a VS Code dialog listing the categories and counts before anything is placed. Use it only when the user asks to import that ZIP. The result starts with error, the work folders not found on this PC (unresolved; their records and memory stay under the old folder name), the path of the archive's LAISORA-MIGRATION.md copied to this PC (guide) and the backup folder (backups), then counts per category (claudeFiles, mcpServers, laisoraSettings, todo, and workFolders as totals across the work folders); only what failed or was not placed is named (claudeFiles.backedUpNotPlaced, mcpServers.notAdded, laisoraSettings.failed, todo.notPlaced). Re-bind each with rebind_migrated_folder after asking the user where it is now.";
 const MIGRATION_REBIND_DESCRIPTION = "Re-bind one work folder that import_migration reported as not found on this PC (its unresolved list) to the folder where the project is now: moves its conversation records and memory from ~/.claude/projects/<dirName> to the place Claude Code reads for newCwd (never overwriting files already there), adds the new work folder to each moved record, changes LAISORA ToDo group bindings from the old folder to newCwd, and checks that each moved conversation now belongs to newCwd. It refuses a folder that already belongs to an existing work folder and the folder of this conversation; if it fails midway the result says what was moved and calling it again with the same arguments finishes the move. The user confirms in a VS Code dialog first. Ask the user for newCwd; do not guess it.";
 
@@ -615,11 +625,12 @@ export function createTodoMcpServer(sdk: Pick<typeof Sdk, "createSdkMcpServer" |
   const run = async (body: () => Promise<Reply>): Promise<Reply> => {
     try { return await body(); }
     catch (error) {
-      log(`[todo] tool call failed: ${String(error instanceof TodoStoreError ? error.detail ?? error : error)}`);
+      log(`[todo] tool call failed: ${describeTodoError(error)}`);
       const code = error instanceof TodoStoreError ? error.code : "io";
       return reply(todoFailureResultText(`store-${code}`, STORE_ERRORS[code]), true);
     }
   };
+  const rootRefusal = (extra: unknown): Reply | undefined => gate.consume(extra) ? undefined : reply(todoFailureResultText("root-only", TODO_ROOT_ONLY), true);
   const placement = async (kind: TodoToolKind, input: Record<string, unknown>): Promise<{ folder?: string; group?: string; basis?: TodoPlacementBasis; reason?: string }> => {
     if (kind !== "add") return {};
     const document = await store.read();
@@ -641,13 +652,15 @@ export function createTodoMcpServer(sdk: Pick<typeof Sdk, "createSdkMcpServer" |
       categories: z.array(z.enum(MIGRATION_CATEGORIES)).min(1).optional().describe("What to export; omitted = all. conversations = the conversation records and memory = Claude's memory, each of every work folder under ~/.claude/projects."),
       output: z.string().min(1).describe("Absolute path of the ZIP to write; must not exist yet."),
     }, async (input: { categories?: string[]; output: string }, extra: unknown) => {
-      if (!gate.consume(extra)) return reply(todoFailureResultText("root-only", TODO_ROOT_ONLY), true);
+      const refused = rootRefusal(extra);
+      if (refused) return refused;
       const result = await migration.export(input);
       return reply(result.text, result.isError);
     }),
     sdk.tool(TODO_MIGRATION_TOOL_KINDS[1], MIGRATION_IMPORT_DESCRIPTION, { path: z.string().min(1).describe("Absolute path of the migration ZIP.") },
       async (input: { path: string }, extra: unknown) => {
-        if (!gate.consume(extra)) return reply(todoFailureResultText("root-only", TODO_ROOT_ONLY), true);
+        const refused = rootRefusal(extra);
+        if (refused) return refused;
         const result = await migration.import(input.path);
         return reply(result.text, result.isError);
       }),
@@ -656,7 +669,8 @@ export function createTodoMcpServer(sdk: Pick<typeof Sdk, "createSdkMcpServer" |
       newCwd: z.string().min(1).describe("Absolute path of the existing folder where the project is now on this PC."),
       oldCwd: z.string().min(1).optional().describe("The cwd of the same unresolved entry; lets the tool re-bind ToDo groups even when called again after a partial move."),
     }, async (input: { dirName: string; newCwd: string; oldCwd?: string }, extra: unknown) => {
-      if (!gate.consume(extra)) return reply(todoFailureResultText("root-only", TODO_ROOT_ONLY), true);
+      const refused = rootRefusal(extra);
+      if (refused) return refused;
       const result = await migration.rebind(input, contextOf()?.cwd);
       return reply(result.text, result.isError);
     }),
@@ -664,7 +678,8 @@ export function createTodoMcpServer(sdk: Pick<typeof Sdk, "createSdkMcpServer" |
   return sdk.createSdkMcpServer({ name: TODO_SERVER_NAME, tools: [...migrationTools, ...TODO_TOOL_KINDS.map(kind => sdk.tool(kind, TODO_DESCRIPTIONS[kind],
     TODO_INPUTS[kind] as Record<string, z.ZodType>,
     async (given: Record<string, unknown>, extra: unknown) => run(async () => {
-      if (kind !== "list" && !gate.consume(extra)) return reply(todoFailureResultText("root-only", TODO_ROOT_ONLY), true);
+      const refused = kind !== "list" ? rootRefusal(extra) : undefined;
+      if (refused) return refused;
       const input = kind === "add" ? addInputWithSharedFields(addInputWithoutRepeatedTitle(given)) : kind === "write_memo" ? memoInputWithPlainText(given) : given;
       const invalid = inputError(kind, input);
       if (invalid !== undefined) return reply(todoFailureResultText("input", invalid), true);

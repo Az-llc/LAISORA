@@ -4,9 +4,11 @@ import * as l10n from "@vscode/l10n";
 import { isTodoId, todoToolName } from "./todo-model";
 import { formatHandoffTime, formatHandoffTokens } from "./handoff-format";
 import { closingSummaryAfterHandoffOn, HANDOFF_AUTO_SETTING_KEYS, type HandoffAutoSettings } from "./protocol";
+import { isNonNegativeSafeInteger } from "./number-guards";
 import { closingSummaryInstruction } from "./closing-summary";
 import type { LaisoraInput } from "./laisora-input";
 import { isObjectRecord } from "./object-record";
+import { ENVELOPE_VERSION_RE, envelopeTagPatterns } from "./envelope-tag";
 
 export const STEER_TAG = "laisora-steer";
 export const STEER_SCHEMA = "gs1";
@@ -70,9 +72,7 @@ export type SteeringParseResult =
 
 export const STEER_LEVEL_BY_MODE: Record<SteeringEnvelopeMode, SteeringLevel> = { steer: 2, escalate: 3, report: 2, handoff_notice: 2 };
 
-const OPEN_RE = new RegExp(`^<${STEER_TAG}(\\s[^>]*)?>`, "i");
-const VERSION_RE = /version\s*=\s*"([^"]*)"/i;
-const CLOSE_TAG = `</${STEER_TAG}>`;
+const { openRe: OPEN_RE, closeTag: CLOSE_TAG } = envelopeTagPatterns(STEER_TAG);
 
 const ROOT_KEYS = new Set(["schema", "mode", "level", "issuedAt", "trigger", "decision", "signals", "notice", "instruction"]);
 const NOTICE_KEYS: Record<HandoffNoticeFacts["reason"], Set<string>> = {
@@ -102,20 +102,15 @@ function lostTimeNote(s: SteeringSignalSummary): string {
   return s.lostMs !== undefined && s.lostMs >= 60_000 ? `, about ${Math.round(s.lostMs / 60_000)} min lost` : "";
 }
 
-function describeSignals(signals: readonly SteeringSignalSummary[]): string {
+function describeSignals(signals: readonly SteeringSignalSummary[], subjectOf: (s: SteeringSignalSummary) => string = (s) => s.subjectId): string {
   return signals
-    .map((s) => `${s.kind} on ${s.subjectId} (count ${s.count}${lostTimeNote(s)})${s.taskId ? ` task ${s.taskId}` : ""}`)
+    .map((s) => `${s.kind} on ${subjectOf(s)} (count ${s.count}${lostTimeNote(s)})${s.taskId ? ` task ${s.taskId}` : ""}`)
     .join("; ");
 }
 
 export function steeringInstruction(mode: SteeringMode, signals: readonly SteeringSignalSummary[]): string {
   if (mode === "report") {
-    const observed = signals
-      .map((s) => {
-        const onWhat = s.target === "root" ? "the root conversation" : s.subjectId;
-        return `${s.kind} on ${onWhat} (count ${s.count}${lostTimeNote(s)})${s.taskId ? ` task ${s.taskId}` : ""}`;
-      })
-      .join("; ");
+    const observed = describeSignals(signals, (s) => (s.target === "root" ? "the root conversation" : s.subjectId));
     const stopped = signals
       .filter((s) => s.kind === "delegation_stopped")
       .map((s) =>
@@ -202,15 +197,11 @@ export function buildHandoffNoticeEnvelope(notice: HandoffNoticeFacts, issuedAt:
   });
 }
 
-function isNonNegativeInteger(v: unknown): v is number {
-  return typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
-}
-
 function isHandoffNoticeFacts(v: unknown): v is HandoffNoticeFacts {
   if (!isObjectRecord(v) || (v.reason !== "size" && v.reason !== "cache_expiry")) return false;
-  if (!hasOnlyKeys(v, NOTICE_KEYS[v.reason]) || !isNonNegativeInteger(v.totalTokens)) return false;
+  if (!hasOnlyKeys(v, NOTICE_KEYS[v.reason]) || !isNonNegativeSafeInteger(v.totalTokens)) return false;
   if (v.todoItemId !== undefined && !(isTodoId(v.todoItemId) && NOTICE_ITEM_ID_RE.test(v.todoItemId))) return false;
-  return v.reason === "size" ? isNonNegativeInteger(v.threshold) : isNonNegativeInteger(v.expiresAt);
+  return v.reason === "size" ? isNonNegativeSafeInteger(v.threshold) : isNonNegativeSafeInteger(v.expiresAt);
 }
 
 export function buildSteeringEnvelope(body: SteeringEnvelopeBody, version = "1"): string {
@@ -227,7 +218,7 @@ export function parseSteeringEnvelope(text: string): SteeringParseResult {
   if (closeAt < 0) return { ok: false, reason: "unterminated" };
   if (trimmed.slice(closeAt + CLOSE_TAG.length).trim() !== "") return { ok: false, reason: "trailing_content" };
 
-  const version = VERSION_RE.exec(open[1] ?? "")?.[1];
+  const version = ENVELOPE_VERSION_RE.exec(open[1] ?? "")?.[1];
   if (version === undefined) return { ok: false, reason: "missing_version" };
   if (!STEER_SUPPORTED_VERSIONS.includes(version)) return { ok: false, reason: "unsupported_version" };
 
@@ -352,17 +343,41 @@ export type SteeringAdmission =
   | { ok: true }
   | { ok: false; reason: SteeringSendRejectReason; message: string; transient: boolean };
 
+function rejectClosedOrInterrupting(
+  state: { closed: boolean; turnState: "idle" | "running" | "interrupting" },
+  messages: { closed: string; interrupting: string }
+): SteeringAdmission | undefined {
+  if (state.closed) {
+    return { ok: false, reason: "closed", message: messages.closed, transient: true };
+  }
+  if (state.turnState === "interrupting") {
+    return { ok: false, reason: "interrupting", message: messages.interrupting, transient: true };
+  }
+  return undefined;
+}
+
+function admitRedaction(
+  envelopeText: string,
+  checkRedaction: (text: string) => { ok: true } | { ok: false; violations: { field: string }[] },
+  abortMessage: (fields: string) => string
+): SteeringAdmission {
+  const redaction = checkRedaction(envelopeText);
+  if (!redaction.ok) {
+    return { ok: false, reason: "redaction", message: abortMessage(redaction.violations.map((v) => v.field).join(", ")), transient: false };
+  }
+  return { ok: true };
+}
+
 export function admitSteeringSend(
   state: { closed: boolean; turnState: "idle" | "running" | "interrupting" },
   envelopeText: string,
   checkRedaction: (text: string) => { ok: true } | { ok: false; violations: { field: string }[] }
 ): SteeringAdmission {
-  if (state.closed) {
-    return { ok: false, reason: "closed", message: l10n.t("The conversation has ended. Steering cannot be submitted."), transient: true };
-  }
-  if (state.turnState === "interrupting") {
-    return { ok: false, reason: "interrupting", message: l10n.t("Interrupt in progress. Steering cannot be submitted."), transient: true };
-  }
+  const rejected = rejectClosedOrInterrupting(state, {
+    closed: l10n.t("The conversation has ended. Steering cannot be submitted."),
+    interrupting: l10n.t("Interrupt in progress. Steering cannot be submitted."),
+  });
+  if (rejected) return rejected;
   if (state.turnState !== "running") {
     return {
       ok: false,
@@ -375,16 +390,7 @@ export function admitSteeringSend(
   if (!parsed.ok) {
     return { ok: false, reason: "invalid_envelope", message: l10n.t("Invalid steering envelope ({0}).", parsed.reason), transient: false };
   }
-  const redaction = checkRedaction(envelopeText);
-  if (!redaction.ok) {
-    return {
-      ok: false,
-      reason: "redaction",
-      message: l10n.t("Steering aborted (Host-only values included: {0})", redaction.violations.map((v) => v.field).join(", ")),
-      transient: false,
-    };
-  }
-  return { ok: true };
+  return admitRedaction(envelopeText, checkRedaction, (fields) => l10n.t("Steering aborted (Host-only values included: {0})", fields));
 }
 
 export function admitReportSend(
@@ -392,12 +398,11 @@ export function admitReportSend(
   envelopeText: string,
   checkRedaction: (text: string) => { ok: true } | { ok: false; violations: { field: string }[] }
 ): SteeringAdmission {
-  if (state.closed) {
-    return { ok: false, reason: "closed", message: l10n.t("The conversation has ended. A report cannot be submitted."), transient: true };
-  }
-  if (state.turnState === "interrupting") {
-    return { ok: false, reason: "interrupting", message: l10n.t("Interrupt in progress. A report cannot be submitted."), transient: true };
-  }
+  const rejected = rejectClosedOrInterrupting(state, {
+    closed: l10n.t("The conversation has ended. A report cannot be submitted."),
+    interrupting: l10n.t("Interrupt in progress. A report cannot be submitted."),
+  });
+  if (rejected) return rejected;
   const parsed = parseSteeringEnvelope(envelopeText);
   if (!parsed.ok) {
     return { ok: false, reason: "invalid_envelope", message: l10n.t("Invalid report envelope ({0}).", parsed.reason), transient: false };
@@ -405,16 +410,7 @@ export function admitReportSend(
   if (parsed.body.mode !== "report") {
     return { ok: false, reason: "invalid_envelope", message: l10n.t("Modes other than report cannot be sent with admitReportSend."), transient: false };
   }
-  const redaction = checkRedaction(envelopeText);
-  if (!redaction.ok) {
-    return {
-      ok: false,
-      reason: "redaction",
-      message: l10n.t("Report aborted (Host-only values included: {0})", redaction.violations.map((v) => v.field).join(", ")),
-      transient: false,
-    };
-  }
-  return { ok: true };
+  return admitRedaction(envelopeText, checkRedaction, (fields) => l10n.t("Report aborted (Host-only values included: {0})", fields));
 }
 
 export function admitIdleSend(state: { closed: boolean; turnState: "idle" | "running" | "interrupting" }, what: string): SteeringAdmission {
@@ -434,11 +430,7 @@ export function admitHandoffNoticeSend(
   if (!parsed.ok || parsed.body.mode !== "handoff_notice") {
     return { ok: false, reason: "invalid_envelope", message: `handoff notice: invalid envelope (${parsed.ok ? parsed.body.mode : parsed.reason})`, transient: false };
   }
-  const redaction = checkRedaction(envelopeText);
-  if (!redaction.ok) {
-    return { ok: false, reason: "redaction", message: `handoff notice: Host-only values included (${redaction.violations.map((v) => v.field).join(", ")})`, transient: false };
-  }
-  return { ok: true };
+  return admitRedaction(envelopeText, checkRedaction, (fields) => `handoff notice: Host-only values included (${fields})`);
 }
 
 export function handoffNoticeTitle(notice: HandoffNoticeFacts): string {

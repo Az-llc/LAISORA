@@ -10,8 +10,8 @@ import {
   VERDICT_KINDS, isImprovementFirstMessage, lastVerdictsBlock, startsWithImprovementFirstMessage, parseVerdicts, type ImprovementVerdict,
 } from "./improvement-brief";
 import { parseLaisoraInput } from "./laisora-input";
-import { HOOK_DENIAL_EVENT, classifyToolFailure, stripToolUseErrorTags, type ToolFailureKind, type ToolFailureRecord } from "./tool-result-signals";
-import { isShellTool, toolDialect } from "./shell-tools";
+import { EXIT_CODE_RE, HOOK_DENIAL_EVENT, classifyToolFailure, toolResultText, type ToolFailureKind, type ToolFailureRecord } from "./tool-result-signals";
+import { ASSIGNMENT_RE, FIND_EXEC_ACTIONS, isShellTool, toolDialect } from "./shell-tools";
 import { escapeRegExp } from "./regexp-escape";
 import { FILE_TARGET_TOOL_SET, isFileChangingTool } from "./file-writing-tools";
 import { agentIdOfTranscriptName, forkCopiedLineCount, forkLaunchOf, readSubagentMetaSync, subagentMetaPathOf, SUBAGENTS_DIR_NAME, withoutForkLaunchAnswer, type ForkLaunch } from "./subagent-files";
@@ -19,6 +19,10 @@ import { ASK_UNANSWERED_KINDS, askUnansweredQuestions, type AskUnansweredKind } 
 import { singleToolUseResult } from "./edit-summary";
 import { capOldest } from "./evict-oldest";
 import { isObjectRecord } from "./object-record";
+import { setBounded } from "./bounded-memo";
+import { GIT_BASH_DRIVE_RE } from "./path-containment";
+import { errorText } from "./error-text";
+import { QUEUED_COMMAND_TYPE } from "./human-input-vocabulary";
 
 export const IMPROVEMENT_LINE_MAX_CHARS = 16 * 1024 * 1024;
 const RETRY_SIM = 0.8;
@@ -52,6 +56,12 @@ function hookReason(text: string): string {
   const lines = text.split("\n").map((l) => l.trim()).filter(Boolean);
   const head = lines[0] ?? "";
   return /[:：]$/.test(head) && lines[1] ? `${head} ${lines[1]}` : head;
+}
+const HOOK_DETAIL_CHARS = 140;
+const HOOK_SAMPLE_CHARS = 400;
+function hookDenialFields(text: string): { detail: string; sample: string } {
+  const reason = hookReason(text);
+  return { detail: norm(bracketFree(reason)).slice(0, HOOK_DETAIL_CHARS), sample: reason.slice(0, HOOK_SAMPLE_CHARS) };
 }
 export const LISTED_FROM_MIN_CONVERSATIONS: readonly PatternKind[] = ["nonzero_exit", "mcp_tool_error", "other"];
 
@@ -216,8 +226,7 @@ function memo<T>(cache: Map<string, T>, key: string, make: () => T): T {
   const hit = cache.get(key);
   if (hit !== undefined) return hit;
   const value = make();
-  if (cache.size >= MEMO_MAX) cache.clear();
-  cache.set(key, value);
+  setBounded(cache, MEMO_MAX, key, value);
   return value;
 }
 
@@ -259,10 +268,9 @@ function splitUncached(cmd: string, tool: string): CommandSegment[] {
     if (c === "|" && flat[i - 1] !== ">") { push("|"); continue; }
     if (pwsh && c === "{") {
       if (flat[i - 1] === "$" || flat[i - 1] === "@") {
-        let d = 1;
-        cur += c;
-        while (++i < flat.length && d > 0) { if (flat[i] === "{") d++; else if (flat[i] === "}") d--; cur += flat[i]; }
-        i--;
+        const close = braceEnd(flat, i + 1, flat.length);
+        cur += flat.slice(i, close + 1);
+        i = close;
         continue;
       }
       push(";");
@@ -289,6 +297,14 @@ const PREDICATE_GIT_RE = /^git\s+(?:-C\s+\S+\s+)?(?:merge-base\s+--is-ancestor|d
 const INLINE_READ_RE = /readFileSync|readdirSync|\bopen\(|read_text|readlines|json\.load|Get-Content/;
 const INLINE_ACT_RE = /writeFileSync|appendFileSync|\.write\(|spawn|exec(?:Sync|File)?\(|subprocess|os\.system|unlink|rmSync|mkdirSync|import\s*\(|from\s+["']\.|require\(["']\.|\bimport\s+\w+\s+from/;
 const isCmdlet = (word: string): boolean => /^[A-Z][a-z]+-[A-Z][A-Za-z]+$/.test(word);
+const isTransparentWord = (word: string, tool: string): boolean => TRANSPARENT_FILTERS.has(word) || (toolDialect(tool) === "powershell" && isCmdlet(word));
+
+function braceEnd(text: string, from: number, end: number): number {
+  let depth = 1;
+  let i = from;
+  for (; i < end && depth > 0; i++) { if (text[i] === "{") depth++; else if (text[i] === "}") depth--; }
+  return i - 1;
+}
 
 function closerCount(s: string, ch: string): number { let n = 0; for (const c of s) if (c === ch) n++; return n; }
 
@@ -308,15 +324,19 @@ function segmentBody(seg: string): string {
 
 const rawWord = (seg: string): string => (segmentBody(seg).match(/"[^"]*"|'[^']*'|\S+/) || [""])[0];
 
+function programBaseName(token: string): string {
+  return path.basename(token.replace(/^["']|["']$/g, "")).replace(/\.exe$/i, "");
+}
+
 function segmentWord(seg: string): string {
-  return path.basename(rawWord(seg).replace(/^["']|["']$/g, "")).replace(/\.exe$/i, "");
+  return programBaseName(rawWord(seg));
 }
 
 const isEchoSegment = (seg: string, tool: string): boolean => ECHO_PROGRAMS.has(segmentWord(seg)) || (toolDialect(tool) === "powershell" && /^["']/.test(segmentBody(seg)));
 
 function isProgramSegment(seg: string, tool = "Bash"): boolean {
   const body = segmentBody(seg);
-  if (!body || /^[A-Za-z_][A-Za-z0-9_]*=/.test(body)) return false;
+  if (!body || ASSIGNMENT_RE.test(body)) return false;
   if (toolDialect(tool) === "powershell" && /^["']/.test(body)) return false;
   const raw = rawWord(seg).replace(/^["']|["']$/g, "");
   if (!raw || /^[$(\d-]/.test(raw)) return false;
@@ -332,7 +352,7 @@ function writesOrRuns(word: string, body: string): boolean {
   if (/[<>]\(/.test(body)) return true;
   if (word === "git") return GIT_WRITE_RE.test(body);
   if (word === "sed") return /\s(?:-i\S*|--in-place)/.test(body);
-  if (word === "find") return /\s-(?:exec|execdir|delete|ok|okdir|fprint\w*)\b/.test(body);
+  if (word === "find") return FIND_WRITE_RE.test(body);
   if (word === "sort") return /\s(?:-o|--output)\b/.test(body);
   if (word === "awk") return /-i\s+inplace/.test(body);
   return false;
@@ -346,7 +366,10 @@ const isPredicateOrRead = (seg: string): boolean => {
 };
 
 const COMPARE_PROGRAMS = new Set(["diff", "cmp"]);
-const STATUS_TOKEN_RE =/^\$\{?(\?|PIPESTATUS\[(\d+)\]|LASTEXITCODE|env:LASTEXITCODE)\}?$/;
+const FIND_WRITE_RE = new RegExp(String.raw`\s(?:${[...FIND_EXEC_ACTIONS].join("|")}|-delete|-fprint\w*)\b`);
+const STATUS_REF_SOURCE = String.raw`\$\{?(\?|PIPESTATUS\[(\d+)\]|LASTEXITCODE|env:LASTEXITCODE)\}?`;
+const STATUS_TOKEN_RE = new RegExp(`^${STATUS_REF_SOURCE}$`);
+const STATUS_ASSIGN_RE = new RegExp(String.raw`^\$?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*["']?` + STATUS_REF_SOURCE + String.raw`["']?\s*$`);
 
 function statusOwnerBefore(segs: readonly CommandSegment[], i: number, ref: string, pipeIndex: string | undefined, tool: string): number | undefined {
   if (ref === "LASTEXITCODE" || ref === "env:LASTEXITCODE") {
@@ -367,8 +390,7 @@ function statusOwnerBefore(segs: readonly CommandSegment[], i: number, ref: stri
     return k <= end ? k : undefined;
   }
   for (let k = end; k >= start; k--) {
-    const w = segmentWord(segs[k].text);
-    if (k > start && (TRANSPARENT_FILTERS.has(w) || (toolDialect(tool) === "powershell" && isCmdlet(w)))) continue;
+    if (k > start && isTransparentWord(segmentWord(segs[k].text), tool)) continue;
     return k;
   }
   return end;
@@ -388,7 +410,7 @@ export function statusEchoes(cmd: string, tool: string, segs: readonly CommandSe
   const valid = (k: number | undefined): number | undefined => (k !== undefined && isProgramSegment(segs[k].text, tool) && !isEchoSegment(segs[k].text, tool) && (!isPredicateOrRead(segs[k].text) || comparison(k)) ? k : undefined);
   segs.forEach((s, i) => {
     const plain = stripPrefix(s.text);
-    const assign = /^\$?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*["']?\$\{?(\?|PIPESTATUS\[(\d+)\]|LASTEXITCODE|env:LASTEXITCODE)\}?["']?\s*$/.exec(plain);
+    const assign = STATUS_ASSIGN_RE.exec(plain);
     if (assign) { vars.set(assign[1], valid(statusOwnerBefore(segs, i, assign[2].replace(/\[\d+\]$/, ""), assign[3], tool))); return; }
     if (!isEchoSegment(s.text, tool)) return;
     const body = segmentBody(s.text);
@@ -477,12 +499,16 @@ const PREFIX_EMITTERS: readonly (readonly [RegExp, RegExp, boolean])[] = [
   [/^(?:pnpm|yarn)\s*(?:ERR|error)/i, /^(?:pnpm|yarn)$/, false],
 ];
 
-function scriptRef(segs: readonly CommandSegment[], i: number): string | undefined {
-  const body = segmentBody(segs[i].text);
+function scriptInvocation(body: string): { interp: string; file: string } | undefined {
   const m = new RegExp(SCRIPT_TOKEN_RE.source).exec(` ${body}`);
-  if (!m) return undefined;
-  const parts = m[2].replace(/\\+/g, "/").replace(/^\.\//, "").split("/").filter(Boolean);
-  const interp = m[1].replace(/\.exe$/i, "");
+  return m ? { interp: m[1].replace(/\.exe$/i, ""), file: m[2].replace(/\\+/g, "/") } : undefined;
+}
+
+function scriptRef(segs: readonly CommandSegment[], i: number): string | undefined {
+  const script = scriptInvocation(segmentBody(segs[i].text));
+  if (!script) return undefined;
+  const { interp } = script;
+  const parts = script.file.replace(/^\.\//, "").split("/").filter(Boolean);
   if (parts.length >= 2) return `${interp} ${parts.slice(-2).join("/")}`;
   const cd = segs.slice(0, i).reverse().map((s) => /^(?:cd|pushd|Set-Location)\s+["']?([^"';&|]+?)["']?\s*$/.exec(stripPrefix(s.text))?.[1]).find(Boolean);
   return `${interp} ${cd ? path.basename(cd.replace(/\\+/g, "/")) : "."}/${parts[0]}`;
@@ -555,7 +581,7 @@ export function attributeFailure(cmd: unknown, tool: string, text: string, fromO
   if (diag) return at(diag.segment);
   const transparent = (i: number): boolean => {
     const w = segmentWord(segs[i].text);
-    if (TRANSPARENT_FILTERS.has(w) || (toolDialect(tool) === "powershell" && isCmdlet(w))) return true;
+    if (isTransparentWord(w, tool)) return true;
     return fromOutput && OUTPUT_FILTERS.has(w) && segs[i].sep === "|";
   };
   const working = progs.filter((i) => !transparent(i));
@@ -652,16 +678,15 @@ export function programKey(cmd: unknown, isSegment = false, tool = "Bash"): stri
   }
   const toks: string[] = cmd.replace(/^[A-Za-z_][A-Za-z0-9_]*=\S+\s+/, "").replace(/^&\s*/, "").match(/"[^"]*"|'[^']*'|\S+/g) || [];
   if (!toks.length) return "?";
-  const base = (t: string) => path.basename(t.replace(/^["']|["']$/g, "")).replace(/\.exe$/i, "");
-  const p = base(toks[0] ?? "");
+  const p = programBaseName(toks[0] ?? "");
   const rest = toks.slice(1).filter((t) => !t.startsWith("-") && !/^[<>|]/.test(t) && !/^\d?>/.test(t));
   if (toks.some((t) => t.startsWith("<<")) && /^(node|python|python3|py|bash|sh|cat)$/i.test(p)) return `${p} -heredoc`;
   if (/^(npm|pnpm|yarn)$/.test(p) && /^run(-script)?$/.test(rest[0] ?? "") && rest[1]) return `${p} run ${rest[1]}`;
-  if (["git", "npm", "npx", "gh", "pnpm", "yarn", "docker", "code", "vsce", "codex", "claude"].includes(p) && rest[0]) return `${p} ${base(rest[0])}`;
+  if (["git", "npm", "npx", "gh", "pnpm", "yarn", "docker", "code", "vsce", "codex", "claude"].includes(p) && rest[0]) return `${p} ${programBaseName(rest[0])}`;
   if (/^(node|python|python3|py|bash|sh|pwsh|powershell)$/i.test(p)) {
     const script = rest.find((t) => !/^["']?-/.test(t));
     if (toks.includes("-e") || toks.includes("-c") || toks.includes("-Command")) return `${p} -inline`;
-    return script ? `${p} ${base(script)}` : p;
+    return script ? `${p} ${programBaseName(script)}` : p;
   }
   return p;
 }
@@ -719,7 +744,7 @@ export function reasonLine(lines: readonly string[]): string | undefined {
 
 function exitSignature(text: string): string {
   const lines = text.split("\n").map((l) => l.trim()).filter(Boolean);
-  const code = (/^Exit code (\d+)/.exec(lines[0] || "") || [])[1] ?? "?";
+  const code = EXIT_CODE_RE.exec(lines[0] || "")?.[1] ?? "?";
   const err = reasonLine(lines.slice(1));
   return withHints(`exit ${code}: ${err ? norm(err) : "(no error line)"}`, text, err);
 }
@@ -766,9 +791,14 @@ function withHints(reason: string, text: string, rawLine?: string): string {
   return pathKind ? `${reason} [path: ${pathKind}]` : reason;
 }
 
+const NAMED_ERROR_RE = /\b([A-Z][A-Za-z]*(?:Error|Exception))\b|\b(ERR_[A-Z][A-Z_]{2,})\b|\b([a-z][a-z0-9]*(?:_[a-z0-9]+)*_(?:error|failed|failure))\b/;
+
+function reasonHints(reason: string): { missing?: string; pathHint?: string } {
+  return { missing: /\[missing: ([^\]]+)\]/.exec(reason)?.[1], pathHint: /\[path: ([^\]]+)\]/.exec(reason)?.[1] };
+}
+
 export function reasonSignature(reason: string): string | undefined {
-  const missing = /\[missing: ([^\]]+)\]/.exec(reason)?.[1];
-  const pathHint = /\[path: ([^\]]+)\]/.exec(reason)?.[1];
+  const { missing, pathHint } = reasonHints(reason);
   const core = lineCore(reason);
   const esbuild = ESBUILD_ERROR_RE.exec(core);
   if (esbuild) return `esbuild: ${esbuild[1].split(/\s+/).filter((w) => /^[A-Za-z]/.test(w)).slice(0, 3).join(" ")}`;
@@ -778,7 +808,7 @@ export function reasonSignature(reason: string): string | undefined {
   }
   const code = CODE_LINE_RE.exec(core)?.[0];
   if (code) return code;
-  const named = /\b([A-Z][A-Za-z]*(?:Error|Exception))\b|\b(ERR_[A-Z][A-Z_]{2,})\b|\b([a-z][a-z0-9]*(?:_[a-z0-9]+)*_(?:error|failed|failure))\b/.exec(reason);
+  const named = NAMED_ERROR_RE.exec(reason);
   if (named) return `${named[1] ?? named[2] ?? named[3]}${missing ? ` ${missing}` : pathHint ? ` ${pathHint}` : ""}`;
   return DECISIVE_RE.exec(reason)?.[0].toLowerCase();
 }
@@ -808,15 +838,15 @@ export function retryKeys(input: unknown, tool: string): Set<string> {
   for (const i of programIndexes(segs, tool)) {
     if (isPredicateOrRead(segs[i].text)) continue;
     const body = segmentBody(segs[i].text);
-    const script = new RegExp(SCRIPT_TOKEN_RE.source).exec(` ${body}`);
-    if (script) out.add(`script:${script[1].replace(/\.exe$/i, "")} ${script[2].replace(/\\+/g, "/").toLowerCase()}`);
+    const script = scriptInvocation(body);
+    if (script) out.add(`script:${script.interp} ${script.file.toLowerCase()}`);
     else if (!/<</.test(body)) out.add(`cmd:${body.replace(/\s+/g, " ").slice(0, RETRY_KEY_CHARS)}`);
   }
   return out;
 }
 
 export function classify(rawText: string, rec: Record<string, unknown>, use: ToolUse | undefined): Classified {
-  const text = stripToolUseErrorTags(rawText).trimStart();
+  const text = toolResultText(rawText);
   const tool = use?.name || "?";
   const failure = classifyToolFailure(text, use?.name, rec as ToolFailureRecord);
   const target = (): string => isShellTool(tool) ? programKey((use?.input as { command?: unknown } | undefined)?.command, false, tool) : tool;
@@ -835,10 +865,8 @@ export function classify(rawText: string, rec: Record<string, unknown>, use: Too
       return { kind: failure.kind, owner: "permission", detail: `${tool} ${target()}: ${norm(failure.prompt)}`, sample: firstLine(text) };
     case "user_rejected":
       return { kind: failure.kind, owner: "user", detail: tool, sample: firstLine(text) };
-    case "hook_denial": {
-      const body = hookReason(failure.body);
-      return { kind: failure.kind, owner: "hook", detail: norm(bracketFree(body)).slice(0, 140), sample: body.slice(0, 400) };
-    }
+    case "hook_denial":
+      return { kind: failure.kind, owner: "hook", ...hookDenialFields(failure.body) };
     case "nonzero_exit": {
       const eo = attributeFailure((use?.input as { command?: unknown } | undefined)?.command, tool, text);
       return { kind: failure.kind, owner: eo.owner, detail: exitSignature(text), sample: firstLine(text), ...(eo.attributed ? {} : { uncertain: chainNote(eo.heads) }), ...(eo.script ? { script: eo.script } : {}) };
@@ -1003,7 +1031,7 @@ export function notificationKey(n: TaskNotification): string {
 }
 
 export function notificationText(rec: Record<string, any>): string {
-  if (rec.type === "attachment" && rec.attachment?.type === "queued_command" && typeof rec.attachment.prompt === "string") return rec.attachment.prompt;
+  if (rec.type === "attachment" && rec.attachment?.type === QUEUED_COMMAND_TYPE && typeof rec.attachment.prompt === "string") return rec.attachment.prompt;
   if (rec.type !== "user") return "";
   const content = rec.message?.content;
   return typeof content === "string" ? content : Array.isArray(content) ? content.filter((b: any) => b?.type === "text" && typeof b.text === "string").map((b: any) => b.text as string).join("\n") : "";
@@ -1022,12 +1050,11 @@ export function hookAttachment(rec: Record<string, any>): HookAttachment | undef
   if (a.type === "hook_non_blocking_error") {
     const first = firstLine(String(a.stderr ?? "")) || firstLine(String(a.stdout ?? ""));
     const detail = `hook failed (exit ${a.exitCode ?? "?"}): ${first}`;
-    return { ...base, kind: "hook_failure", command: String(a.command ?? ""), detail: norm(detail).slice(0, 140), sample: detail.slice(0, 400) };
+    return { ...base, kind: "hook_failure", command: String(a.command ?? ""), detail: norm(detail).slice(0, HOOK_DETAIL_CHARS), sample: detail.slice(0, HOOK_SAMPLE_CHARS) };
   }
   if (a.type === "hook_blocking_error") {
     const be = a.blockingError ?? {};
-    const text = hookReason(String(be.blockingError ?? ""));
-    return { ...base, kind: "hook_denial", command: String(be.command ?? a.command ?? ""), detail: norm(bracketFree(text)).slice(0, 140), sample: text.slice(0, 400) };
+    return { ...base, kind: "hook_denial", command: String(be.command ?? a.command ?? ""), ...hookDenialFields(String(be.blockingError ?? "")) };
   }
   return undefined;
 }
@@ -1199,7 +1226,6 @@ const expandHookVars = (s: string, projectDir: string | undefined, home: string)
   .replace(/\$\{?CLAUDE_PROJECT_DIR\}?|%CLAUDE_PROJECT_DIR%/g, projectDir ?? "")
   .replace(/\$\{?HOME\}?|%USERPROFILE%|\$env:USERPROFILE|(?<![\w.])~(?=[\\/])/g, home);
 const SHELL_WORD_RE = /(?:"[^"]*"|'[^']*'|[^\s"'])+/g;
-const GIT_BASH_DRIVE_RE = /^\/([A-Za-z])(?=\/|$)/;
 const ROOT_RELATIVE_RE = /^[\\/](?![\\/])/;
 
 export function scriptPathOf(word: string, platform: NodeJS.Platform = process.platform): string | undefined {
@@ -1312,16 +1338,19 @@ export function hookRegistrations(json: unknown, settingsFile: string, projectDi
 
 const EXACT_LIST_MATCHER_RE = /^[A-Za-z0-9_\-\s,|]*$/;
 
+const exactListNames = (matcher: string): string[] | undefined => (EXACT_LIST_MATCHER_RE.test(matcher) ? matcher.split(/[|,\s]+/) : undefined);
+
 export function matcherToolTokens(event: string, matcher: string): string[] {
   if (!TOOL_MATCHER_EVENTS.includes(event)) return [];
-  const parts = matcher.split(EXACT_LIST_MATCHER_RE.test(matcher) ? /[|,\s]+/ : "|");
+  const parts = exactListNames(matcher) ?? matcher.split("|");
   return [...new Set(parts.map((t) => t.trim()).filter((t) => TOOL_NAME_TOKEN_RE.test(t)))];
 }
 
 export function matcherCoversTool(matcher: string, tool: string): boolean {
   const m = matcher.trim();
   if (!m || m === "*") return true;
-  if (EXACT_LIST_MATCHER_RE.test(m)) return m.split(/[|,\s]+/).includes(tool);
+  const names = exactListNames(m);
+  if (names) return names.includes(tool);
   try { return new RegExp(m).test(tool); } catch { return false; }
 }
 
@@ -1344,8 +1373,7 @@ export function noteVersion(spans: Map<string, VersionSpan>, version: unknown, a
   let s = spans.get(version);
   if (!s) spans.set(version, (s = { version, records: 0, first: null, last: null }));
   s.records++;
-  if (day && (!s.first || day < s.first)) s.first = day;
-  if (day && (!s.last || day > s.last)) s.last = day;
+  widenDateRange(s, day);
 }
 
 export function versionSpans(spans: ReadonlyMap<string, VersionSpan>): VersionSpan[] {
@@ -1539,7 +1567,7 @@ const projectScriptMemo = new Map<string, string | undefined>();
 
 export function projectHookScript(command: string, cwd: string | undefined, home: string = os.homedir(), exists: (p: string) => boolean = fs.existsSync): string | undefined {
   const first = commandScripts(command, cwd, home)[0];
-  if (!cwd || !/CLAUDE_PROJECT_DIR/.test(command)) return first;
+  if (!cwd || !PROJECT_DIR_RE.test(command)) return first;
   const key = `${command}|${cwd}`;
   if (projectScriptMemo.has(key)) return projectScriptMemo.get(key);
   let found: string | undefined;
@@ -1549,8 +1577,7 @@ export function projectHookScript(command: string, cwd: string | undefined, home
     if (path.dirname(dir) === dir) break;
   }
   const result = found ?? first;
-  if (projectScriptMemo.size >= MEMO_MAX) projectScriptMemo.clear();
-  projectScriptMemo.set(key, result);
+  setBounded(projectScriptMemo, MEMO_MAX, key, result);
   return result;
 }
 
@@ -1578,9 +1605,7 @@ export function literalFragments(text: string, start: number): string[] {
     if (c === "\n" && !template) break;
     if (c === "\\") { frags[frags.length - 1] += text[i + 1] ?? ""; i++; continue; }
     if (template && c === "$" && text[i + 1] === "{") {
-      let depth = 1;
-      for (i += 2; i < end && depth > 0; i++) { if (text[i] === "{") depth++; else if (text[i] === "}") depth--; }
-      i--;
+      i = braceEnd(text, i + 2, end);
       frags.push("");
       continue;
     }
@@ -1634,19 +1659,24 @@ export function sourceSite(pool: readonly HookSource[], refusal: string): Source
   return { site: ranked[0][0], strong };
 }
 
+function ownerWithSite(owner: string, list: string[], pool: readonly HookSource[], refusal: string): { owner: string; sources: string[]; site?: string; siteStrong?: boolean } {
+  const s = sourceSite(pool, refusal);
+  return s ? { owner, sources: list, site: s.site, siteStrong: s.strong } : { owner, sources: list };
+}
+
+function scriptHookOwner(script: string, sources: readonly HookSource[], refusal: string): { owner: string; sources: string[]; site?: string; siteStrong?: boolean } {
+  return ownerWithSite(script, [script], sources.filter((s) => pathKey(s.path) === pathKey(script)), refusal);
+}
+
 export function resolveHookOwner(refusal: string, sources: readonly HookSource[], cwd?: string, home: string = os.homedir()): { owner: string; sources: string[]; site?: string; siteStrong?: boolean } {
   const script = hookCommandScript(refusal, cwd, home);
-  const withSite = (owner: string, list: string[], pool: readonly HookSource[]) => {
-    const s = sourceSite(pool, refusal);
-    return s ? { owner, sources: list, site: s.site, siteStrong: s.strong } : { owner, sources: list };
-  };
-  if (script) return withSite(script, [script], sources.filter((s) => pathKey(s.path) === pathKey(script)));
+  if (script) return scriptHookOwner(script, sources, refusal);
   for (const head of sourceHeads(refusal)) {
     const hits = sources.filter((s) => sourceContainsHead(s, head));
     if (!hits.length) continue;
     const scripts = hits.filter((s) => !s.laisora);
     const ordered = [...scripts, ...hits.filter((s) => s.laisora)];
-    return withSite(scripts.length ? scripts[0].path : "LAISORA", ordered.map((s) => s.path), ordered);
+    return ownerWithSite(scripts.length ? scripts[0].path : "LAISORA", ordered.map((s) => s.path), ordered, refusal);
   }
   const tag = /^\[([\w.-]{2,60})\]/.exec(refusal)?.[1];
   if (tag) {
@@ -1663,6 +1693,11 @@ function newPattern(base: PatternBase, key: string): ScanPattern {
   return { id: "", key, kind: base.kind, owner: base.owner, detail: base.detail, sample: base.sample, ...(base.uncertain ? { uncertain: base.uncertain } : {}), ...(base.script ? { script: base.script } : {}), variants: new Map(), durationsSec: [], backgrounded: 0, classifierChecked: 0, shapes: new Map(), recovery: [], recoveryExplored: 0, unrecovered: 0, count: 0, sessions: new Set(), retries: 0, retriesSame: 0, first: null, last: null, days: new Map(), actors: { main: 0, subagent: 0 }, tools: new Map(), locations: [] };
 }
 
+function widenDateRange(range: { first: string | null; last: string | null }, date: string | null): void {
+  if (date && (!range.first || date < range.first)) range.first = date;
+  if (date && (!range.last || date > range.last)) range.last = date;
+}
+
 function bump(p: ScanPattern, loc: ScanLocation, session: string, variant?: string): void {
   p.count++;
   p.sessions.add(session);
@@ -1670,12 +1705,10 @@ function bump(p: ScanPattern, loc: ScanLocation, session: string, variant?: stri
   if (variant !== undefined) {
     const v = p.variants.get(variant) ?? { count: 0, first: null, last: null };
     v.count++;
-    if (date && (!v.first || date < v.first)) v.first = date;
-    if (date && (!v.last || date > v.last)) v.last = date;
+    widenDateRange(v, date);
     p.variants.set(variant, v);
   }
-  if (date && (!p.first || date < p.first)) p.first = date;
-  if (date && (!p.last || date > p.last)) p.last = date;
+  widenDateRange(p, date);
   if (date) p.days.set(date, (p.days.get(date) ?? 0) + 1);
   p.actors[loc.actor]++;
   p.tools.set(loc.tool, (p.tools.get(loc.tool) ?? 0) + 1);
@@ -1931,14 +1964,10 @@ export async function scanTranscripts(opts: ScanOptions): Promise<ScanResult> {
     versions: versionSpans(versions),
     files: fileAges([...hookScriptFiles(registrations, sources, cwds), ...instructionFiles(opts.configDir, cwds)]),
   };
-  const byPriority = (a: ScanPattern, b: ScanPattern) => b.sessions.size - a.sessions.size || b.count - a.count;
   const pats = [...patterns.values()].sort(byPriority);
   const groups = new Map<string, { owner: string; sources: Set<string>; patterns: ScanPattern[] }>();
   for (const p of pats.filter((x) => x.kind === "hook_denial" || x.kind === "hook_failure")) {
-    const fixedSite = p.ownerFixed ? sourceSite(sources.filter((s) => pathKey(s.path) === pathKey(p.owner)), p.sample) : undefined;
-    const r = p.ownerFixed
-      ? { owner: p.owner, sources: [p.owner], ...(fixedSite ? { site: fixedSite.site, siteStrong: fixedSite.strong } : {}) }
-      : resolveHookOwner(p.sample, sources);
+    const r = p.ownerFixed ? scriptHookOwner(p.owner, sources, p.sample) : resolveHookOwner(p.sample, sources);
     p.owner = r.owner;
     if (p.kind === "hook_denial" && isUnresolvedOwner(r.owner)) p.candidates = hookCandidates([...p.tools.keys()], registrations);
     if (r.site) { p.site = r.site; p.siteStrong = r.siteStrong === true; }
@@ -1961,6 +1990,9 @@ export async function scanTranscripts(opts: ScanOptions): Promise<ScanResult> {
 }
 
 const total = (ps: readonly ScanPattern[]): number => ps.reduce((n, p) => n + p.count, 0);
+
+const byPriority = (a: { readonly sessions: ReadonlySet<string>; readonly count: number }, b: { readonly sessions: ReadonlySet<string>; readonly count: number }): number =>
+  b.sessions.size - a.sessions.size || b.count - a.count;
 
 export function hookGates(patterns: readonly ScanPattern[]): HookGate[] {
   const bySite = new Map<string, ScanPattern[]>();
@@ -1994,9 +2026,9 @@ export function maskedOwners(cands: readonly ScanPattern[], pats: readonly ScanP
   const oneOff = pats.filter((p) => LISTED_FROM_MIN_CONVERSATIONS.includes(p.kind as PatternKind) && !isListed(p));
   for (const p of [...cands, ...oneOff]) { const key = ownerGroupKey(p); byOwner.set(key, [...(byOwner.get(key) ?? []), p]); }
   return [...byOwner].map(([owner, ps]) => ({
-    id: "", owner, patterns: [...ps].sort((a, b) => b.sessions.size - a.sessions.size || b.count - a.count),
+    id: "", owner, patterns: [...ps].sort(byPriority),
     sessions: new Set(ps.flatMap((p) => [...p.sessions])), count: total(ps),
-  })).sort((a, b) => b.sessions.size - a.sessions.size || b.count - a.count);
+  })).sort(byPriority);
 }
 
 export function splitKeyOf(detail: string, errorClass: string): string {
@@ -2046,7 +2078,7 @@ export function buildFailureClasses(pats: readonly ScanPattern[], cands: readonl
   }
   return out
     .filter((c) => c.patterns.length > 1 && c.sessions.size >= IMPROVEMENT_MIN_CONVERSATIONS)
-    .sort((a, b) => b.sessions.size - a.sessions.size || b.count - a.count);
+    .sort(byPriority);
 }
 
 export const STABLE_ID_HEX = 8;
@@ -2118,21 +2150,26 @@ const VARIANTS_SHOWN = 2;
 const VARIANT_CHARS = 60;
 const siteLabel = (site: string): string => { const m = /^(.*):(\d+)$/.exec(site); return m ? `${path.basename(m[1])}:${m[2]}` : site; };
 
-function patternLine(p: ScanPattern, withDays: boolean, indent = ""): string {
-  const candidate = p.kind === "candidate";
-  const parts = [
+function patternParts(p: ScanPattern, afterCount: readonly string[], afterActors: readonly string[]): string[] {
+  return [
     `${p.count} in ${p.sessions.size} conv`,
-    ...(candidate ? [] : [`retried ${p.retries} (same input ${p.retriesSame})`]),
+    ...afterCount,
     `${p.first ?? "?"}..${p.last ?? "?"}`,
     `main ${p.actors.main} / subagent ${p.actors.subagent}`,
-    ...(p.tools.size === 1 ? [] : [`tools: ${splitOf(p.tools)}`]),
+    ...afterActors,
+    `at ${spreadLocations(p.locations).join(", ")}`,
   ];
-  if (withDays) parts.push(`days: ${compactDays(p.days)}`);
+}
+
+function patternLine(p: ScanPattern, withDays: boolean, indent = ""): string {
+  const candidate = p.kind === "candidate";
+  const extra = p.tools.size === 1 ? [] : [`tools: ${splitOf(p.tools)}`];
+  if (withDays) extra.push(`days: ${compactDays(p.days)}`);
   if (candidate && p.variants.size > 1) {
     const others = [...p.variants].filter(([v]) => !p.detail.endsWith(v)).sort((a, b) => b[1].count - a[1].count).slice(0, VARIANTS_SHOWN);
-    parts.push(`${p.variants.size} reasons, also: ${others.map(([v, s]) => `"${md(v.slice(0, VARIANT_CHARS))}" ${s.count}`).join("; ")}`);
+    extra.push(`${p.variants.size} reasons, also: ${others.map(([v, s]) => `"${md(v.slice(0, VARIANT_CHARS))}" ${s.count}`).join("; ")}`);
   }
-  parts.push(`at ${spreadLocations(p.locations).join(", ")}`);
+  const parts = patternParts(p, candidate ? [] : [`retried ${p.retries} (same input ${p.retriesSame})`], extra);
   const ownerTag = p.kind === "hook_denial" || p.kind === "classifier_denial" || p.kind === "classifier_unavailable" ? "" : ` \`${md(p.owner)}\``;
   const recovery = p.kind === "hook_denial" ? recoveryNote([p]) : "";
   return `${indent}- **${p.id}**${ownerTag} ${md(markCut(p.detail))}${p.uncertain ? ` (${md(p.uncertain)})` : ""} — ${parts.join(" · ")}${recovery}`;
@@ -2216,15 +2253,11 @@ function gateLines(gate: HookGate): string[] {
 function slowLine(p: ScanPattern): string {
   const d = [...p.durationsSec].sort((a, b) => a - b);
   const median = d.length ? d[Math.floor(d.length / 2)] : undefined;
-  const parts = [
-    `${p.count} in ${p.sessions.size} conv`,
+  const parts = patternParts(p, [
     `moved to background ${p.backgrounded}`,
     `auto mode classifier checked ${p.classifierChecked}`,
     median === undefined ? "duration ?" : `median ${median} s, max ${d[d.length - 1]} s`,
-    `${p.first ?? "?"}..${p.last ?? "?"}`,
-    `main ${p.actors.main} / subagent ${p.actors.subagent}`,
-    `at ${spreadLocations(p.locations).join(", ")}`,
-  ];
+  ], []);
   const chainLists = [...p.variants].filter(([v]) => v !== SINGLE_CALL).sort((a, b) => b[1].count - a[1].count);
   const chainCalls = chainLists.reduce((n, [, s]) => n + s.count, 0);
   const kind = chainCalls ? `${chainCalls} of the calls are chains where other commands may hold the time: ${chainLists.slice(0, VARIANTS_SHOWN).map(([v, s]) => `${md(v.replace(/^chain not attributed: /, ""))} ×${s.count}`).join("; ")}` : "";
@@ -2251,7 +2284,6 @@ function ownerLine(o: MaskedOwner): string {
 
 export interface Cause { id: string; readonly family: string; readonly patterns: ScanPattern[]; readonly sessions: Set<string>; readonly days: Set<string>; readonly count: number }
 
-const NAMED_ERROR_RE = /\b([A-Z][A-Za-z]*(?:Error|Exception))\b|\b(ERR_[A-Z][A-Z_]{2,})\b|\b([a-z][a-z0-9]*(?:_[a-z0-9]+)*_(?:error|failed|failure))\b/;
 const CAUSE_WORDS = 2;
 const CAUSE_PREFIX_WORDS = 3;
 const CROSS_TOOL_PATH_HINTS = new Set([ENV_MANGLED_ARGUMENT, "non-ASCII name shown escaped"]);
@@ -2261,12 +2293,11 @@ const INLINE_HEAD_RE = /\s-(?:inline|heredoc)$/;
 export function causeFamily(reason: string): string | undefined {
   const core = lineCore(reason);
   if (FAIL_LINE_RE.test(core) || ESBUILD_ERROR_RE.test(core) || CODE_LINE_RE.test(core)) return reasonSignature(reason);
-  const pathHint = /\[path: ([^\]]+)\]/.exec(reason)?.[1];
+  const { missing, pathHint } = reasonHints(reason);
   if (pathHint && CROSS_TOOL_PATH_HINTS.has(pathHint)) return pathHint;
   const plain = reason.replace(/\s*\[(?:path|missing): [^\]]+\]/g, "");
   if (/\$'\\[0-9N]/.test(plain)) return "non-ASCII name shown escaped";
   if (/\uFFFD/.test(plain)) return /\uFFFD[\s.…]*$/.test(plain) ? "truncated multibyte text" : "garbled characters in output";
-  const missing = /\[missing: ([^\]]+)\]/.exec(reason)?.[1];
   const named = NAMED_ERROR_RE.exec(reason);
   if (named) {
     const cls = named[1] ?? named[2] ?? named[3];
@@ -2292,7 +2323,7 @@ export function buildCauses(pats: readonly ScanPattern[], cands: readonly ScanPa
   }
   return [...groups].map(([family, ps]) => ({
     id: "", family, patterns: ps, sessions: new Set(ps.flatMap((p) => [...p.sessions])), days: new Set(ps.flatMap((p) => [...p.days.keys()])), count: total(ps),
-  })).sort((a, b) => b.sessions.size - a.sessions.size || b.count - a.count);
+  })).sort(byPriority);
 }
 
 const CAUSE_SPANS_SHOWN = 8;
@@ -2337,7 +2368,7 @@ async function lastBlockOf(file: string): Promise<{ at: string | null; block?: s
       }
     }
   } catch (e) {
-    return { at: blockAt ?? lastAt, error: e instanceof Error ? e.message : String(e) };
+    return { at: blockAt ?? lastAt, error: errorText(e) };
   }
   return block !== undefined ? { at: blockAt, block } : { at: lastAt };
 }
@@ -2420,6 +2451,12 @@ export function hookScriptState(h: HookRegistration, ageOf: (p: string) => FileA
 
 const hookConditions = (h: HookRegistration): string => [h.condition !== undefined ? `if \`${md(h.condition)}\`` : "", h.shell !== undefined ? `shell ${md(h.shell)}` : ""].filter(Boolean).map((s) => ` ${s}`).join("");
 
+const NONE_LINE = "- none";
+
+function linesOrNone(lines: string[]): string[] {
+  return lines.length ? lines : [NONE_LINE];
+}
+
 function inventoryLines(inv: Inventory): string[] {
   const ages = new Map(inv.files.map((f) => [pathKey(f.path), f]));
   const ageOf = (p: string): FileAge | undefined => ages.get(pathKey(p));
@@ -2427,13 +2464,13 @@ function inventoryLines(inv: Inventory): string[] {
   out.push(`- Claude Code versions in the records (version first..last, records): ${inv.versions.map((v) => `${md(v.version)} ${v.first ?? "?"}..${v.last ?? "?"} (${v.records})`).join("; ") || "none"}`);
   out.push(`- Distinct tool names seen as a tool_use name in the scanned records: ${inv.toolNamesSeen}`, "");
   out.push("### Hook registrations in the settings files read (event [matcher] type with its if condition and shell when set, settings file, command or other content, script state; ×n = the same registration n times in that file)", "");
-  out.push(...(inv.hooks.length ? inv.hooks.map((h) => `- **${h.id}** ${md(h.event)} [${md(h.matcher || "*")}] ${md(h.type)}${hookConditions(h)}${h.count > 1 ? ` ×${h.count}` : ""} in \`${md(h.settingsFile)}\`: \`${md(markCut(h.content, INVENTORY_COMMAND_CHARS))}\` — ${hookScriptState(h, ageOf)}`) : ["- none"]), "");
+  out.push(...linesOrNone(inv.hooks.map((h) => `- **${h.id}** ${md(h.event)} [${md(h.matcher || "*")}] ${md(h.type)}${hookConditions(h)}${h.count > 1 ? ` ×${h.count}` : ""} in \`${md(h.settingsFile)}\`: \`${md(markCut(h.content, INVENTORY_COMMAND_CHARS))}\` — ${hookScriptState(h, ageOf)}`)), "");
   out.push(`### Matcher tool names never seen as a tool_use name in the scanned records (${TOOL_MATCHER_EVENTS.join(", ")}; a lead to confirm with the current tool list, not evidence)`, "");
-  out.push(...(inv.matcherLeads.length ? inv.matcherLeads.map((l) => `- **${l.id}** \`${md(l.token)}\` in the matcher of ${l.registrations.map((h) => h.id).join(", ")}`) : ["- none"]), "");
+  out.push(...linesOrNone(inv.matcherLeads.map((l) => `- **${l.id}** \`${md(l.token)}\` in the matcher of ${l.registrations.map((h) => h.id).join(", ")}`)), "");
   out.push("### When each hook script, rule and CLAUDE.md file was added (author date of the first git commit touching it at this path, else the file's modification time labelled mtime; files found from the conversation working folders and their parent folders)", "");
   const byDir = new Map<string, FileAge[]>();
   for (const f of inv.files) byDir.set(path.dirname(f.path), [...(byDir.get(path.dirname(f.path)) ?? []), f]);
-  out.push(...(byDir.size ? [...byDir].sort(([a], [b]) => a.localeCompare(b)).map(([dir, files]) => `- \`${md(dir)}\`: ${files.map((f) => `**${f.id}** ${md(path.basename(f.path))}${f.kind === "CLAUDE.md" ? "" : ` ${f.kind}`}${f.registered === false ? " (named by no registration's command)" : ""} ${addedText(f)}`).join("; ")}`) : ["- none"]), "");
+  out.push(...linesOrNone([...byDir].sort(([a], [b]) => a.localeCompare(b)).map(([dir, files]) => `- \`${md(dir)}\`: ${files.map((f) => `**${f.id}** ${md(path.basename(f.path))}${f.kind === "CLAUDE.md" ? "" : ` ${f.kind}`}${f.registered === false ? " (named by no registration's command)" : ""} ${addedText(f)}`).join("; ")}`)), "");
   return out;
 }
 
@@ -2452,16 +2489,13 @@ export function renderIndex(r: ScanResult, ctx: IndexContext): string {
     const v = prevById.get(id);
     return v ? previousText(v, locationsOf.get(id)?.(), records, inventoryIds.has(id)) : "";
   };
-  const prevNote = (id: string): string => {
+  const listedNote = (open: string, close: string) => (id: string): string => {
     listedIds.add(id);
     const text = prevOf(id);
-    return text ? ` · prev: ${text}` : "";
+    return text ? `${open}${text}${close}` : "";
   };
-  const tailNote = (id: string): string => {
-    listedIds.add(id);
-    const text = prevOf(id);
-    return text ? ` (prev: ${text})` : "";
-  };
+  const prevNote = listedNote(" · prev: ", "");
+  const tailNote = listedNote(" (prev: ", ")");
   const ownerOfPattern = new Map<ScanPattern, string>();
   for (const o of r.maskedOwners) for (const p of o.patterns) ownerOfPattern.set(p, o.id);
   const spanOf = (p: ScanPattern): string => ownerOfPattern.get(p) ?? p.id;
@@ -2481,7 +2515,7 @@ export function renderIndex(r: ScanResult, ctx: IndexContext): string {
 
   out.push("## Hooks and gates (every stop, any number of conversations)", "");
   out.push("Stops whose refusal texts match the same source literal for most of its fixed part (and of theirs) are one gate entry, with each refusal text and its date range under it; a text that stops while another of the same entry continues is a rewording, not a fix. 'prefix-only site' marks a pattern whose text shares only its start with that source line: it is not merged, check the source before treating it as the same gate.", "");
-  if (!r.hookGroups.length) out.push("- none", "");
+  if (!r.hookGroups.length) out.push(NONE_LINE, "");
   r.hookGroups.forEach((g) => {
     const ps = g.patterns;
     const retried = ps.reduce((n, p) => n + p.retries, 0);
@@ -2494,12 +2528,12 @@ export function renderIndex(r: ScanResult, ctx: IndexContext): string {
   });
 
   const minConv = `${IMPROVEMENT_MIN_CONVERSATIONS}+ conversations`;
-  const anyCount = (title: string, k: PatternKind): void => { out.push(title, "", ...(byKind(k).length ? byKind(k).map((p) => patternLine(p, true)) : ["- none"]), ""); };
+  const anyCount = (title: string, k: PatternKind): void => { out.push(title, "", ...linesOrNone(byKind(k).map((p) => patternLine(p, true))), ""); };
   anyCount("## Auto mode classifier denials (each reason, any number of conversations)", "classifier_denial");
   anyCount("## Permission prompts not granted (each prompt kind, any number of conversations; a permission rule candidate, not a user refusal)", "permission_prompt");
   anyCount("## Claude Code safety checks (each command, any number of conversations)", "safety_check");
   out.push(`## MCP tool errors in ${minConv}`, "");
-  out.push(...(byKind("mcp_tool_error").length ? byKind("mcp_tool_error").map((p) => patternLine(p, true)) : ["- none"]), "");
+  out.push(...linesOrNone(byKind("mcp_tool_error").map((p) => patternLine(p, true))), "");
 
   const causes = r.causes.filter((c) => c.sessions.size >= IMPROVEMENT_MIN_CONVERSATIONS);
   const listedCauses = causes.slice(0, INDEX_CAUSES);
@@ -2514,20 +2548,20 @@ export function renderIndex(r: ScanResult, ctx: IndexContext): string {
   const failureLine = (p: ScanPattern): string => (fullyCovered([p]) ? `- **${p.id}** \`${md(p.owner)}\` ${md(p.detail.slice(0, COMPACT_DETAIL_CHARS))} — ${p.count} in ${p.sessions.size} conv${coverNote([p])}` : patternLine(p, false) + coverNote([p]));
   const ownerEntry = (o: MaskedOwner): string => (fullyCovered(o.patterns) ? `- **${o.id}** \`${md(o.owner)}\` — ${o.count} results in ${o.sessions.size} conv, ${o.patterns.length} reasons${recoveryNote(o.patterns)}${coverNote(o.patterns)}` : ownerLine(o) + coverNote(o.patterns));
   out.push(`## Causes in ${minConv} (one cause = an error class with its decisive token, a failing test id, an upper-case code, or a program's diagnostic prefix, rolled up across command failures, masked and one-off results; ranked by conversations)`, "");
-  out.push(...(listedCauses.length ? listedCauses.map((c) => causeLine(c, spanOf)) : ["- none"]));
+  out.push(...linesOrNone(listedCauses.map((c) => causeLine(c, spanOf))));
   const causeTail = causes.slice(INDEX_CAUSES).filter((c) => c.sessions.size >= CAUSE_TAIL_MIN_CONVERSATIONS || isEnvironmentCause(c.family));
   if (causeTail.length) out.push(`- more causes in ${CAUSE_TAIL_MIN_CONVERSATIONS}+ conversations (and environment causes in 2+; id key results/conversations: spanned ids): ${causeTail.map((c) => `${c.id} ${md(c.family)} ${c.count}/${c.sessions.size}: ${spannedIds(c, spanOf).slice(0, CAUSE_TAIL_SPANS).join(",")}${tailNote(c.id)}`).join("; ")}`);
   if (causes.length > listedCauses.length + causeTail.length) out.push(`- ${causes.length - listedCauses.length - causeTail.length} more causes in fewer conversations in patterns.json (causes)`);
   out.push("");
 
   out.push(`## Command failures (nonzero exit) in ${minConv}`, "");
-  out.push(...(byKind("nonzero_exit").length ? byKind("nonzero_exit").map(failureLine) : ["- none"]), "");
+  out.push(...linesOrNone(byKind("nonzero_exit").map(failureLine)), "");
   if (byKind("other").length) out.push(`## Other failed results in ${minConv}`, "", ...byKind("other").map(failureLine), "");
   const builtin = r.patterns.filter((p) => p.kind === "builtin_tool_error");
   const builtinMin = builtin.filter((p) => p.sessions.size >= IMPROVEMENT_MIN_CONVERSATIONS);
   const builtinListed = builtinMin.slice(0, INDEX_BUILTIN);
   out.push(`## Claude Code built-in tool errors in ${minConv} (the tool's own error result; the agent's misuse or a Claude Code defect)`, "");
-  out.push(...(builtinListed.length ? builtinListed.map((p) => patternLine(p, false)) : ["- none"]));
+  out.push(...linesOrNone(builtinListed.map((p) => patternLine(p, false))));
   if (builtinMin.length > builtinListed.length) out.push(`- ${builtinMin.length - builtinListed.length} more in ${minConv} in patterns.json`);
   out.push("");
 
@@ -2540,18 +2574,18 @@ export function renderIndex(r: ScanResult, ctx: IndexContext): string {
   const unlisted = r.maskedOwners.filter((o) => attributedOwner(o) && !listedOwners.includes(o) && !tail.includes(o));
   out.push(`## Masked failures and one-off command failures by owner in ${minConv} (masked = result not marked as an error, but the output shows a failure; one-off = a command failure, MCP or other error whose own pattern is in fewer conversations; confirm in the records)`, "");
   out.push(`Markers ${[...MASKED_MARKERS_NEEDING_RETRY].join(", ")} count only when the same command (same script path, or the same command text) was run again within ${CANDIDATE_RETRY_WINDOW} calls; the others count on their own (printed-status = the command echoed a nonzero status it captured). Echoed statuses of predicates and read-only commands are ignored, and their missing-file or no-match messages are not markers; their own usage, syntax and environment errors are. Each result counts once per entry. Failures whose command could not be told (unattributed chains, unresolved variables) are not owner lines; they are counted under Causes by reason.`, "");
-  out.push(...(listedOwners.length ? listedOwners.map(ownerEntry) : ["- none"]));
+  out.push(...linesOrNone(listedOwners.map(ownerEntry)));
   if (tail.length) out.push(`- more owners in ${OWNER_TAIL_MIN_CONVERSATIONS}+ conversations, or 2+ with a refusal or precondition message (open from patterns.json maskedOwners by id): ${tail.map((o) => `${o.id} \`${md(o.owner)}\` ${o.sessions.size}c/${o.count}r${tailNote(o.id)}`).join("; ")}`);
   out.push(`- not listed (fewer conversations; in patterns.json maskedOwners): ${unlisted.reduce((n, o) => n + o.count, 0)} results, ${unlisted.length} owners`);
   out.push("");
 
   out.push(`## MCP and external tool results that report failure inside an ok result (every owner in ${minConv})`, "");
-  out.push(...(mcpOwners.length ? mcpOwners.map(ownerEntry) : ["- none"]));
+  out.push(...linesOrNone(mcpOwners.map(ownerEntry)));
   out.push(`- in fewer conversations (in patterns.json maskedOwners): ${mcpAll.length - mcpOwners.length} owners`, "");
 
   const slowListed = r.slowCalls.filter((p) => p.sessions.size >= IMPROVEMENT_MIN_CONVERSATIONS);
   out.push(`## Slow or backgrounded shell calls by the slow segment's command in ${minConv} (moved to the background by the timeout, or ${SLOW_CALL_SEC} s or more from call to result; the time includes any auto mode classifier or permission prompt wait; "chain:" lines list every heavy command when the slow one could not be told)`, "");
-  out.push(...(slowListed.length ? slowListed.slice(0, INDEX_SLOW).map(slowLine) : ["- none"]));
+  out.push(...linesOrNone(slowListed.slice(0, INDEX_SLOW).map(slowLine)));
   out.push(`- wait loops and long sleeps (not listed): ${r.waitCalls.count} calls in ${r.waitCalls.conversations} conversations`);
   const slowTail = slowListed.slice(INDEX_SLOW).filter((p) => p.sessions.size >= SLOW_TAIL_MIN_CONVERSATIONS);
   if (slowTail.length) out.push(`- more slow heads in ${SLOW_TAIL_MIN_CONVERSATIONS}+ conversations (id head calls/conversations): ${slowTail.map((p) => `${p.id} ${md(p.detail)} ${p.count}/${p.sessions.size}${tailNote(p.id)}`).join("; ")}`);

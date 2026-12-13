@@ -42,7 +42,7 @@ const SAFETY_CHECK = "built-in Claude Code safety check";
 const SAFETY_BOILERPLATE_RE = new RegExp(String.raw`^\s*Permission for this command was denied by a ${escapeRegExp(SAFETY_CHECK)}, not by the user\.\s*`);
 const PERMISSION_PROMPT_RE = /The following part requires approval:[^\n]{0,80}|requested permissions to \w+ (?:from|to|in) [^\n,]{0,120}, but you haven't granted it yet|requires approval[^\n]{0,60}/;
 const HOOK_ERROR_RE = new RegExp(String.raw`^(${HOOK_EVENTS.join("|")})(?::\S+)?${escapeRegExp(HOOK_DENIAL_SUFFIX)} ([\s\S]*)$`);
-const EXIT_CODE_RE = /^Exit code (\d+)/;
+export const EXIT_CODE_RE = /^Exit code (\d+)/;
 const AGENT_TYPE_NOT_FOUND = String.raw`Agent type '[^'\n]*' not found\. Available agents:`;
 const ISOLATION_WORKTREE_REFUSED = String.raw`Refusing to use [^\n]* as an isolation worktree:`;
 
@@ -63,24 +63,28 @@ export function stripToolUseErrorTags(text: string): string {
   return text.replace(/<\/?tool_use_error>/g, "");
 }
 
+export function toolResultText(text: string): string {
+  return stripToolUseErrorTags(text).trimStart();
+}
+
 const LAISORA_DENIAL_RE = new RegExp(`^${OPTIONAL_ERROR_PREFIX}(?:${LAISORA_DENIALS.join("|")})`);
 
 export function isCliRejectionText(text: string): boolean {
-  return CLI_REJECTION_RE.test(stripToolUseErrorTags(text).trimStart());
+  return CLI_REJECTION_RE.test(toolResultText(text));
 }
 
 export function isLaisoraDenialText(text: string): boolean {
-  return LAISORA_DENIAL_RE.test(stripToolUseErrorTags(text).trimStart());
+  return LAISORA_DENIAL_RE.test(toolResultText(text));
 }
 
 type ToolResultSignal = { isError?: boolean; resultPreview: string };
 
 export function isRejectedBeforeRun(result: ToolResultSignal): boolean {
-  return result.isError === true && REJECTED_BEFORE_RUN_RE.test(stripToolUseErrorTags(result.resultPreview).trimStart());
+  return result.isError === true && REJECTED_BEFORE_RUN_RE.test(toolResultText(result.resultPreview));
 }
 
 export function isInterruptedWhileRunning(result: ToolResultSignal): boolean {
-  return result.isError === true && HUMAN_REJECTED_TOOL_RESULT_RE.test(stripToolUseErrorTags(result.resultPreview).trimStart());
+  return result.isError === true && HUMAN_REJECTED_TOOL_RESULT_RE.test(toolResultText(result.resultPreview));
 }
 
 function isHumanRejectedText(text: string): boolean {
@@ -114,7 +118,7 @@ export interface ToolFailureRecord {
 }
 
 export function classifyToolFailure(rawText: string, toolName: string | undefined, record: ToolFailureRecord = {}): ToolFailure {
-  const text = stripToolUseErrorTags(rawText).trimStart();
+  const text = toolResultText(rawText);
   const pd = record.permissionDecision;
   const denial = record.toolDenialKind;
   const hook = HOOK_ERROR_RE.exec(text);

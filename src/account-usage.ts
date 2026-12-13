@@ -11,6 +11,7 @@ import {
   type ApiKeyPolicy,
 } from "./protocol";
 import { isObjectRecord } from "./object-record";
+import { parsedTimestamp } from "./parsed-timestamp";
 
 const DOCUMENTED_WINDOWS: ReadonlyArray<readonly [string, string, string | undefined]> = [
   ["five_hour", "session", undefined],
@@ -21,9 +22,7 @@ const DOCUMENTED_WINDOWS: ReadonlyArray<readonly [string, string, string | undef
 
 function parseResetsAt(value: unknown): number | null | undefined {
   if (value === null || value === undefined) return null;
-  if (typeof value !== "string") return undefined;
-  const at = Date.parse(value);
-  return Number.isNaN(at) ? undefined : at;
+  return parsedTimestamp(value);
 }
 
 function clip(text: string, max: number): string {

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { unionMs, isChildCall } from "./spans";
+import { unionMs, isChildCall, windowsOverlap } from "./spans";
 import type { HostArtifactAccess } from "./artifact-access";
 import type {
   ArtifactAccessRecord,
@@ -13,6 +13,22 @@ import type {
 import { assignmentRefOf, deriveAssignmentProgressStates } from "./evidence-index";
 import { progressSubjectKey } from "./progress-protocol";
 import { subagentModel } from "./protocol";
+import type {
+  AttemptRole,
+  Certainty,
+  Coverage,
+  DefinitionState,
+  DefinitionStatus,
+  Drilldown,
+  IdentityStability,
+  OwnerState,
+  ReconcileState,
+  ReopenCause,
+  SemanticEdgeKind,
+  SemanticMode,
+  SemanticNodeKind,
+  Source,
+} from "./semantic-vocabulary";
 import type { TaskStatus, WorkCoverage, WorkModelState, WorkStatus } from "./work-model";
 import { findToolPlacement, semanticRevision, type WorkAgent, type WorkSegment } from "./work-model";
 import { deriveTimeBuckets, type ChildTranscriptSpan, type TimeBucketView } from "./time-buckets";
@@ -20,11 +36,7 @@ import { deriveExecLogFindings, execLogFindingsEmptyLabel, type ExecLogFindingVi
 
 export const SEMANTIC_MODEL_SPEC_VERSION = 2;
 
-export type SemanticMode = "recorded" | "fallback";
-
-export type SemanticNodeKind = "goal" | "stage" | "task" | "attempt" | "agentRun";
-export type AttemptRole = "implement" | "research" | "review" | "fix" | "verify" | "unknown";
-export type IdentityStability = "stable" | "content-derived" | "unknown";
+export type { AttemptRole, Certainty, Coverage, IdentityStability, SemanticEdgeKind, SemanticMode, SemanticNodeKind, Source };
 
 export interface EventEvidenceRef {
   kind: "event";
@@ -43,22 +55,17 @@ export interface AggregateEvidenceRef {
 
 export type EvidenceRef = EventEvidenceRef | AggregateEvidenceRef;
 
-export function deriveDrilldown(evidence: readonly EvidenceRef[]): "available" | "aggregate-only" {
+export function deriveDrilldown(evidence: readonly EvidenceRef[]): Drilldown {
   return evidence.length > 0 && evidence.every((ref) => ref.kind === "aggregate")
     ? "aggregate-only"
     : "available";
 }
-
-export type Source = "observed" | "derived" | "fallback";
-export type Certainty = "confirmed" | "candidate" | "unknown";
 
 export interface Derivation {
   source: Source;
   certainty: Certainty;
   note?: string;
 }
-
-export type Coverage = "complete" | "partial" | "unavailable";
 
 export interface SemanticCoverage {
   base: WorkCoverage;
@@ -84,7 +91,7 @@ export interface SemanticNodeBase {
   title: string;
   evidence: EvidenceRef[];
   derivation: Derivation;
-  drilldown: "available" | "aggregate-only";
+  drilldown: Drilldown;
 }
 
 export interface GoalNode extends SemanticNodeBase {
@@ -121,8 +128,8 @@ export interface TaskExecutionWindow {
 export interface TaskDefinitionNode extends SemanticNodeBase {
   kind: "task";
   identity: TaskIdentity;
-  definitionState: "recorded" | "undetermined";
-  definitionStatus: "planned" | "active" | "completed" | "cancelled" | "unknown";
+  definitionState: DefinitionState;
+  definitionStatus: DefinitionStatus;
   executionSummary?: TaskExecutionSummary;
   executionWindow?: TaskExecutionWindow;
 }
@@ -133,9 +140,9 @@ export interface ExecutionAttemptNode extends SemanticNodeBase {
   observedRole?: AttemptRole;
   reconciledRole: {
     value?: AttemptRole;
-    state: "consistent" | "conflict" | "declared_only" | "observed_only" | "unknown";
+    state: ReconcileState;
   };
-  ownerState: "structural" | "active-task" | "undetermined";
+  ownerState: OwnerState;
   ordinalWithinTask?: number;
   actor?: {
     agentId?: string;
@@ -178,15 +185,6 @@ export interface AgentRunNode extends SemanticNodeBase {
 
 export type SemanticNode = GoalNode | StageNode | TaskDefinitionNode | ExecutionAttemptNode | AgentRunNode;
 
-export type SemanticEdgeKind =
-  | "contains"
-  | "executes"
-  | "observed_before"
-  | "overlaps"
-  | "observed_data_dep"
-  | "resource_conflict"
-  | "reviews";
-
 export interface SemanticEdge {
   edgeId: string;
   from: string;
@@ -202,7 +200,7 @@ export interface TaskReopenedEvent {
   at: number;
   from: TaskStatus;
   to: TaskStatus;
-  cause: "user-change" | "unknown";
+  cause: ReopenCause;
   evidence: EvidenceRef[];
 }
 
@@ -311,6 +309,64 @@ function extractTodoContent(taskKey: string): string | undefined {
   return taskKey.startsWith("todo:") ? taskKey.slice("todo:".length) : undefined;
 }
 
+function buildRecordedTaskNode(
+  parentId: string,
+  state: WorkModelState,
+  identity: TaskIdentity,
+  lastTo: TaskStatus | undefined,
+  stateTask: WorkModelState["tasks"][number] | undefined,
+  evidence: EvidenceRef[]
+): TaskDefinitionNode {
+  let definitionStatus: TaskDefinitionNode["definitionStatus"] = "unknown";
+
+  if (lastTo === "in_progress" || lastTo === "pending") {
+    definitionStatus = "active";
+  } else if (lastTo === "completed") {
+    definitionStatus = "completed";
+  } else if (lastTo === "unknown") {
+    const hasMissingTaskKey = identity.taskKeys.some(
+      (k) => k.startsWith("task:") && !state.tasks.some((st) => st.taskKey === k)
+    );
+    definitionStatus = hasMissingTaskKey ? "cancelled" : "unknown";
+  } else if (stateTask) {
+    if (stateTask.status === "in_progress" || stateTask.status === "pending") {
+      definitionStatus = "active";
+    } else if (stateTask.status === "completed") {
+      definitionStatus = "completed";
+    } else {
+      definitionStatus = "unknown";
+    }
+  }
+
+  let title = "";
+  if (stateTask?.description) {
+    title = stateTask.description;
+  } else {
+    const todoKey = identity.taskKeys.find((k) => k.startsWith("todo:"));
+    if (todoKey) {
+      title = extractTodoContent(todoKey) ?? todoKey;
+    } else {
+      title = identity.semanticTaskId;
+    }
+  }
+
+  return {
+    nodeId: `task:${identity.semanticTaskId}`,
+    kind: "task",
+    parentId,
+    title,
+    identity,
+    definitionState: "recorded",
+    definitionStatus,
+    evidence,
+    derivation: {
+      source: "observed",
+      certainty: "confirmed",
+    },
+    drilldown: "available",
+  };
+}
+
 function deriveTaskDefinitions(
   defaultStageNodeId: string,
   state: WorkModelState,
@@ -347,55 +403,16 @@ function deriveTaskDefinitions(
     const summary = matchingSummaries[0];
     const stateTask = state.tasks.find((t) => binding.taskKeys.includes(t.taskKey));
 
-    let definitionStatus: TaskDefinitionNode["definitionStatus"] = "unknown";
-    const lastTo = summary?.lastTransition?.to;
-
-    if (lastTo === "in_progress" || lastTo === "pending") {
-      definitionStatus = "active";
-    } else if (lastTo === "completed") {
-      definitionStatus = "completed";
-    } else if (lastTo === "unknown") {
-      const hasMissingTaskKey = binding.taskKeys.some(
-        (k) => k.startsWith("task:") && !state.tasks.some((st) => st.taskKey === k)
-      );
-      definitionStatus = hasMissingTaskKey ? "cancelled" : "unknown";
-    } else if (stateTask) {
-      if (stateTask.status === "in_progress" || stateTask.status === "pending") {
-        definitionStatus = "active";
-      } else if (stateTask.status === "completed") {
-        definitionStatus = "completed";
-      } else {
-        definitionStatus = "unknown";
-      }
-    }
-
-    let title = "";
-    if (stateTask?.description) {
-      title = stateTask.description;
-    } else {
-      const todoKey = binding.taskKeys.find((k) => k.startsWith("todo:"));
-      if (todoKey) {
-        title = extractTodoContent(todoKey) ?? todoKey;
-      } else {
-        title = binding.semanticTaskId;
-      }
-    }
-
-    tasks.push({
-      nodeId: `task:${binding.semanticTaskId}`,
-      kind: "task",
-      parentId: defaultStageNodeId,
-      title,
-      identity,
-      definitionState: "recorded",
-      definitionStatus,
-      evidence: convertEvidenceRefs(binding.evidence),
-      derivation: {
-        source: "observed",
-        certainty: "confirmed",
-      },
-      drilldown: "available",
-    });
+    tasks.push(
+      buildRecordedTaskNode(
+        defaultStageNodeId,
+        state,
+        identity,
+        summary?.lastTransition?.to,
+        stateTask,
+        convertEvidenceRefs(binding.evidence)
+      )
+    );
   }
 
   const additionalKeys = new Set<string>();
@@ -428,60 +445,18 @@ function deriveTaskDefinitions(
     const summary = evidence.transitionSummaries.find((s) => s.taskKey === key);
     const stateTask = state.tasks.find((t) => t.taskKey === key);
 
-    let definitionStatus: TaskDefinitionNode["definitionStatus"] = "unknown";
-    const lastTo = summary?.lastTransition?.to;
+    const lastEvidence = summary?.lastTransition?.evidence;
 
-    if (lastTo === "in_progress" || lastTo === "pending") {
-      definitionStatus = "active";
-    } else if (lastTo === "completed") {
-      definitionStatus = "completed";
-    } else if (lastTo === "unknown") {
-      const isMissingTaskKey = isTask && !state.tasks.some((st) => st.taskKey === key);
-      definitionStatus = isMissingTaskKey ? "cancelled" : "unknown";
-    } else if (stateTask) {
-      if (stateTask.status === "in_progress" || stateTask.status === "pending") {
-        definitionStatus = "active";
-      } else if (stateTask.status === "completed") {
-        definitionStatus = "completed";
-      } else {
-        definitionStatus = "unknown";
-      }
-    }
-
-    let title = "";
-    if (stateTask?.description) {
-      title = stateTask.description;
-    } else if (isTodo) {
-      title = extractTodoContent(key) ?? key;
-    } else {
-      title = semanticTaskId;
-    }
-
-    const evidenceRefs: EvidenceRef[] = [];
-    if (summary?.lastTransition?.evidence) {
-      evidenceRefs.push({
-        kind: "event",
-        toolUseId: summary.lastTransition.evidence.toolUseId,
-        agentId: summary.lastTransition.evidence.agentId,
-        seq: summary.lastTransition.evidence.seq,
-      });
-    }
-
-    tasks.push({
-      nodeId: `task:${semanticTaskId}`,
-      kind: "task",
-      parentId: defaultStageNodeId,
-      title,
-      identity,
-      definitionState: "recorded",
-      definitionStatus,
-      evidence: evidenceRefs,
-      derivation: {
-        source: "observed",
-        certainty: "confirmed",
-      },
-      drilldown: "available",
-    });
+    tasks.push(
+      buildRecordedTaskNode(
+        defaultStageNodeId,
+        state,
+        identity,
+        summary?.lastTransition?.to,
+        stateTask,
+        convertEvidenceRefs(lastEvidence ? [lastEvidence] : [])
+      )
+    );
   }
 
   return tasks;
@@ -547,20 +522,20 @@ function deduplicateArtifacts(records: ArtifactAccessRecord[]): HostArtifactAcce
   return Array.from(artifactMap.values());
 }
 
+function footprintIdSet(ids: readonly string[]): string[] {
+  return Array.from(new Set(ids)).sort();
+}
+
 function deriveFootprintFromArtifacts(
   artifacts: ReadonlyArray<Pick<HostArtifactAccess, "artifactId" | "mode">>,
   hasUnknownEffects: boolean,
   baseCoverage?: Coverage
 ): ResourceFootprint {
-  const readSet = Array.from(
-    new Set(artifacts.filter((a) => a.mode === "read").map((a) => a.artifactId))
-  ).sort();
-  const writeSet = Array.from(
-    new Set(artifacts.filter((a) => a.mode === "write").map((a) => a.artifactId))
-  ).sort();
-  const execSet = Array.from(
-    new Set(artifacts.filter((a) => a.mode === "exec").map((a) => a.artifactId))
-  ).sort();
+  const idsOfMode = (mode: HostArtifactAccess["mode"]): string[] =>
+    footprintIdSet(artifacts.filter((a) => a.mode === mode).map((a) => a.artifactId));
+  const readSet = idsOfMode("read");
+  const writeSet = idsOfMode("write");
+  const execSet = idsOfMode("exec");
 
   let coverage: Coverage;
   if (baseCoverage) {
@@ -617,7 +592,7 @@ function reconcileRole(
   observedRole?: AttemptRole
 ): {
   value?: AttemptRole;
-  state: "consistent" | "conflict" | "declared_only" | "observed_only" | "unknown";
+  state: ReconcileState;
 } {
   const hasObserved = observedRole !== undefined && observedRole !== "unknown";
   const hasAgentTypeRole = agentTypeRole !== undefined;
@@ -694,7 +669,7 @@ function resolveAttemptOwnership(
   del: DelegationRecord,
   tasks: TaskDefinitionNode[],
   defaultParentId: string
-): { parentId: string; ownerState: "structural" | "active-task" | "undetermined" } {
+): { parentId: string; ownerState: OwnerState } {
   if (del.activeTaskKeyAtStart && !del.activeAmbiguousAtStart) {
     const task = tasks.find((t) => t.identity.taskKeys.includes(del.activeTaskKeyAtStart!));
     if (task) {
@@ -705,17 +680,17 @@ function resolveAttemptOwnership(
   return { parentId: defaultParentId, ownerState: "undetermined" };
 }
 
-function assignCanonicalOrder(attempts: ExecutionAttemptNode[]): void {
-  const attemptsByParent = new Map<string, ExecutionAttemptNode[]>();
+function groupAttemptsByTask(attempts: ExecutionAttemptNode[]): Map<string, ExecutionAttemptNode[]> {
+  const attemptsByTask = new Map<string, ExecutionAttemptNode[]>();
   for (const a of attempts) {
     if (a.parentId && a.parentId.startsWith("task:")) {
-      const list = attemptsByParent.get(a.parentId) ?? [];
+      const list = attemptsByTask.get(a.parentId) ?? [];
       list.push(a);
-      attemptsByParent.set(a.parentId, list);
+      attemptsByTask.set(a.parentId, list);
     }
   }
 
-  for (const group of attemptsByParent.values()) {
+  for (const group of attemptsByTask.values()) {
     group.sort((a, b) => {
       if (a.startedAt !== b.startedAt) return a.startedAt - b.startedAt;
       const seqA = a.evidence.find((e): e is EventEvidenceRef => e.kind === "event")?.seq ?? Infinity;
@@ -728,19 +703,19 @@ function assignCanonicalOrder(attempts: ExecutionAttemptNode[]): void {
 
       return a.nodeId.localeCompare(b.nodeId);
     });
+  }
 
+  return attemptsByTask;
+}
+
+function assignCanonicalOrder(attempts: ExecutionAttemptNode[]): void {
+  for (const group of groupAttemptsByTask(attempts).values()) {
     const overlappingNodeIds = new Set<string>();
     for (let i = 0; i < group.length; i++) {
       const a = group[i];
-      const aStart = a.startedAt;
-      const aEnd = a.endedAt ?? Infinity;
-
       for (let j = i + 1; j < group.length; j++) {
         const b = group[j];
-        const bStart = b.startedAt;
-        const bEnd = b.endedAt ?? Infinity;
-
-        if (Math.max(aStart, bStart) < Math.min(aEnd, bEnd)) {
+        if (windowsOverlap(a.startedAt, a.endedAt, b.startedAt, b.endedAt)) {
           overlappingNodeIds.add(a.nodeId);
           overlappingNodeIds.add(b.nodeId);
         }
@@ -755,6 +730,13 @@ function assignCanonicalOrder(attempts: ExecutionAttemptNode[]): void {
         a.ordinalWithinTask = ordinal++;
       }
     }
+  }
+}
+
+function addAttemptPhaseIds(state: WorkModelState, attempt: ExecutionAttemptNode, into: Set<string>): void {
+  for (const segId of attempt.anchors.segmentIds) {
+    const seg = state.segments.find((s) => s.segmentId === segId);
+    if (seg?.phaseId) into.add(seg.phaseId);
   }
 }
 
@@ -806,25 +788,14 @@ function populateTaskExecutionInfo(
     }
 
     const taskPhaseIds = new Set<string>();
-    for (const a of taskAttempts) {
-      for (const segId of a.anchors.segmentIds) {
-        const seg = state.segments.find((s) => s.segmentId === segId);
-        if (seg?.phaseId) taskPhaseIds.add(seg.phaseId);
-      }
-    }
+    for (const a of taskAttempts) addAttemptPhaseIds(state, a, taskPhaseIds);
     const approvalPending = state.phases.some(
       (p) => taskPhaseIds.has(p.phaseId) && p.pendingApprovalCount > 0
     );
 
-    const readSet = Array.from(
-      new Set(taskAttempts.flatMap((a) => a.footprint.readSet))
-    ).sort();
-    const writeSet = Array.from(
-      new Set(taskAttempts.flatMap((a) => a.footprint.writeSet))
-    ).sort();
-    const execSet = Array.from(
-      new Set(taskAttempts.flatMap((a) => a.footprint.execSet))
-    ).sort();
+    const readSet = footprintIdSet(taskAttempts.flatMap((a) => a.footprint.readSet));
+    const writeSet = footprintIdSet(taskAttempts.flatMap((a) => a.footprint.writeSet));
+    const execSet = footprintIdSet(taskAttempts.flatMap((a) => a.footprint.execSet));
     const unknownEffects = taskAttempts.some((a) => a.footprint.unknownEffects);
     const coverage: Coverage = taskAttempts.some((a) => a.footprint.coverage === "unavailable")
       ? "unavailable"
@@ -846,6 +817,31 @@ function populateTaskExecutionInfo(
       },
     };
   }
+}
+
+function createAttemptNode(
+  idSuffix: string,
+  statusValue: WorkStatus,
+  fields: Omit<
+    ExecutionAttemptNode,
+    "nodeId" | "kind" | "derivation" | "drilldown" | "reconciledRole" | "status"
+  >
+): ExecutionAttemptNode {
+  return {
+    ...fields,
+    nodeId: `attempt:${idSuffix}`,
+    kind: "attempt",
+    derivation: {
+      source: "observed",
+      certainty: "confirmed",
+    },
+    drilldown: "available",
+    reconciledRole: { state: "unknown" },
+    status: {
+      scope: "work",
+      value: statusValue,
+    },
+  };
 }
 
 export function deriveAttempts(
@@ -882,18 +878,14 @@ export function deriveAttempts(
       delegationSegmentIds.add(placement.segmentId);
     }
 
-    const matchingArtifacts = evidence.artifactAccesses.filter(
-      (acc) =>
-        acc.toolUseId === del.toolUseId ||
-        (acc.ownerAgentId && descendantAgentIds.includes(acc.ownerAgentId))
-    );
+    const belongsToDelegation = (item: { toolUseId?: string; ownerAgentId?: string }): boolean =>
+      item.toolUseId === del.toolUseId ||
+      (!!item.ownerAgentId && descendantAgentIds.includes(item.ownerAgentId));
+
+    const matchingArtifacts = evidence.artifactAccesses.filter(belongsToDelegation);
     const artifacts = deduplicateArtifacts(matchingArtifacts);
 
-    const hasUnknownEffects = evidence.effectGaps.some(
-      (gap) =>
-        gap.toolUseId === del.toolUseId ||
-        (gap.ownerAgentId && descendantAgentIds.includes(gap.ownerAgentId))
-    );
+    const hasUnknownEffects = evidence.effectGaps.some(belongsToDelegation);
     const footprint = deriveFootprintFromArtifacts(matchingArtifacts, hasUnknownEffects);
 
     const { parentId, ownerState } = resolveAttemptOwnership(del, tasks, defaultStageNodeId);
@@ -949,47 +941,37 @@ export function deriveAttempts(
       measured: rootAgent?.modelMeasured !== undefined || rootAgent?.effortMeasured !== undefined,
     };
 
-    delegatedAttempts.push({
-      nodeId: `attempt:${del.toolUseId}`,
-      kind: "attempt",
-      parentId,
-      title: del.description ?? del.agentType ?? del.agentId,
-      evidence: [
-        {
-          kind: "event",
-          toolUseId: del.toolUseId,
-          agentId: del.agentId,
-          seq: del.evidence.seq,
+    delegatedAttempts.push(
+      createAttemptNode(del.toolUseId, statusValue, {
+        parentId,
+        title: del.description ?? del.agentType ?? del.agentId,
+        evidence: [
+          {
+            kind: "event",
+            toolUseId: del.toolUseId,
+            agentId: del.agentId,
+            seq: del.evidence.seq,
+          },
+        ],
+        agentTypeRole,
+        ownerState,
+        actor,
+        anchors: {
+          segmentIds,
+          agentIds: descendantAgentIds,
         },
-      ],
-      derivation: {
-        source: "observed",
-        certainty: "confirmed",
-      },
-      drilldown: "available",
-      agentTypeRole,
-      reconciledRole: { state: "unknown" },
-      ownerState,
-      actor,
-      anchors: {
-        segmentIds,
-        agentIds: descendantAgentIds,
-      },
-      startedAt: del.startedAt,
-      endedAt: del.endedAt,
-      elapsedMs,
-      status: {
-        scope: "work",
-        value: statusValue,
-      },
-      result: {
-        failCount,
-        childFailCount,
-        tokens: hasTokens ? totalTokens : undefined,
-      },
-      artifacts,
-      footprint,
-    });
+        startedAt: del.startedAt,
+        endedAt: del.endedAt,
+        elapsedMs,
+        result: {
+          failCount,
+          childFailCount,
+          tokens: hasTokens ? totalTokens : undefined,
+        },
+        artifacts,
+        footprint,
+      })
+    );
   }
 
   const nonDelegatedSegments = state.segments.filter((s) => {
@@ -1116,37 +1098,27 @@ export function deriveAttempts(
       taskKey: s.taskKey,
     }));
 
-    nonDelegatedAttempts.push({
-      nodeId: `attempt:${firstSeg.segmentId}`,
-      kind: "attempt",
-      parentId,
-      title: task?.title ?? firstSeg.segmentId,
-      evidence: evidenceRefs,
-      derivation: {
-        source: "observed",
-        certainty: "confirmed",
-      },
-      drilldown: "available",
-      ownerState,
-      anchors: {
-        segmentIds,
-        agentIds: [],
-      },
-      startedAt,
-      endedAt,
-      elapsedMs,
-      status: {
-        scope: "work",
-        value: statusValue,
-      },
-      result: {
-        failCount: segFailCount,
-        childFailCount: group.reduce((s, x) => s + x.childFailCount, 0),
-      },
-      artifacts,
-      footprint,
-      reconciledRole: { state: "unknown" },
-    });
+    nonDelegatedAttempts.push(
+      createAttemptNode(firstSeg.segmentId, statusValue, {
+        parentId,
+        title: task?.title ?? firstSeg.segmentId,
+        evidence: evidenceRefs,
+        ownerState,
+        anchors: {
+          segmentIds,
+          agentIds: [],
+        },
+        startedAt,
+        endedAt,
+        elapsedMs,
+        result: {
+          failCount: segFailCount,
+          childFailCount: group.reduce((s, x) => s + x.childFailCount, 0),
+        },
+        artifacts,
+        footprint,
+      })
+    );
   }
 
   const allAttempts = [...delegatedAttempts, ...nonDelegatedAttempts];
@@ -1169,10 +1141,7 @@ export function deriveAttempts(
         : new Set<string>();
 
     const attemptPhases = new Set<string>();
-    for (const segId of a.anchors.segmentIds) {
-      const seg = state.segments.find((s) => s.segmentId === segId);
-      if (seg?.phaseId) attemptPhases.add(seg.phaseId);
-    }
+    addAttemptPhaseIds(state, a, attemptPhases);
     const allPhasesVerify =
       attemptPhases.size > 0 &&
       [...attemptPhases].every(
@@ -1315,7 +1284,7 @@ function findTaskForTaskKey(
 function determineReopenCause(
   reopen: { taskKey: string; at: number },
   evidence: SemanticEvidenceIndex
-): "user-change" | "unknown" {
+): ReopenCause {
   if (
     isHumanMessageBetweenLastTransitionAndReopen(
       reopen.at,
@@ -1329,11 +1298,15 @@ function determineReopenCause(
   return "unknown";
 }
 
+function isReopenTransition(t: { from: TaskStatus; to: TaskStatus }): boolean {
+  return t.from === "completed" && (t.to === "in_progress" || t.to === "pending");
+}
+
 function deriveTaskReopened(evidence: SemanticEvidenceIndex): TaskReopenedEvent[] {
   const events: TaskReopenedEvent[] = [];
 
   for (const trans of evidence.todoTransitions) {
-    if (trans.from === "completed" && (trans.to === "in_progress" || trans.to === "pending")) {
+    if (isReopenTransition(trans)) {
       const cause = determineReopenCause({ taskKey: trans.taskKey, at: trans.at }, evidence);
       const evidenceRefs: EvidenceRef[] = [];
       if (trans.evidence) {
@@ -1507,6 +1480,12 @@ interface EdgeDerivationResult {
   hasEdgeLimitExceeded: boolean;
 }
 
+function pushAccessEvidence(refs: EvidenceRef[], access: ArtifactAccessRecord): void {
+  if (access.toolUseId && refs.length < 5) {
+    refs.push({ kind: "event", toolUseId: access.toolUseId, agentId: access.ownerAgentId });
+  }
+}
+
 function buildAttemptAccessMap(
   attempts: ExecutionAttemptNode[],
   evidence: SemanticEvidenceIndex
@@ -1582,35 +1561,13 @@ function deriveEdges(
     addEdge(edge);
   }
 
-  const attemptsByTask = new Map<string, ExecutionAttemptNode[]>();
-  for (const a of attemptNodes) {
-    if (a.parentId && a.parentId.startsWith("task:")) {
-      const list = attemptsByTask.get(a.parentId) ?? [];
-      list.push(a);
-      attemptsByTask.set(a.parentId, list);
-    }
-  }
-
-  for (const group of attemptsByTask.values()) {
-    group.sort((a, b) => {
-      if (a.startedAt !== b.startedAt) return a.startedAt - b.startedAt;
-      const seqA = a.evidence.find((e): e is EventEvidenceRef => e.kind === "event")?.seq ?? Infinity;
-      const seqB = b.evidence.find((e): e is EventEvidenceRef => e.kind === "event")?.seq ?? Infinity;
-      if (seqA !== seqB) return seqA - seqB;
-      const toolA = a.evidence.find((e): e is EventEvidenceRef => e.kind === "event")?.toolUseId ?? "";
-      const toolB = b.evidence.find((e): e is EventEvidenceRef => e.kind === "event")?.toolUseId ?? "";
-      if (toolA !== toolB) return toolA.localeCompare(toolB);
-      return a.nodeId.localeCompare(b.nodeId);
-    });
-
+  for (const group of groupAttemptsByTask(attemptNodes).values()) {
     for (let i = 0; i < group.length - 1; i++) {
       const a = group[i];
       const b = group[i + 1];
-      const aStart = a.startedAt;
       const aEnd = a.endedAt ?? a.startedAt;
-      const bStart = b.startedAt;
-      const isOverlapping = Math.max(aStart, bStart) < Math.min(a.endedAt ?? Infinity, b.endedAt ?? Infinity);
-      if (!isOverlapping && aEnd <= bStart) {
+      const isOverlapping = windowsOverlap(a.startedAt, a.endedAt, b.startedAt, b.endedAt);
+      if (!isOverlapping && aEnd <= b.startedAt) {
         addEdge({
           edgeId: `observed_before:${a.nodeId}:${b.nodeId}`,
           from: a.nodeId,
@@ -1644,11 +1601,9 @@ function deriveEdges(
     for (let i = 0; i < group.length - 1; i++) {
       const a = group[i];
       const b = group[i + 1];
-      const aStart = a.executionWindow!.startedAt;
       const aEnd = a.executionWindow!.endedAt;
       const bStart = b.executionWindow!.startedAt;
-      const bEnd = b.executionWindow!.endedAt;
-      const isOverlapping = Math.max(aStart, bStart) < Math.min(aEnd ?? Infinity, bEnd ?? Infinity);
+      const isOverlapping = windowsOverlap(a.executionWindow!.startedAt, aEnd, bStart, b.executionWindow!.endedAt);
       if (!isOverlapping && aEnd !== undefined && aEnd <= bStart) {
         addEdge({
           edgeId: `observed_before:${a.nodeId}:${b.nodeId}`,
@@ -1665,13 +1620,9 @@ function deriveEdges(
 
   for (let i = 0; i < attemptNodes.length; i++) {
     const a = attemptNodes[i];
-    const aStart = a.startedAt;
-    const aEnd = a.endedAt ?? Infinity;
     for (let j = i + 1; j < attemptNodes.length; j++) {
       const b = attemptNodes[j];
-      const bStart = b.startedAt;
-      const bEnd = b.endedAt ?? Infinity;
-      if (Math.max(aStart, bStart) < Math.min(aEnd, bEnd)) {
+      if (windowsOverlap(a.startedAt, a.endedAt, b.startedAt, b.endedAt)) {
         const from = a.nodeId < b.nodeId ? a.nodeId : b.nodeId;
         const to = a.nodeId < b.nodeId ? b.nodeId : a.nodeId;
         addEdge({
@@ -1690,13 +1641,9 @@ function deriveEdges(
   const tasksWithWindow = taskNodes.filter((t) => t.executionWindow !== undefined);
   for (let i = 0; i < tasksWithWindow.length; i++) {
     const a = tasksWithWindow[i];
-    const aStart = a.executionWindow!.startedAt;
-    const aEnd = a.executionWindow!.endedAt ?? Infinity;
     for (let j = i + 1; j < tasksWithWindow.length; j++) {
       const b = tasksWithWindow[j];
-      const bStart = b.executionWindow!.startedAt;
-      const bEnd = b.executionWindow!.endedAt ?? Infinity;
-      if (Math.max(aStart, bStart) < Math.min(aEnd, bEnd)) {
+      if (windowsOverlap(a.executionWindow!.startedAt, a.executionWindow!.endedAt, b.executionWindow!.startedAt, b.executionWindow!.endedAt)) {
         const from = a.nodeId < b.nodeId ? a.nodeId : b.nodeId;
         const to = a.nodeId < b.nodeId ? b.nodeId : a.nodeId;
         addEdge({
@@ -1741,12 +1688,8 @@ function deriveEdges(
           for (const r of readsForId) {
             if (w.at < r.at) {
               hasPrecedingWrite = true;
-              if (w.toolUseId && evRefs.length < 5) {
-                evRefs.push({ kind: "event", toolUseId: w.toolUseId, agentId: w.ownerAgentId });
-              }
-              if (r.toolUseId && evRefs.length < 5) {
-                evRefs.push({ kind: "event", toolUseId: r.toolUseId, agentId: r.ownerAgentId });
-              }
+              pushAccessEvidence(evRefs, w);
+              pushAccessEvidence(evRefs, r);
             }
           }
         }
@@ -1830,7 +1773,7 @@ export function deriveSemanticModel(
 
   const reopenTimes = new Map<string, number[]>();
   for (const t of evidence.todoTransitions) {
-    if (t.from === "completed" && (t.to === "in_progress" || t.to === "pending")) {
+    if (isReopenTransition(t)) {
       const list = reopenTimes.get(t.taskKey) ?? [];
       list.push(t.at);
       reopenTimes.set(t.taskKey, list);

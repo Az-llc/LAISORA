@@ -7,6 +7,7 @@ import { isShellTool } from "./shell-tools";
 import type { FileEdit } from "./protocol";
 import { pathRootOf, relativeInside, type PathRoot } from "./composer-file-reference";
 import { asObjectRecord } from "./object-record";
+import { setBounded } from "./bounded-memo";
 
 export const EDIT_SUMMARY_SETTING = "editSummary.enabled";
 
@@ -113,8 +114,7 @@ export function hostWorkFolderOf(dir: string): string | undefined {
   canonicalHome ??= canonicalizeArtifactPath(homedir(), "");
   const found = findWorkFolder(dir, canonicalHome, (candidate) => existsSync(`${candidate}/.git`));
   if (found === undefined) return undefined;
-  if (workFolderMemo.size >= WORK_FOLDER_MEMO_LIMIT) workFolderMemo.clear();
-  workFolderMemo.set(key, found);
+  setBounded(workFolderMemo, WORK_FOLDER_MEMO_LIMIT, key, found);
   return found;
 }
 

@@ -48,7 +48,7 @@ import {
 } from "./session-files";
 import { readConversationMessages, unturnedParentRecordSource } from "./session-transcript";
 import { sessionRecordId } from "./session-record";
-import { currentScopeMax, type SessionStore } from "./store-surfaces";
+import { currentScopeMax, sessionOpenInStore, type SessionStore } from "./store-surfaces";
 
 const HISTORY_CHUNK_MIN_ITEMS = 200;
 const HISTORY_CHUNK_MIN_ITEMS_LADDER = [HISTORY_CHUNK_MIN_ITEMS, 50, 12, 3, 1];
@@ -79,6 +79,22 @@ export function latestRequests(): LatestRequests {
 const historyRequests = latestRequests();
 const worklogTranscriptRequests = latestRequests();
 const conversationRequests = latestRequests();
+
+function sessionGenerationCurrent(st: SessionStore, session: Session, generation: number): boolean {
+  return sessionOpenInStore(st, session) && session.generation === generation;
+}
+
+function claimLatestRequest(
+  st: SessionStore,
+  requests: LatestRequests,
+  sender: vscode.Webview,
+  session: Session,
+  generation: number,
+  requestId: string
+): () => boolean {
+  requests.set(sender, session.tabId, requestId);
+  return () => sessionGenerationCurrent(st, session, generation) && requests.isLatest(sender, session.tabId, requestId);
+}
 
 async function postChunkError(
   st: SessionStore,
@@ -184,12 +200,7 @@ export async function handleHistoryMessage(
       const session = target!;
       const generation = session.generation;
       const scopeKey = historyScopeKey(session);
-      historyRequests.set(sender, session.tabId, msg.requestId);
-      const requestStillValid = (): boolean =>
-        st.sessions.get(session.tabId) === session &&
-        !session.closed &&
-        session.generation === generation &&
-        historyRequests.isLatest(sender, session.tabId, msg.requestId);
+      const requestStillValid = claimLatestRequest(st, historyRequests, sender, session, generation, msg.requestId);
       if (!requestStillValid()) {
         await postChunkError(st, sender, "historyChunkError", session, msg.requestId, generation, "stale-request");
         break;
@@ -301,12 +312,7 @@ export async function handleHistoryMessage(
       const session = target!;
       const generation = session.generation;
       const scopeKey = historyScopeKey(session);
-      conversationRequests.set(sender, session.tabId, msg.requestId);
-      const requestStillValid = (): boolean =>
-        st.sessions.get(session.tabId) === session &&
-        !session.closed &&
-        session.generation === generation &&
-        conversationRequests.isLatest(sender, session.tabId, msg.requestId);
+      const requestStillValid = claimLatestRequest(st, conversationRequests, sender, session, generation, msg.requestId);
       if (!requestStillValid()) {
         await postConversationHistoryError(
           st, sender, session, msg.requestId, generation, "stale-request"
@@ -395,8 +401,7 @@ export async function handleHistoryMessage(
       const session = target!;
       const generation = session.generation;
       const scopeKey = historyScopeKey(session);
-      const stillValid = (): boolean =>
-        st.sessions.get(session.tabId) === session && !session.closed && session.generation === generation;
+      const stillValid = (): boolean => sessionGenerationCurrent(st, session, generation);
       const fail = async (reason: ConversationHistoryErrorReason, detail?: string): Promise<void> => {
         output.appendLine(
           `[${session.title}] 発言の続きの取得失敗: ${reason} session=${sessionIdForOutput(session)} uuid=${msg.uuid}` +
@@ -437,12 +442,7 @@ export async function handleHistoryMessage(
       const session = target!;
       const generation = session.generation;
       const scopeKey = historyTranscriptScopeKey(session);
-      worklogTranscriptRequests.set(sender, session.tabId, msg.requestId);
-      const requestStillValid = (): boolean =>
-        st.sessions.get(session.tabId) === session &&
-        !session.closed &&
-        session.generation === generation &&
-        worklogTranscriptRequests.isLatest(sender, session.tabId, msg.requestId);
+      const requestStillValid = claimLatestRequest(st, worklogTranscriptRequests, sender, session, generation, msg.requestId);
       if (!requestStillValid()) {
         await postChunkError(st, sender, "worklogTranscriptError", session, msg.requestId, generation, "stale-request");
         break;

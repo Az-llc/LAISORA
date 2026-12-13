@@ -7,9 +7,9 @@ import { resolveClaudeCodeExecutable } from "./claudeCliResolver";
 import * as l10n from "@vscode/l10n";
 import { isObjectRecord } from "./object-record";
 
-export function buildSummaryPrompt(digest: string): string {
+function buildRecordPrompt(instructions: readonly string[], digest: string): string {
   return [
-    l10n.t("Below is an excerpt from one session's record. Summarize what this session did in 1–2 sentences (under 120 characters)."),
+    ...instructions,
     l10n.t("Do not add anything that is not in the record."),
     "",
     l10n.t("--- Record excerpt ---"),
@@ -17,15 +17,17 @@ export function buildSummaryPrompt(digest: string): string {
   ].join("\n");
 }
 
+export function buildSummaryPrompt(digest: string): string {
+  return buildRecordPrompt([
+    l10n.t("Below is an excerpt from one session's record. Summarize what this session did in 1–2 sentences (under 120 characters)."),
+  ], digest);
+}
+
 export function buildSessionNamePrompt(digest: string): string {
-  return [
+  return buildRecordPrompt([
     l10n.t("Suggest a short session name for this conversation in its own language. Return only the name in the summary field."),
     l10n.t("Use one line, at most {0} characters, preferably under 60. Do not use quotes, explanations, or handoff arrow chains (→).", RENAME_TITLE_MAX),
-    l10n.t("Do not add anything that is not in the record."),
-    "",
-    l10n.t("--- Record excerpt ---"),
-    digest,
-  ].join("\n");
+  ], digest);
 }
 
 export function sanitizeSessionName(value: string): string {

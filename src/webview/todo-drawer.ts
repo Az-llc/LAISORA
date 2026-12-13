@@ -3,13 +3,13 @@ import { contributes } from "../../package.json";
 import type { TodoEdit, TodoListItem } from "../protocol";
 import { todoScopeIds } from "../todo-model";
 import { openTodoDetail } from "./todo-app";
-import { todoButton, todoCloseButton, todoStateIcon, TodoTypingGuard } from "./todo-edit";
+import { markRadio, todoButton, todoCloseButton, todoStateIcon, TodoTypingGuard } from "./todo-edit";
 import type { DrawerOccupant, DrawerSlot } from "./drawer-slot";
 import type { TodoAskActions, TodoAskRow } from "./todo-asks";
 import { TODO_ROW_FLASH_MS, todoFlashList, TodoRowRenderer } from "./todo-row-view";
 import type { TodoAttention } from "./todo-view";
 import { deriveTodoList, localDateKey, todoDrawerScope, type TodoDrawerScope } from "./todo-rows";
-import { decorativeIcon, element as el, flashClass, labelledElement } from "./element";
+import { decorativeIcon, element as el, flashClass, labelledElement, setTitleAndAriaLabel } from "./element";
 
 export interface TodoDrawerSource {
   readonly enabled: boolean;
@@ -237,8 +237,7 @@ export class TodoDrawer implements DrawerOccupant {
     if (item) {
       const label = l10n.t("Open the details of the ToDo item “{0}”", item.title);
       this.linkButton.replaceChildren(todoStateIcon(item.state), el("span", "todo-link-num", this.source.numberOf(item.id)), el("span", "todo-link-title", item.title));
-      this.linkButton.title = label;
-      this.linkButton.setAttribute("aria-label", label);
+      setTitleAndAriaLabel(this.linkButton, label);
       const color = this.source.colorOf(item.id);
       if (color) this.linkButton.style.setProperty("--todo-ic", color);
       else this.linkButton.style.removeProperty("--todo-ic");
@@ -260,8 +259,7 @@ export class TodoDrawer implements DrawerOccupant {
         (this.scopeEl.querySelector<HTMLElement>(`[data-scope="${scope}"]`))?.focus();
       });
       button.dataset.scope = scope;
-      button.setAttribute("role", "radio");
-      button.setAttribute("aria-checked", scope === chosen ? "true" : "false");
+      markRadio(button, scope === chosen);
       this.scopeEl.append(button);
     }
   }

@@ -13,7 +13,7 @@ import {
   type ElicitationStringFormat,
   type ElicitationValue,
 } from "../elicitation";
-import { approvalField, approvalLead } from "./approval";
+import { approvalField, approvalLead, buildApprovalActions, buildRawJsonDetails } from "./approval";
 import { element as el, buttonElement } from "./element";
 
 export type ElicitationDecision = { behavior: "allow"; content?: Record<string, ElicitationValue> } | { behavior: "deny" };
@@ -89,6 +89,10 @@ function fieldView(field: ElicitationField, id: string, draft: Record<string, El
     (label as HTMLLabelElement).htmlFor = id;
     return control;
   };
+  const view = (leading: HTMLElement[], focus: HTMLElement, controls: HTMLElement[], trailing: HTMLElement[] = []): FieldView => {
+    root.append(...leading, ...(description ? [description] : []), ...trailing, error);
+    return { field, root, focus, controls, error };
+  };
   switch (field.kind) {
     case "boolean": {
       const box = wire(el("input", "elicit-check")) as HTMLInputElement;
@@ -97,8 +101,7 @@ function fieldView(field: ElicitationField, id: string, draft: Record<string, El
       box.addEventListener("change", () => { draft[field.name] = box.checked; changed(); });
       const line = el("div", "elicit-check-line");
       line.append(box, label);
-      root.append(line, ...(description ? [description] : []), error);
-      return { field, root, focus: box, controls: [box], error };
+      return view([line], box, [box]);
     }
     case "choice": {
       const select = wire(el("select", "elicit-input")) as HTMLSelectElement;
@@ -107,8 +110,7 @@ function fieldView(field: ElicitationField, id: string, draft: Record<string, El
       for (const option of field.options) select.append(new Option(option.label, option.value));
       select.value = current;
       select.addEventListener("change", () => { draft[field.name] = select.value; changed(); });
-      root.append(label, ...(description ? [description] : []), select, error);
-      return { field, root, focus: select, controls: [select], error };
+      return view([label], select, [select], [select]);
     }
     case "choices": {
       const set = el("fieldset", "elicit-choices");
@@ -132,8 +134,7 @@ function fieldView(field: ElicitationField, id: string, draft: Record<string, El
         return { box, line };
       });
       set.append(label, ...boxes.map((b) => b.line));
-      root.append(set, ...(description ? [description] : []), error);
-      return { field, root, focus: boxes[0]?.box ?? set, controls: boxes.map((b) => b.box), error };
+      return view([set], boxes[0]?.box ?? set, boxes.map((b) => b.box));
     }
     default: {
       const input = wire(el("input", "elicit-input")) as HTMLInputElement;
@@ -150,8 +151,7 @@ function fieldView(field: ElicitationField, id: string, draft: Record<string, El
           : localDateTimeToRfc3339(input.value, offsetEastAt(new Date(input.value).getTime())) ?? input.value;
         changed();
       });
-      root.append(label, ...(description ? [description] : []), input, error);
-      return { field, root, focus: input, controls: [input], error };
+      return view([label], input, [input], [input]);
     }
   }
 }
@@ -175,7 +175,7 @@ export function buildElicitationCard(
   const lead = approvalLead(spec.message);
   lead.classList.add("elicit-message");
   body.push(lead, approvalField(l10n.t("Server"), spec.server));
-  const actions = el("div", "approval-actions");
+  const actions = buildApprovalActions();
   const decline = buttonElement("danger", l10n.t("Decline"));
   decline.dataset.elicitationDecline = "";
   decline.onclick = () => decide({ behavior: "deny" });
@@ -237,12 +237,6 @@ export function buildElicitationCard(
     actions.append(send);
   }
   actions.append(decline);
-  const raw = document.createElement("details");
-  const rawSummary = document.createElement("summary");
-  rawSummary.textContent = l10n.t("Show raw data (JSON)");
-  const pre = document.createElement("pre");
-  pre.textContent = rawInputJson;
-  raw.append(rawSummary, pre);
-  body.push(raw);
+  body.push(buildRawJsonDetails(rawInputJson));
   return { body, actions };
 }

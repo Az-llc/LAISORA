@@ -1,14 +1,15 @@
 import * as l10n from "@vscode/l10n";
 import { ROW_H } from "./row-frame";
+import { loadingHistoryText } from "./l10n";
 import { foregroundExternalCalls, viewTimeProvisional, planConductorRunning, planMemberDelegationCount, planFrame, planLive, planMemberEnd, planMemberKey, planNow, planMainIntervals, planWaitSpans, timePartShown, type ShownTimePartKey, planRowIndexAt, planRowPeriod, planRowProvisional, droppedWorkBlockCount, planFoldedRowCount, planRowsBelow, unknownLauncherDetail, UNMEASURED_LABEL, type PlanFrameMembers, type PlanRowPeriod, type PlanSpan } from "../plan-steps";
 import { agentElapsedMs, displayedAncestorUsageGap, subagentDetailUnreadCount, workEndStatusWord, type SemanticModelPayload, type TimeBucketsCoverage, type WorkAgentNode, type WorkModelPayload } from "../protocol";
 import type { AgentSpanView, BackgroundTaskSpanView, ConductorModel, ExternalRunCallView, PlanBlockStepView, RequestBlockView, TimeBucket, TimeBucketInterval, TimeBucketView } from "../time-buckets";
 import type { AgentInspector, InspectorAxis, InspectorTarget } from "./agent-inspector";
 import { approx, approxDuration, formatDuration, clock, dayClock } from "./format";
 import { memberRunTimes, runElapsedMs, runSpans } from "../spans";
-import { TERM_NOTES, termSpan, type TermKey } from "./term";
-import { FOLD_MARK_SLOT_PX, MARKS, foldGlyph } from "./marks";
-import { buttonElement, decorativeIcon, element, labelledElement } from "./element";
+import { TERM_NOTES, TIME_PART_TERMS, termSpan, type TermKey } from "./term";
+import { FOLD_MARK_ATTRIBUTES, FOLD_MARK_SLOT_PX, MARKS, foldGlyph } from "./marks";
+import { buttonElement, decorativeIcon, element, labelledElement, setTitleAndAriaLabel, SVG_NS } from "./element";
 import { tabPanel } from "./view-pane";
 
 export const NO_WORK_SUMMARY_TEXT = l10n.t("No work summary yet.");
@@ -23,12 +24,18 @@ export function historyUndetermined(coverage: WorkCoverageView | undefined): boo
   return coverage?.hydrationUnconfirmed === "loading";
 }
 
-export function loadingHistoryText(): string {
-  return l10n.t("Loading history…");
-}
-
 export function emptyWorkText(coverage: WorkCoverageView | undefined): string {
   return historyUndetermined(coverage) ? loadingHistoryText() : NO_WORK_SUMMARY_TEXT;
+}
+
+export function applySemanticSource(
+  root: HTMLElement,
+  semantic: SemanticModelPayload | undefined,
+  payload: WorkModelPayload | undefined
+): WorkCoverageView | undefined {
+  if (semantic !== undefined) root.dataset.semanticMode = semantic.mode;
+  else delete root.dataset.semanticMode;
+  return semantic?.coverage.base ?? payload?.coverage;
 }
 
 export interface CoverageBackfillHint {
@@ -58,14 +65,14 @@ export function subagentRecordGaps(coverage: Pick<WorkCoverageView, "unreadableA
 export function coverageRows(coverage: WorkCoverageView & CoverageBackfillHint, timeBuckets?: TimeBucketsCoverage, onlyProblems = false): CoverageRow[] {
   const summaryGaps: string[] = [];
   const reasons: string[] = [];
-  if (timeBuckets?.sessionReadError !== undefined) {
-    summaryGaps.push(l10n.t("Could not fully read the session record, so measured times are not shown"));
-    reasons.push(timeBuckets.sessionReadError);
-  }
-  if (timeBuckets?.subagentReadError !== undefined) {
-    summaryGaps.push(l10n.t("Could not read the subagent records, so subagent time is not included in the totals"));
-    reasons.push(timeBuckets.subagentReadError);
-  }
+  const readFailed = (gap: string, reason: string | undefined): boolean => {
+    if (reason === undefined) return false;
+    summaryGaps.push(gap);
+    reasons.push(reason);
+    return true;
+  };
+  readFailed(l10n.t("Could not fully read the session record, so measured times are not shown"), timeBuckets?.sessionReadError);
+  readFailed(l10n.t("Could not read the subagent records, so subagent time is not included in the totals"), timeBuckets?.subagentReadError);
   const subagentGaps = subagentRecordGaps(coverage, timeBuckets);
   if (subagentGaps.usageUnread > 0) {
     summaryGaps.push(l10n.t("The token usage of {0} subagent records could not be read and is not included in the totals", subagentGaps.usageUnread));
@@ -83,16 +90,18 @@ export function coverageRows(coverage: WorkCoverageView & CoverageBackfillHint, 
     summaryGaps.push(l10n.t("{0} background tasks are no longer tracked and are not included in the totals", coverage.untrackedBackgroundCount));
   }
   let summaryCauseExplained = false;
+  const explainedGap = (gap: string): void => {
+    summaryCauseExplained = true;
+    summaryGaps.push(gap);
+  };
   if (coverage.hydrationUnconfirmed === "loading") {
     summaryCauseExplained = true;
     if (!onlyProblems) summaryGaps.push(l10n.t("History is still loading, so work before the restore is not yet included in the totals"));
   } else if (coverage.hydrationUnconfirmed === "failed") {
-    summaryCauseExplained = true;
-    summaryGaps.push(l10n.t("History restore failed, so work before the restore is not included in the totals"));
+    explainedGap(l10n.t("History restore failed, so work before the restore is not included in the totals"));
   }
   if (coverage.hierarchyIncomplete === true) {
-    summaryCauseExplained = true;
-    summaryGaps.push(l10n.t("Could not fully read the subagent list, so the unread work is not included in the totals"));
+    explainedGap(l10n.t("Could not fully read the subagent list, so the unread work is not included in the totals"));
   }
   const ancestorUsageGap = timeBuckets?.ancestorUsageReadError ?? displayedAncestorUsageGap(coverage);
   if (ancestorUsageGap !== undefined) {
@@ -100,21 +109,14 @@ export function coverageRows(coverage: WorkCoverageView & CoverageBackfillHint, 
     reasons.push(ancestorUsageGap);
   }
   if (coverage.reducerErrorCount !== undefined) {
-    summaryCauseExplained = true;
-    summaryGaps.push(l10n.t("Aggregation failed for {0} events, which are not included in the totals", coverage.reducerErrorCount));
+    explainedGap(l10n.t("Aggregation failed for {0} events, which are not included in the totals", coverage.reducerErrorCount));
   }
-  if (coverage.historyReadError !== undefined) {
-    summaryCauseExplained = true;
-    summaryGaps.push(l10n.t("Reading the record failed partway, so later work is not included in the totals"));
-    reasons.push(coverage.historyReadError);
-  }
+  if (readFailed(l10n.t("Reading the record failed partway, so later work is not included in the totals"), coverage.historyReadError)) summaryCauseExplained = true;
   if (coverage.historyMalformedLineCount !== undefined) {
-    summaryCauseExplained = true;
-    summaryGaps.push(l10n.t("{0} lines of the record are malformed, so their work is not included in the totals", coverage.historyMalformedLineCount));
+    explainedGap(l10n.t("{0} lines of the record are malformed, so their work is not included in the totals", coverage.historyMalformedLineCount));
   }
   if (coverage.unparsedTaskInputCount !== undefined) {
-    summaryCauseExplained = true;
-    summaryGaps.push(l10n.t("The input of {0} Task tool calls could not be parsed, so they are not included in the totals", coverage.unparsedTaskInputCount));
+    explainedGap(l10n.t("The input of {0} Task tool calls could not be parsed, so they are not included in the totals", coverage.unparsedTaskInputCount));
   }
   if (coverage.evidenceFoldErrorCount !== undefined) {
     summaryGaps.push(l10n.t("{0} events are missing from the evidence index, so status and analysis lack their evidence", coverage.evidenceFoldErrorCount));
@@ -124,12 +126,11 @@ export function coverageRows(coverage: WorkCoverageView & CoverageBackfillHint, 
   } else if (coverage.semanticDerivationFailed === "unavailable") {
     summaryGaps.push(l10n.t("Building the status failed; the status and graph cannot be shown"));
   }
+  const earliestWorkUncounted = coverage.summary !== "complete" && !summaryCauseExplained;
   const summaryParts = [
-    coverage.summary !== "complete"
-      ? summaryCauseExplained
-        ? l10n.t("Summary: partially missing")
-        : l10n.t("Summary: partially missing (earliest work not counted)")
-      : summaryGaps.length > 0
+    earliestWorkUncounted
+      ? l10n.t("Summary: partially missing (earliest work not counted)")
+      : coverage.summary !== "complete" || summaryGaps.length > 0
         ? l10n.t("Summary: partially missing")
         : l10n.t("Summary: whole session"),
     ...summaryGaps,
@@ -179,7 +180,7 @@ export function coverageRows(coverage: WorkCoverageView & CoverageBackfillHint, 
       state: coverage.summary,
       text: summaryParts.join(" · "),
       factsText: [
-        ...(coverage.summary !== "complete" && !summaryCauseExplained ? [l10n.t("Earliest work is not counted")] : []),
+        ...(earliestWorkUncounted ? [l10n.t("Earliest work is not counted")] : []),
         ...summaryGaps,
       ].join(" · "),
       ...(reasons.length > 0 ? { detail: reasons.join(" / ") } : {}),
@@ -200,14 +201,18 @@ export function graphCoverageRows(coverage: WorkCoverageView & CoverageBackfillH
   return coverageRows(nonzero(normalized), timeBuckets ? { ...nonzero(timeBuckets), unreadSubagentCount: timeBuckets.unreadSubagentCount } : undefined, true);
 }
 
+export function coverageRowElement(row: CoverageRow, className: string, text: string): HTMLElement {
+  const el = span(className, text);
+  el.dataset.coverageScope = row.scope;
+  if (row.state !== undefined) el.dataset.state = row.state;
+  if (row.detail !== undefined) el.title = row.detail;
+  return el;
+}
+
 export function fillProblemCoverage(target: HTMLElement, coverage: (WorkCoverageView & CoverageBackfillHint) | undefined, timeBuckets?: TimeBucketsCoverage): void {
   target.textContent = "";
   for (const row of coverage === undefined ? [] : graphCoverageRows(coverage, timeBuckets)) {
-    const el = span("wg-coverage-row", row.text);
-    el.dataset.coverageScope = row.scope;
-    if (row.state !== undefined) el.dataset.state = row.state;
-    if (row.detail !== undefined) el.title = row.detail;
-    target.appendChild(el);
+    target.appendChild(coverageRowElement(row, "wg-coverage-row", row.text));
   }
   target.hidden = target.childElementCount === 0;
   if (!target.hidden) {
@@ -217,7 +222,6 @@ export function fillProblemCoverage(target: HTMLElement, coverage: (WorkCoverage
   }
 }
 
-const SVG_NS = "http://www.w3.org/2000/svg";
 const LABEL_W = 288;
 const PAD_L = 8;
 const PAD_R = 8;
@@ -347,12 +351,12 @@ function svgEl<K extends keyof SVGElementTagNameMap>(name: K, attrs: Record<stri
   return el;
 }
 
-function iconButton(icon: string, label: string, onClick: () => void): HTMLButtonElement {
+export function foldAllButton(open: boolean, onClick: () => void, className?: string): HTMLButtonElement {
   const button = document.createElement("button");
   button.type = "button";
-  button.title = label;
-  button.setAttribute("aria-label", label);
-  button.append(decorativeIcon(icon));
+  if (className !== undefined) button.className = className;
+  setTitleAndAriaLabel(button, open ? l10n.t("Expand all items") : l10n.t("Collapse all items"));
+  button.append(decorativeIcon(open ? "expand-all" : "collapse-all"));
   button.addEventListener("click", onClick);
   return button;
 }
@@ -367,7 +371,7 @@ function bucketClass(bucket: ShownTimePartKey & TimeBucket): "g" | "t" | "d" {
 }
 
 function bucketWord(bucket: ShownTimePartKey & TimeBucket): string {
-  return bucket === "generate" ? l10n.t("LLM generation") : bucket === "tool" ? l10n.t("Tool execution") : l10n.t("Waiting for subagent");
+  return TERM_NOTES[TIME_PART_TERMS[bucket]].label;
 }
 
 function shownBucket(bucket: TimeBucket | null): bucket is ShownTimePartKey & TimeBucket {
@@ -574,8 +578,8 @@ export class WorkGraph {
     this.timelineEl = document.createElement("div");
     this.timelineEl.className = "wg-timeline-head";
     const heading = document.createElement("div");
-    this.expandAllEl = iconButton("expand-all", l10n.t("Expand all items"), () => this.setExpanded(this.togglableKeys(), true));
-    this.collapseAllEl = iconButton("collapse-all", l10n.t("Collapse all items"), () => this.setExpanded([...this.expandedItems], false));
+    this.expandAllEl = foldAllButton(true, () => this.setExpanded(this.togglableKeys(), true));
+    this.collapseAllEl = foldAllButton(false, () => this.setExpanded([...this.expandedItems], false));
     const foldAll = document.createElement("span");
     foldAll.className = "wg-fold-all";
     foldAll.setAttribute("role", "group");
@@ -610,15 +614,15 @@ export class WorkGraph {
     (this.rootEl as HTMLElement & {
       laisoraOpenAgent?: (agentId: string) => boolean;
     }).laisoraOpenAgent = (agentId) => this.openAgentByWorkAgentId(agentId);
-    (this.rootEl as HTMLElement & { laisoraPortResized?: () => void }).laisoraPortResized = () => this.onPortResized();
+    (this.rootEl as HTMLElement & { laisoraPortResized?: () => void }).laisoraPortResized = () => this.invalidate();
     if (typeof ResizeObserver !== "undefined") {
-      const observer = new ResizeObserver(() => this.onPortResized());
+      const observer = new ResizeObserver(() => this.invalidate());
       observer.observe(this.chartPaneEl);
       if (this.scrollPort !== undefined) observer.observe(this.scrollPort.element());
     }
   }
 
-  private onPortResized(): void {
+  private invalidate(): void {
     this.dirty = true;
     if (this.visible) this.scheduleRender();
   }
@@ -656,15 +660,13 @@ export class WorkGraph {
 
   update(payload: WorkModelPayload | undefined): void {
     this.payload = payload;
-    this.dirty = true;
-    if (this.visible) this.scheduleRender();
+    this.invalidate();
   }
 
   updateSemantic(model: SemanticModelPayload | undefined, semanticView?: boolean): void {
     this.semantic = model;
     this.semanticView = semanticView;
-    this.dirty = true;
-    if (this.visible) this.scheduleRender();
+    this.invalidate();
   }
 
   tick(nowMs: number): void {
@@ -738,9 +740,7 @@ export class WorkGraph {
     this.dirty = false;
     this.rootEl.dataset.renderCount = String(++this.renderCount);
     const semantic = this.semanticView === false ? undefined : this.semantic;
-    if (semantic !== undefined) this.rootEl.dataset.semanticMode = semantic.mode;
-    else delete this.rootEl.dataset.semanticMode;
-    const coverage = semantic?.coverage.base ?? this.payload?.coverage;
+    const coverage = applySemanticSource(this.rootEl, semantic, this.payload);
     fillProblemCoverage(this.coverageEl, coverage, semantic?.timeBucketsCoverage);
     const view = this.activeView();
     this.emptyEl.textContent = emptyWorkText(coverage);
@@ -939,11 +939,11 @@ export class WorkGraph {
     this.legendEl.textContent = "";
     this.legendEl.append(span("wg-code", "KEY"), span("wg-caption", l10n.t("Legend")));
     const items: [GraphCategory, TermKey][] = [
-      ["g", "LLM generation"],
-      ["t", "Tool execution"],
+      ["g", TIME_PART_TERMS.generate],
+      ["t", TIME_PART_TERMS.tool],
       ["sub", "Subagent"],
-      ["d", "Waiting for subagent"],
-      ["bgonly", "Background only"],
+      ["d", TIME_PART_TERMS.delegation],
+      ["bgonly", TIME_PART_TERMS.backgroundOnly],
     ];
     const totals = { g: view.main.generateMs, t: view.main.toolMs, d: view.main.subagentWaitMs, bgonly: view.main.backgroundOnlyMs ?? null, sub: view.bars.subMs };
     for (const [cls, label] of items) {
@@ -1209,7 +1209,7 @@ export class WorkGraph {
       const labelStart = (head ? (this.narrow ? 20 : 24) : (this.narrow ? 32 : 40)) + FOLD_MARK_SLOT_PX + (row.depth ?? 0) * 16;
       const markX = head ? 0 : labelStart - FOLD_MARK_SLOT_PX;
       const addFoldMark = (open: boolean): void => {
-        const mark = svgEl("text", { x: markX, y: labelY, class: "fold-mark", "aria-hidden": "true" });
+        const mark = svgEl("text", { x: markX, y: labelY, ...FOLD_MARK_ATTRIBUTES });
         mark.textContent = foldGlyph(open);
         g.appendChild(mark);
       };
@@ -1679,8 +1679,12 @@ export class WorkGraph {
 
   private resetZoom(): void {
     this.zoom = ZOOM_ALL;
-    this.pendingReanchor = 0;
     this.lastBand = undefined;
+    this.releaseWindow();
+  }
+
+  private releaseWindow(): void {
+    this.pendingReanchor = 0;
     this.scrollPort?.setHold(false);
   }
 
@@ -1698,14 +1702,12 @@ export class WorkGraph {
     if (prev.kind === "window" && z.kind === "window" && prev.anchor === z.anchor && prev.rowCount === z.rowCount) return;
     this.zoom = z;
     if (z.kind === "all") {
-      this.pendingReanchor = 0;
-      this.scrollPort?.setHold(false);
+      this.releaseWindow();
     } else if (prev.kind === "all") {
       this.scrollPort?.setHold(true);
     }
     if (announce && (z.kind === "all" || prev.kind === "all")) this.announcePending = true;
-    this.dirty = true;
-    if (this.visible) this.scheduleRender();
+    this.invalidate();
   }
 
   private announce(text: string): void {
@@ -1741,6 +1743,12 @@ export class WorkGraph {
     return this.miniScale?.timeAt((clientX - left) / width * 1000);
   }
 
+  private miniRowIndexAt(clientX: number, left: number, width: number): number | undefined {
+    if (this.activeView() === undefined) return undefined;
+    const t = this.miniTimeAt(clientX, left, width);
+    return t === undefined ? undefined : this.blockRowIndexAt(t);
+  }
+
   private onMiniPointerDown(e: PointerEvent): void {
     if (e.button !== 0) return;
     const prev = this.lastMiniDown;
@@ -1760,12 +1768,10 @@ export class WorkGraph {
       pointerType: e.pointerType,
       timer: window.setTimeout(() => { this.lastMiniDown = undefined; }, MINI_DBL_MS),
     };
-    const view = this.activeView();
-    if (view === undefined || this.rows.length === 0) return;
+    if (this.rows.length === 0) return;
     const rect = this.miniEl.getBoundingClientRect();
-    const t = this.miniTimeAt(e.clientX, rect.left, rect.width);
-    if (t === undefined) return;
-    const k = this.blockRowIndexAt(t);
+    const k = this.miniRowIndexAt(e.clientX, rect.left, rect.width);
+    if (k === undefined) return;
     this.enterWindow();
     this.centerRow(this.rows[k].key);
     const band = this.resolveBand();
@@ -1783,11 +1789,8 @@ export class WorkGraph {
   private onMiniPointerMove(e: PointerEvent): void {
     const d = this.drag;
     if (d === undefined || d.pointerId !== e.pointerId) return;
-    const view = this.activeView();
-    if (view === undefined) return;
-    const t = this.miniTimeAt(e.clientX, d.miniLeft, d.miniWidth);
-    if (t === undefined) return;
-    const k = this.blockRowIndexAt(t);
+    const k = this.miniRowIndexAt(e.clientX, d.miniLeft, d.miniWidth);
+    if (k === undefined) return;
     const m = this.measurePort();
     if (m === undefined) return;
     const band = this.bandOf(m);
@@ -1811,8 +1814,7 @@ export class WorkGraph {
     if (!d.moved) return;
     this.clearMiniDown();
     this.announcePending = true;
-    this.dirty = true;
-    if (this.visible) this.scheduleRender();
+    this.invalidate();
   }
 
   private onMiniDblClick(e: MouseEvent): void {

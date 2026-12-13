@@ -1,11 +1,12 @@
 import { configurationBound, configurationDefault } from "./configuration-defaults";
+import { toNumberOrNaN } from "./number-guards";
 
 export const TAB_LIMIT_DEFAULT = configurationDefault<number>("tabLimit");
 export const TAB_LIMIT_MIN = configurationBound("tabLimit", "minimum");
 export const SCOPE_MAX_PER_TAB = 2;
 
 export function resolveTabLimit(value: unknown, fallback: number = TAB_LIMIT_DEFAULT): number {
-  const n = typeof value === "number" ? value : typeof value === "string" ? Number(value) : NaN;
+  const n = toNumberOrNaN(value);
   if (!Number.isFinite(n)) return fallback;
   const truncated = Math.trunc(n);
   if (truncated < TAB_LIMIT_MIN) return fallback;

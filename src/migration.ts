@@ -11,13 +11,15 @@ import {
   type ArchiverCommand, type FolderPlacement, type ImportPlacement, type MigrationCounts, type MigrationImportFacts, type MigrationImportReport, type MigrationManifest, type MigrationManifestFolder, type ProjectFileCategory, type ProjectFolderInventory, type ProjectsTotals,
 } from "./migration-plan";
 import { claudeProjectDirName } from "./claude-env";
+import { endsWithNewlineOrEmpty } from "./ends-with-newline";
 import { isProjectDirName, type MigrationCategory, type MigrationProgress } from "./migration-categories";
 import { replaceFileThroughLinks } from "./replace-file-through-links";
 import { recordCwds } from "./session-display-title";
 import { lastRelocatedCwd, readCwdWindowLines } from "./transcript-cwd";
 import { liveImageNames, parseTodoDocument, todoDocumentJson, todoFolderKey, todoGroupsOf, todoImageRefs } from "./todo-model";
 import { todoImportable, type TodoStore } from "./todo-store";
-import { errorCode, retryTransient } from "./transient-fs";
+import { errorCode, isAbsentPathError, readIfPresent, retryTransient } from "./transient-fs";
+import { errorText } from "./error-text";
 
 export interface MigrationPlace {
   readonly configDir: string;
@@ -44,12 +46,11 @@ export interface MigrationScan extends ProjectsTotals {
   readonly claudeEnv: { readonly files: number; readonly bytes: number; readonly mcpServers: number; readonly mcpKeyServers: readonly string[]; readonly settingsKeyFiles: readonly string[] };
 }
 
-const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
 
 async function* walkFiles(root: string, segments: readonly string[] = [], follow = false): AsyncGenerator<readonly string[]> {
   let entries;
   try { entries = await readdir(join(root, ...segments), { withFileTypes: true }); }
-  catch (error) { if (errorCode(error) === "ENOENT" || errorCode(error) === "ENOTDIR") return; throw error; }
+  catch (error) { if (isAbsentPathError(error)) return; throw error; }
   for (const entry of entries) {
     const directory = entry.isDirectory() || follow && entry.isSymbolicLink() && (await stat(join(root, ...segments, entry.name)).catch(() => undefined))?.isDirectory();
     if (directory) yield* walkFiles(root, [...segments, entry.name], follow);
@@ -72,11 +73,6 @@ async function treeSize(root: string, names: readonly string[]): Promise<{ files
 }
 
 const readText = (path: string) => readFile(path, "utf8").catch(() => undefined);
-
-async function readIfPresent(path: string): Promise<string | undefined> {
-  try { return await retryTransient(() => readFile(path, "utf8")); }
-  catch (error) { if (errorCode(error) === "ENOENT") return undefined; throw error; }
-}
 
 const CLAUDE_CONFIG_LOCK_WAIT_MS = 15_000;
 const CLAUDE_CONFIG_LOCK_HOLD_MS = 5_000;
@@ -161,6 +157,13 @@ async function presentClaudeEnv(place: MigrationPlace): Promise<string[]> {
   return claudeEnvEntries(await readdir(place.configDir).catch(() => [] as string[]));
 }
 
+async function claudeEnvOf(place: MigrationPlace) {
+  const entries = await presentClaudeEnv(place);
+  const { files, bytes } = await treeSize(place.configDir, entries);
+  const servers = userMcpServers(await readText(place.globalConfigFile));
+  return { entries, files, bytes, servers, mcpKeyServers: mcpServersWithKeys(servers), settingsKeyFiles: await settingsKeyFilesOf(place) };
+}
+
 async function todoExport(store: TodoStore) {
   const document = await store.read();
   const images = [...liveImageNames(todoImageRefs(document), Date.now())];
@@ -174,14 +177,12 @@ export async function scanMigration(place: MigrationPlace, laisoraSettings: numb
     todoBytes = Buffer.byteLength(todoDocumentJson(todo.document));
     for (const name of todo.images) todoBytes += (await stat(join(place.todoStore.filesDirectory, name)).catch(() => undefined))?.size ?? 0;
   }
-  const env = await treeSize(place.configDir, await presentClaudeEnv(place));
-  const servers = userMcpServers(await readText(place.globalConfigFile));
-  const settingsKeyFiles = await settingsKeyFilesOf(place);
+  const env = await claudeEnvOf(place);
   const inventory = await projectsInventory(place);
   return {
     ...(todo ? { todo: { items: todo.items, bytes: todoBytes } } : {}),
     laisoraSettings,
-    claudeEnv: { files: env.files, bytes: env.bytes, mcpServers: Object.keys(servers).length, mcpKeyServers: mcpServersWithKeys(servers), settingsKeyFiles },
+    claudeEnv: { files: env.files, bytes: env.bytes, mcpServers: Object.keys(env.servers).length, mcpKeyServers: env.mcpKeyServers, settingsKeyFiles: env.settingsKeyFiles },
     ...projectsTotals(inventory),
   };
 }
@@ -245,6 +246,12 @@ export function isMigrationPartialOf(output: string, name: string): boolean {
   return name.startsWith(head) && MIGRATION_PARTIAL_ID.test(name.slice(head.length));
 }
 
+async function withMigrationTempDir<T>(action: (directory: string) => Promise<T>): Promise<T> {
+  const directory = await mkdtemp(join(tmpdir(), "laisora-migration-"));
+  try { return await action(directory); }
+  finally { await rm(directory, { recursive: true, force: true }).catch(() => undefined); }
+}
+
 export interface MigrationExportRequest {
   readonly categories: readonly MigrationCategory[];
   readonly output: string;
@@ -261,8 +268,7 @@ export interface MigrationExportResult {
 
 export async function exportMigration(place: MigrationPlace, request: MigrationExportRequest, report: MigrationProgressReport = () => undefined): Promise<MigrationExportResult> {
   report({ phase: "preparing" });
-  const staging = await mkdtemp(join(tmpdir(), "laisora-migration-"));
-  try {
+  return withMigrationTempDir(async staging => {
     const has = (category: MigrationCategory) => request.categories.includes(category);
     const counts: MigrationCounts = {};
     const put = async (relative: string, data: string | Buffer) => {
@@ -288,14 +294,13 @@ export async function exportMigration(place: MigrationPlace, request: MigrationE
     const configNames: string[] = [];
     let mcpKeyServers: string[] = [], settingsKeyFiles: string[] = [];
     if (has("claudeEnv")) {
-      settingsKeyFiles = await settingsKeyFilesOf(place);
-      const entries = await presentClaudeEnv(place);
-      configNames.push(...entries);
-      counts.claudeEnv = (await treeSize(place.configDir, entries)).files;
-      const servers = userMcpServers(await readText(place.globalConfigFile));
-      await put(MIGRATION_MCP_SERVERS, `${JSON.stringify({ mcpServers: servers }, null, 2)}\n`);
-      counts.mcpServers = Object.keys(servers).length;
-      mcpKeyServers = mcpServersWithKeys(servers);
+      const env = await claudeEnvOf(place);
+      settingsKeyFiles = env.settingsKeyFiles;
+      configNames.push(...env.entries);
+      counts.claudeEnv = env.files;
+      await put(MIGRATION_MCP_SERVERS, `${JSON.stringify({ mcpServers: env.servers }, null, 2)}\n`);
+      counts.mcpServers = Object.keys(env.servers).length;
+      mcpKeyServers = env.mcpKeyServers;
     }
     const projectCategories = request.categories.filter((category): category is ProjectFileCategory => category === "conversations" || category === "memory");
     const exported = projectCategories.length ? (await projectsInventory(place, (done, total) => report({ phase: "preparing", done, total }))).filter(folder => exportedProjectFolder(folder, projectCategories)) : [];
@@ -339,37 +344,26 @@ export async function exportMigration(place: MigrationPlace, request: MigrationE
     catch (error) { await unlink(partial).catch(() => undefined); throw error; }
     if (measured) report({ phase: "archiving", done: total, total });
     return { output: request.output, manifest, mcpKeyServers, settingsKeyFiles, projects };
-  } finally {
-    await rm(staging, { recursive: true, force: true }).catch(() => undefined);
-  }
+  });
 }
 
 export async function previewMigration(place: MigrationPlace, archive: string): Promise<MigrationManifest> {
-  const temp = await mkdtemp(join(tmpdir(), "laisora-migration-"));
-  try {
+  return withMigrationTempDir(async temp => {
     await runArchiver(extractCommand(place.platform, place.env, archive, temp, [MIGRATION_MANIFEST]))
       .catch(error => { throw error instanceof MigrationError && error.code === "archiverMissing" ? error : new MigrationError("notMigration", errorText(error)); });
     const manifest = parseMigrationManifest(await readFile(join(temp, MIGRATION_MANIFEST), "utf8").catch(() => ""));
     if (!manifest) throw new MigrationError("notMigration");
     return manifest;
-  } finally {
-    await rm(temp, { recursive: true, force: true }).catch(() => undefined);
-  }
+  });
 }
 
 async function appendRelocated(file: string, cwd: string): Promise<void> {
   const lines = await readCwdWindowLines(file).catch(() => undefined);
   if (lines && lastRelocatedCwd(lines).cwd === cwd) return;
   const handle = await open(file, "r");
-  let endsWithNewline = true;
-  try {
-    const size = (await handle.stat()).size;
-    if (size > 0) {
-      const last = Buffer.alloc(1);
-      await handle.read(last, 0, 1, size - 1);
-      endsWithNewline = last[0] === 0x0a;
-    }
-  } finally { await handle.close(); }
+  let endsWithNewline: boolean;
+  try { endsWithNewline = await endsWithNewlineOrEmpty(handle); }
+  finally { await handle.close(); }
   await retryTransient(() => appendFile(file, `${endsWithNewline ? "" : "\n"}${relocatedRecord(basename(file, ".jsonl"), cwd)}`));
 }
 
@@ -599,26 +593,31 @@ export interface MigrationRebindResult {
   readonly error?: string;
 }
 
-export async function rebindRefusal(place: MigrationPlace, dirName: string, runningCwd: string | undefined, newCwd: string): Promise<string | undefined> {
+function workFolderProjectDir(cwd: string, platform: NodeJS.Platform): string {
+  return claudeProjectDirName(normalizedWorkFolder(cwd, platform));
+}
+
+function rebindLocations(place: MigrationPlace, dirName: string, requestedCwd: string) {
   const projects = join(place.configDir, PROJECTS_DIR);
-  const source = join(projects, dirName);
+  const newCwd = normalizedWorkFolder(requestedCwd, place.platform);
+  return { projects, source: join(projects, dirName), newCwd, target: claudeProjectDirName(newCwd) };
+}
+
+export async function rebindRefusal(place: MigrationPlace, dirName: string, runningCwd: string | undefined, requestedCwd: string): Promise<string | undefined> {
+  const { projects, source, target } = rebindLocations(place, dirName, requestedCwd);
   const same = (a: string, b: string) => sameFolderName(a, b, place.platform);
   const present = (await readdir(projects).catch(() => [] as string[])).includes(dirName);
   if (!isProjectDirName(dirName) || !present || !(await stat(source).catch(() => undefined))?.isDirectory()) return `There is no folder ~/.claude/projects/${dirName}; use a dirName exactly as in the import result's unresolved list.`;
-  if (runningCwd !== undefined && same(claudeProjectDirName(normalizedWorkFolder(runningCwd, place.platform)), dirName)) return "That folder holds this conversation; it cannot be moved from here.";
-  const target = claudeProjectDirName(normalizedWorkFolder(newCwd, place.platform));
+  if (runningCwd !== undefined && same(workFolderProjectDir(runningCwd, place.platform), dirName)) return "That folder holds this conversation; it cannot be moved from here.";
   if (target !== dirName && same(target, dirName)) return `The new work folder's place ~/.claude/projects/${target} differs from ~/.claude/projects/${dirName} only in letter case, which this PC treats as the same folder; give the folder path with the same letter case as the old one or move the files by hand.`;
   const cwd = await folderCwdOf(source, dirName);
-  if (cwd !== undefined && existsSync(cwd) && same(claudeProjectDirName(normalizedWorkFolder(cwd, place.platform)), dirName)) return `The work folder recorded for that folder, ${cwd}, exists on this PC, so the folder is already in place for it.`;
+  if (cwd !== undefined && existsSync(cwd) && same(workFolderProjectDir(cwd, place.platform), dirName)) return `The work folder recorded for that folder, ${cwd}, exists on this PC, so the folder is already in place for it.`;
   return undefined;
 }
 
 export async function rebindMigratedFolder(place: MigrationPlace, dirName: string, requestedCwd: string, givenOldCwd?: string): Promise<MigrationRebindResult> {
-  const newCwd = normalizedWorkFolder(requestedCwd, place.platform);
-  const projects = join(place.configDir, PROJECTS_DIR);
-  const source = join(projects, dirName);
+  const { projects, source, newCwd, target } = rebindLocations(place, dirName, requestedCwd);
   const oldCwd = givenOldCwd !== undefined ? normalizedWorkFolder(givenOldCwd, place.platform) : await folderCwdOf(source, dirName);
-  const target = claudeProjectDirName(newCwd);
   const counted = emptyFolderPlacement();
   let failure: string | undefined;
   try {

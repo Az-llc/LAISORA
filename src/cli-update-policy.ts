@@ -1,5 +1,5 @@
 import { win32 } from "node:path";
-import { envKeysOf, envValueOf } from "./claude-env";
+import { envKeysOf, windowsSystem32 } from "./claude-env";
 import { EXECUTORS, type ExecutorId, type ExternalExecutorId } from "./orchestration-executors";
 import { cliVersionNumber, compareSemVer, parseSemVer } from "./semver";
 import { enabledUnlessFalse } from "./setting-enabled";
@@ -87,7 +87,7 @@ export function isStandaloneExternalInstall(executor: ExternalExecutorId, execut
 
 export function windowsStandardEnv(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): NodeJS.ProcessEnv {
   if (platform !== "win32") return env;
-  const system32 = win32.join(envValueOf(env, "SYSTEMROOT", platform) || "C:\\Windows", "System32");
+  const system32 = windowsSystem32(env);
   const front = [system32, win32.join(system32, "WindowsPowerShell", "v1.0")];
   const fold = (dir: string) => win32.normalize(dir.trim()).replace(/\\+$/, "").toLowerCase();
   const pathKeys = envKeysOf(env, "PATH", platform);

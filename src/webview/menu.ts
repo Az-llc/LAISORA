@@ -18,7 +18,9 @@ import type { Tab } from "./tab";
 import { REMOTE_CONTROL_CARD_HIDDEN_CLASS } from "./remote-control-view";
 import { MARKS } from "./marks";
 import { listenerSet } from "../listener-set";
-import { labelledElement } from "./element";
+import { element, labelledElement, menuTrigger } from "./element";
+import { clampToViewport } from "./clamp";
+import { closeOnOutsideClick, popupToggle } from "./popup";
 import { setReplyFiguresEnabled } from "./reply-figures";
 import { refreshFind } from "./find-bar";
 
@@ -103,6 +105,7 @@ interface MenuKbdState {
 let menuKbd: MenuKbdState | null = null;
 let olderMenu: HTMLElement | null = null;
 const OLDER_KEY = "models:older";
+const OLDER_LABEL = l10n.t("Older versions");
 
 function closeOlderModels(): void {
   if (!olderMenu || olderMenu.classList.contains("hidden")) return;
@@ -111,34 +114,28 @@ function closeOlderModels(): void {
   if (menuKbd?.container === olderMenu) {
     menuKbd.container = authPickerEl;
     menuKbd.cursorKey = OLDER_KEY;
-    syncMenuCursor(authPickerEl, "ap-item-");
+    syncMenuCursor(authPickerEl);
     authPickerEl.focus();
   }
 }
 
 function openOlderModels(parent: HTMLElement, models: ModelInfo[], t: Tab | null): void {
   if (!menuKbd) return;
-  applyCursorTo(authPickerEl, "ap-item-", parent, menuItems(authPickerEl));
+  applyCursorTo(authPickerEl, menuIdPrefix(authPickerEl), parent, menuItems(authPickerEl));
   if (!olderMenu) {
-    olderMenu = labelledElement("div", "auth-picker auth-submenu hidden", "menu", l10n.t("Older versions"));
+    olderMenu = labelledElement("div", "auth-picker auth-submenu hidden", "menu", OLDER_LABEL);
     olderMenu.id = "older-model-menu";
     olderMenu.tabIndex = -1;
     olderMenu.addEventListener("keydown", onMenuKeydown);
     document.body.appendChild(olderMenu);
   }
   olderMenu.textContent = "";
-  const back = document.createElement("div");
-  back.className = "mode-menu-item";
-  back.setAttribute("role", "menuitem");
-  back.dataset.menuKey = "models:back";
+  const back = menuItem("models:back");
   back.textContent = `${MARKS.back} ${l10n.t("Back to models")}`;
   back.onclick = closeOlderModels;
   olderMenu.appendChild(back);
   for (const model of models) olderMenu.appendChild(buildModelRow(t, model));
-  const add = document.createElement("div");
-  add.className = "mode-menu-item";
-  add.setAttribute("role", "menuitem");
-  add.dataset.menuKey = "models:add";
+  const add = menuItem("models:add");
   add.textContent = l10n.t("Add by model ID…");
   add.onclick = () => {
     if (activeTabId) vscode.postMessage({ type: "runHostAction", action: "addClaudeModel", tabId: activeTabId });
@@ -158,15 +155,16 @@ function openOlderModels(parent: HTMLElement, models: ModelInfo[], t: Tab | null
   const left = rect.right + width + 4 <= viewportWidth - 8 ? rect.right + 4
     : rect.left - width - 4 >= 8 ? rect.left - width - 4 : Math.max(8, viewportWidth - width - 8);
   olderMenu.style.left = `${left}px`;
-  olderMenu.style.top = `${Math.max(8, Math.min(rect.top, window.innerHeight - olderMenu.offsetHeight - 8))}px`;
+  olderMenu.style.top = `${clampToViewport(rect.top, olderMenu.offsetHeight, window.innerHeight, 8)}px`;
   menuKbd.container = olderMenu;
   menuKbd.cursorKey = models.find((m) => isSelectedRow(t, m))
     ? `model:${models.find((m) => isSelectedRow(t, m))!.id}` : "models:back";
-  syncMenuCursor(olderMenu, "older-item-");
+  syncMenuCursor(olderMenu);
   olderMenu.focus();
 }
 function menuIdPrefix(container: HTMLElement): string {
   if (container === authPickerEl) return "ap-item-";
+  if (container === olderMenu) return "older-item-";
   return "mm-item-";
 }
 
@@ -176,7 +174,7 @@ function menuItems(container: HTMLElement): HTMLElement[] {
   );
 }
 
-export function syncMenuCursor(container: HTMLElement, idPrefix: string): void {
+export function syncMenuCursor(container: HTMLElement): void {
   if (menuKbd?.container !== container) return;
   const items = menuItems(container);
   for (const el of items) {
@@ -192,7 +190,7 @@ export function syncMenuCursor(container: HTMLElement, idPrefix: string): void {
     (menuKbd?.cursorKey ? items.find((el) => el.dataset.menuKey === menuKbd!.cursorKey) : undefined) ??
     items.find((el) => el.classList.contains("selected") && (!firstSection || firstSection.contains(el))) ??
     items[0];
-  applyCursorTo(container, idPrefix, target, items);
+  applyCursorTo(container, menuIdPrefix(container), target, items);
 }
 
 function applyCursorTo(
@@ -318,15 +316,18 @@ function onMenuKeydown(e: KeyboardEvent): void {
   }
 }
 
+function dismissMenu(menu: HTMLElement, chip: HTMLElement): void {
+  const isKbd = menuKbd?.container === menu;
+  if (isKbd && menu.contains(document.activeElement)) menuKbd!.opener.focus();
+  menu.classList.add("hidden");
+  menu.textContent = "";
+  menu.removeAttribute("aria-activedescendant");
+  chip.setAttribute("aria-expanded", "false");
+  if (isKbd) menuKbd = null;
+}
+
 export function closeModeMenu(): void {
-  if (menuKbd?.container === modeMenuEl && modeMenuEl.contains(document.activeElement)) {
-    menuKbd.opener.focus();
-  }
-  modeMenuEl.classList.add("hidden");
-  modeMenuEl.textContent = "";
-  modeMenuEl.removeAttribute("aria-activedescendant");
-  modeBtn.setAttribute("aria-expanded", "false");
-  if (menuKbd?.container === modeMenuEl) menuKbd = null;
+  dismissMenu(modeMenuEl, modeBtn);
 }
 
 function openModeMenu(): void {
@@ -335,12 +336,9 @@ function openModeMenu(): void {
   const t = activeTab();
   modeMenuEl.textContent = "";
   for (const mode of PERMISSION_MODES) {
-    const item = document.createElement("div");
-    item.className = "mode-menu-item";
+    const item = menuItem(mode);
     if (mode === "bypassPermissions") item.classList.add("mode-danger");
     if (t?.permissionMode === mode) item.classList.add("selected");
-    item.setAttribute("role", "menuitem");
-    item.dataset.menuKey = mode;
     item.textContent = MODE_LABELS[mode];
     item.onclick = () => {
       if (activeTabId) vscode.postMessage({ type: "setMode", tabId: activeTabId, mode });
@@ -351,19 +349,13 @@ function openModeMenu(): void {
   menuKbd = { container: modeMenuEl, cursorKey: null, opener: menuOpener(modeBtn) };
   modeMenuEl.classList.remove("hidden");
   modeBtn.setAttribute("aria-expanded", "true");
-  syncMenuCursor(modeMenuEl, "mm-item-");
+  syncMenuCursor(modeMenuEl);
   modeMenuEl.focus();
 }
 
 export function closeAuthPicker(): void {
   closeOlderModels();
-  const isKbdAuth = menuKbd?.container === authPickerEl;
-  if (isKbdAuth && authPickerEl.contains(document.activeElement)) menuKbd!.opener.focus();
-  authPickerEl.classList.add("hidden");
-  authPickerEl.textContent = "";
-  authPickerEl.removeAttribute("aria-activedescendant");
-  authEl.setAttribute("aria-expanded", "false");
-  if (isKbdAuth) menuKbd = null;
+  dismissMenu(authPickerEl, authEl);
 }
 
 function buildEffortDots(level: number): HTMLElement {
@@ -385,13 +377,15 @@ function buildEffortDots(level: number): HTMLElement {
   return wrap;
 }
 
+export function sourcedEffortLabel(level: string, source: "configured" | "default"): string {
+  return source === "configured" ? l10n.t("{0} (configured)", level) : l10n.t("{0} (default)", level);
+}
+
 function renderEffortRow(row: HTMLElement, level: string | null, source?: "configured" | "default"): void {
   row.textContent = "";
   const name = document.createElement("span");
   name.className = "effort-name";
-  const shown = level === null ? "-"
-    : source === "configured" ? l10n.t("{0} (configured)", level)
-      : source === "default" ? l10n.t("{0} (default)", level) : level;
+  const shown = level === null ? "-" : source !== undefined ? sourcedEffortLabel(level, source) : level;
   name.textContent = l10n.t("Effort ({0})", shown);
   const idx = level ? CLAUDE_EFFORTS.indexOf(level as (typeof CLAUDE_EFFORTS)[number]) + 1 : 0;
   row.append(name, buildEffortDots(idx));
@@ -427,18 +421,21 @@ function isSelectedRow(t: Tab | null, model: ModelInfo): boolean {
   return override === model.id;
 }
 
+function menuItem(menuKey: string, extraClass?: string): HTMLDivElement {
+  const item = element("div", extraClass ? `mode-menu-item ${extraClass}` : "mode-menu-item");
+  item.setAttribute("role", "menuitem");
+  item.dataset.menuKey = menuKey;
+  return item;
+}
+
 function buildModelRow(
   t: Tab | null,
   model: ModelInfo,
   overrideLabel?: string,
   extraClass?: string
 ): HTMLElement {
-  const item = document.createElement("div");
-  item.className = extraClass ? `mode-menu-item ${extraClass}` : "mode-menu-item";
+  const item = menuItem(`model:${model.id}`, extraClass);
   if (isSelectedRow(t, model)) item.classList.add("selected");
-
-  item.setAttribute("role", "menuitem");
-  item.dataset.menuKey = `model:${model.id}`;
 
   const label = document.createElement("span");
   label.textContent = overrideLabel ?? model.label;
@@ -488,16 +485,12 @@ export function renderAuthPicker(): void {
       modelSection.appendChild(row);
     }
     {
-      const parent = document.createElement("div");
-      parent.className = "mode-menu-item auth-picker-parent";
-      parent.dataset.menuKey = OLDER_KEY;
+      const parent = menuItem(OLDER_KEY, "auth-picker-parent");
       parent.dataset.olderModels = "1";
-      parent.setAttribute("role", "menuitem");
-      parent.setAttribute("aria-haspopup", "menu");
-      parent.setAttribute("aria-expanded", "false");
+      menuTrigger(parent);
       if (groups.older.some((m) => isSelectedRow(t, m))) parent.classList.add("selected");
       const label = document.createElement("span");
-      label.textContent = l10n.t("Older versions");
+      label.textContent = OLDER_LABEL;
       const arrow = document.createElement("span");
       arrow.textContent = MARKS.submenu;
       arrow.style.marginLeft = "auto";
@@ -516,10 +509,7 @@ export function renderAuthPicker(): void {
   effortHeading.textContent = "effort";
   effortSection.appendChild(effortHeading);
 
-  const effortRow = document.createElement("div");
-  effortRow.className = "mode-menu-item effort-item";
-  effortRow.setAttribute("role", "menuitem");
-  effortRow.dataset.menuKey = "effort:row";
+  const effortRow = menuItem("effort:row", "effort-item");
   effortRow.dataset.effortRow = "1";
   renderEffortRow(effortRow, currentEffort(t),
     t?.auth?.effort !== undefined || t?.effortOverride ? undefined
@@ -538,7 +528,7 @@ export function renderAuthPicker(): void {
     authPickerEl.querySelector<HTMLElement>("[data-older-models]")?.click();
     if (menuKbd?.container === olderMenu && olderCursor) {
       menuKbd.cursorKey = olderCursor;
-      syncMenuCursor(olderMenu!, "older-item-");
+      syncMenuCursor(olderMenu!);
     }
   }
 
@@ -562,7 +552,7 @@ export function openAuthPicker(opener?: HTMLElement, focusSection: "model" | "ef
   renderAuthPicker();
   authPickerEl.classList.remove("hidden");
   authEl.setAttribute("aria-expanded", "true");
-  syncMenuCursor(authPickerEl, "ap-item-");
+  syncMenuCursor(authPickerEl);
   authPickerEl.focus();
 }
 
@@ -580,32 +570,11 @@ export function initMenu(): void {
     }
   });
 
-  modeBtn.onclick = (e) => {
-    e.stopPropagation();
-    if (modeMenuEl.classList.contains("hidden")) openModeMenu();
-    else closeModeMenu();
-  };
-  document.addEventListener("click", (e) => {
-    if (!modeMenuEl.classList.contains("hidden") && e.target !== modeBtn && !modeMenuEl.contains(e.target as Node)) {
-      closeModeMenu();
-    }
-  });
+  modeBtn.onclick = popupToggle(modeMenuEl, openModeMenu, closeModeMenu);
+  closeOnOutsideClick(modeMenuEl, modeBtn, closeModeMenu);
 
-  authEl.onclick = (e) => {
-    e.stopPropagation();
-    if (authPickerEl.classList.contains("hidden")) openAuthPicker();
-    else closeAuthPicker();
-  };
-  document.addEventListener("click", (e) => {
-    if (
-      !authPickerEl.classList.contains("hidden") &&
-      e.target !== authEl &&
-      !olderMenu?.contains(e.target as Node) &&
-      !authPickerEl.contains(e.target as Node)
-    ) {
-      closeAuthPicker();
-    }
-  });
+  authEl.onclick = popupToggle(authPickerEl, openAuthPicker, closeAuthPicker);
+  closeOnOutsideClick(authPickerEl, authEl, closeAuthPicker, () => olderMenu);
 
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape") return;

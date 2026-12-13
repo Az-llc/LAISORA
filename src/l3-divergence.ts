@@ -9,6 +9,7 @@ import type {
   SemanticModel,
   TaskDefinitionNode,
 } from "./semantic-model";
+import { windowsOverlap } from "./spans";
 
 export const L3_DIVERGENCE_SPEC_VERSION = 2;
 
@@ -162,9 +163,7 @@ function taskWindowsOverlap(a: TaskDefinitionNode, b: TaskDefinitionNode): boole
   const aw = a.executionWindow;
   const bw = b.executionWindow;
   if (aw === undefined || bw === undefined) return false;
-  const aEnd = aw.endedAt ?? Infinity;
-  const bEnd = bw.endedAt ?? Infinity;
-  return Math.max(aw.startedAt, bw.startedAt) < Math.min(aEnd, bEnd);
+  return windowsOverlap(aw.startedAt, aw.endedAt, bw.startedAt, bw.endedAt);
 }
 
 interface TaskPair {
@@ -261,6 +260,22 @@ function finish(
   return report;
 }
 
+function independentSerialRecord(
+  unit: DivergenceUnit,
+  a: TaskDefinitionNode | ExecutionAttemptNode,
+  b: TaskDefinitionNode | ExecutionAttemptNode,
+  coverageAxes: Coverage[]
+): DraftDivergenceRecord {
+  return {
+    kind: "serialization",
+    subjectIds: [a.nodeId, b.nodeId],
+    declared: { state: "absent", reason: "no_observed_dependency_edge" } satisfies DivergenceAbsent,
+    observed: { classification: "independent-serial", unit },
+    evidence: capEvidence([...a.evidence, ...b.evidence]),
+    coverage: worstCoverage(coverageAxes),
+  };
+}
+
 interface AttemptPairScan {
   records: DraftDivergenceRecord[];
   counts: Record<string, number>;
@@ -311,9 +326,7 @@ function scanAttemptPairs(
       const taskA = taskOfAttempt(a)!;
       const taskB = taskOfAttempt(b)!;
       if (taskA === taskB) continue;
-      const aEnd = a.endedAt!;
-      const bEnd = b.endedAt!;
-      if (Math.max(a.startedAt, b.startedAt) < Math.min(aEnd, bEnd)) continue;
+      if (windowsOverlap(a.startedAt, a.endedAt, b.startedAt, b.endedAt)) continue;
       counts.attemptPairCount++;
       const key = pairKeyOf(a.nodeId, b.nodeId);
       if (attemptDataDep.has(key) || attemptConflict.has(key)) {
@@ -338,17 +351,9 @@ function scanAttemptPairs(
       if (reviewsFromAttempt.get(a.nodeId)?.has(taskB) || reviewsFromAttempt.get(b.nodeId)?.has(taskA)) {
         counts.attemptPairReviewsRelated++;
       }
-      records.push({
-        kind: "serialization",
-        subjectIds: [a.nodeId, b.nodeId],
-        declared: { state: "absent", reason: "no_observed_dependency_edge" } satisfies DivergenceAbsent,
-        observed: {
-          classification: "independent-serial",
-          unit: "attempt_pair" satisfies DivergenceUnit,
-        },
-        evidence: capEvidence([...a.evidence, ...b.evidence]),
-        coverage: worstCoverage([...axes, a.footprint.coverage, b.footprint.coverage]),
-      });
+      records.push(
+        independentSerialRecord("attempt_pair", a, b, [...axes, a.footprint.coverage, b.footprint.coverage])
+      );
     }
   }
   return { records, counts, scanned: true };
@@ -388,20 +393,14 @@ function deriveSerialization(
         continue;
       }
       counts.taskPairIndependentSerial++;
-      const evidence = capEvidence([...a.evidence, ...b.evidence]);
-      if (evidence.length === 0) counts.evidenceMissingCount++;
+      const record = independentSerialRecord("task_pair", a, b, [
+        ...axes,
+        taskFootprintCoverage(a),
+        taskFootprintCoverage(b),
+      ]);
+      if (record.evidence.length === 0) counts.evidenceMissingCount++;
       reportedTaskPairs.add(pairKeyOf(a.nodeId, b.nodeId));
-      taskRecords.push({
-        kind: "serialization",
-        subjectIds: [a.nodeId, b.nodeId],
-        declared: { state: "absent", reason: "no_observed_dependency_edge" } satisfies DivergenceAbsent,
-        observed: {
-          classification: "independent-serial",
-          unit: "task_pair" satisfies DivergenceUnit,
-        },
-        evidence,
-        coverage: worstCoverage([...axes, taskFootprintCoverage(a), taskFootprintCoverage(b)]),
-      });
+      taskRecords.push(record);
     }
   }
 
@@ -511,6 +510,14 @@ function progressSubjectIds(e: ProgressScopedEntry): string[] {
   return e.attemptNodeId === undefined || e.attemptNodeId === e.taskId ? [e.taskId] : [e.taskId, e.attemptNodeId];
 }
 
+function noDeclaredTaskInputReport(
+  kind: DivergenceKind,
+  model: SemanticModel,
+  counts: Record<string, number>
+): DraftKindReport {
+  return finish(kind, model, [], counts, "undetermined", "no_declared_task_input");
+}
+
 function progressReport(
   kind: DivergenceKind,
   model: SemanticModel,
@@ -518,11 +525,11 @@ function progressReport(
   counts: Record<string, number>
 ): DraftKindReport {
   if (model.progress === undefined) {
-    return finish(kind, model, [], counts, "undetermined", "no_declared_task_input");
+    return noDeclaredTaskInputReport(kind, model, counts);
   }
   const entries = attributedTransitions(model);
   if (entries.length === 0) {
-    return finish(kind, model, [], counts, "undetermined", "no_declared_task_input");
+    return noDeclaredTaskInputReport(kind, model, counts);
   }
   return finish(kind, model, records, counts, "observed");
 }
@@ -531,7 +538,7 @@ function deriveUnsupportedCompletion(model: SemanticModel): DraftKindReport {
   const p = model.progress;
   const counts = { doneCount: 0, unsupportedCount: 0 };
   if (p === undefined) {
-    return finish("unsupported_completion", model, [], counts, "undetermined", "no_declared_task_input");
+    return noDeclaredTaskInputReport("unsupported_completion", model, counts);
   }
   const records: DraftDivergenceRecord[] = [];
   for (const e of attributedTransitions(model)) {
@@ -557,7 +564,7 @@ function deriveProgressStagnation(model: SemanticModel): DraftKindReport {
   const p = model.progress;
   const counts = { activeCount: 0, stagnantCount: 0 };
   if (p === undefined) {
-    return finish("progress_stagnation", model, [], counts, "undetermined", "no_declared_task_input");
+    return noDeclaredTaskInputReport("progress_stagnation", model, counts);
   }
   const records: DraftDivergenceRecord[] = [];
   for (const e of attributedTransitions(model)) {
@@ -588,7 +595,7 @@ function deriveDeclaredStateConflict(model: SemanticModel): DraftKindReport {
   const p = model.progress;
   const counts = { reviewOrDoneCount: 0, conflictCount: 0 };
   if (p === undefined) {
-    return finish("declared_state_conflict", model, [], counts, "undetermined", "no_declared_task_input");
+    return noDeclaredTaskInputReport("declared_state_conflict", model, counts);
   }
   const records: DraftDivergenceRecord[] = [];
   for (const e of attributedTransitions(model)) {

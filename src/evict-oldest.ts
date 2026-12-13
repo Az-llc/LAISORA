@@ -14,3 +14,9 @@ export function evictOldestOver<K, V>(collection: Map<K, V> | Set<K>, max: numbe
     onEvict?.(oldest.value, value);
   }
 }
+
+export function setNewest<K, V>(map: Map<K, V>, key: K, value: V, max: number, onEvict?: (key: K, value: V) => void): void {
+  map.delete(key);
+  map.set(key, value);
+  evictOldestOver(map, max, onEvict);
+}

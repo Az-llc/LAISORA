@@ -2,7 +2,8 @@ import { installAccent } from "./accent";
 import { setDisplayName } from "./user-label";
 import { prependPreservingView } from "./history-scroll";
 import * as l10n from "@vscode/l10n";
-import { CLOSE_GLYPH } from "./close-button";
+import { CLOSE_GLYPH, closeGlyphButton } from "./close-button";
+import { closeOnOutsideClick, popupToggle } from "./popup";
 import { installMarkProperties } from "./marks";
 
 const applyAccent = installAccent();
@@ -58,7 +59,7 @@ import {
   CONTEXT_CHIP_EMPTY,
   type WebviewState,
 } from "./dom";
-import { decorativeIcon } from "./element";
+import { decorativeIcon, markDropSide, menuTrigger, setTitleAndAriaLabel } from "./element";
 import { applySessionChunk, applySessionHiddenChanged, applySessionListActionFailed, applySessionRenamed, historyTitleCell, initHistory, openHistPanel, refreshHistList, reloadHistList, setHistoryTodoOpened } from "./history";
 import {
   applyUserSettings,
@@ -70,6 +71,7 @@ import {
   openAuthPicker,
   renderAuthPicker,
   setTodoAvailable,
+  sourcedEffortLabel,
   syncMenuCursor,
 } from "./menu";
 import { closeSuggest, composerReferenceText, handleFilesResponse, initSuggest, insertFilePaths } from "./suggest";
@@ -84,6 +86,7 @@ import {
   HISTORY_REQUEST_TIMEOUT_MS,
   Tab,
   closeLightbox,
+  closeTabAction,
   handleSessionImageError,
   handleSessionImageResult,
   isScrollCarry,
@@ -406,6 +409,13 @@ export function noteSurfaceChange(): void {
   surfaceGeneration += 1;
 }
 
+function saveLeavingTabState(tabId: string): void {
+  drafts.set(tabId, inputEl.value);
+  const leaving = tabs.get(tabId)!;
+  leaving.noteScroll();
+  leaving.noteLeavingScroll();
+}
+
 export function setActiveTab(tabId: string, user = true): void {
   if (!tabs.has(tabId)) return;
   todoTab.setShown(false);
@@ -415,10 +425,7 @@ export function setActiveTab(tabId: string, user = true): void {
   closeLightbox();
   closeFindBar(false);
   if (activeTabId && activeTabId !== tabId && tabs.has(activeTabId)) {
-    drafts.set(activeTabId, inputEl.value);
-    const leaving = tabs.get(activeTabId)!;
-    leaving.noteScroll();
-    leaving.noteLeavingScroll();
+    saveLeavingTabState(activeTabId);
   }
   if (activeTabId !== tabId) inputEl.value = drafts.get(tabId) ?? "";
   activeTabId = tabId;
@@ -464,10 +471,7 @@ function showTodoTab(): void {
   closeFindBar(false);
   closeUsagePanel();
   if (activeTabId && tabs.has(activeTabId)) {
-    drafts.set(activeTabId, inputEl.value);
-    const leaving = tabs.get(activeTabId)!;
-    leaving.noteScroll();
-    leaving.noteLeavingScroll();
+    saveLeavingTabState(activeTabId);
     todoReturnTabId = activeTabId;
   }
   activeTabId = null;
@@ -566,6 +570,14 @@ function renderComposerLock(lock: ComposerLockReason | null): void {
   }
 }
 
+function applyTabLock(tabId: string, key: "handoffSendLocked" | "transcriptWriteLocked", locked: boolean): void {
+  const t = tabs.get(tabId);
+  if (!t) return;
+  t[key] = locked;
+  t.syncAskChoiceLock();
+  if (activeTabId === tabId) refreshChrome();
+}
+
 export function refreshChrome(): void {
   const t = activeTab();
   const lock = t === null ? null : composerLockOf(t);
@@ -578,8 +590,7 @@ export function refreshChrome(): void {
   } else {
     actionBtn.textContent = "◼";
     actionBtn.className = "icon stop";
-    actionBtn.title = l10n.t("Stop");
-    actionBtn.setAttribute("aria-label", l10n.t("Stop"));
+    setTitleAndAriaLabel(actionBtn, l10n.t("Stop"));
   }
   actionBtn.disabled = action.disabled;
   renderComposerLock(lock);
@@ -613,8 +624,8 @@ export function renderAuth(t: Tab | null): void {
   const auth = t?.auth ?? null;
   const effort = auth?.effort === null ? l10n.t("Not used")
     : auth?.effort ?? (t?.effortOverride ? l10n.t("{0} (requested)", t.effortOverride)
-      : t?.configEffort ? l10n.t("{0} (configured)", t.configEffort)
-        : t?.defaultEffort ? l10n.t("{0} (default)", t.defaultEffort)
+      : t?.configEffort ? sourcedEffortLabel(t.configEffort, "configured")
+        : t?.defaultEffort ? sourcedEffortLabel(t.defaultEffort, "default")
           : t?.appliedEffort === null ? l10n.t("Not used") : t?.appliedEffort ?? l10n.t("Unconfirmed"));
   const model = displayModelName(t) || l10n.t("Model unconfirmed");
   const fallback = t !== null && fallbackUnresolved(t.modelFallback);
@@ -634,6 +645,15 @@ export function renderAuth(t: Tab | null): void {
   authEl.title = `${auth.credentialSource} / ${auth.billingRealm} · apiKeySource=${
     auth.apiKeySource ?? "?"
   }`;
+}
+
+function refreshActiveAuth(t: Tab): void {
+  if (activeTabId !== t.tabId) return;
+  renderAuth(t);
+  if (!authPickerEl.classList.contains("hidden")) {
+    renderAuthPicker();
+    syncMenuCursor(authPickerEl);
+  }
 }
 
 function contextUsageLine(c: NonNullable<Tab["contextUsage"]>): string {
@@ -823,19 +843,8 @@ export function closeUsagePanel(): void {
 }
 
 function initUsagePanel(): void {
-  usageEl.addEventListener("click", (e) => {
-    e.stopPropagation();
-    if (usagePanelEl.classList.contains("hidden")) {
-      openUsagePanel();
-    } else {
-      closeUsagePanel();
-    }
-  });
-  document.addEventListener("click", (e) => {
-    if (!usagePanelEl.classList.contains("hidden") && e.target !== usageEl && !usagePanelEl.contains(e.target as Node)) {
-      closeUsagePanel();
-    }
-  });
+  usageEl.addEventListener("click", popupToggle(usagePanelEl, openUsagePanel, closeUsagePanel));
+  closeOnOutsideClick(usagePanelEl, usageEl, closeUsagePanel);
 }
 
 const REPLAY_MAX = 1500;
@@ -845,7 +854,7 @@ const CONV_FIRST_CHUNK_RETRY_DELAY_MS = 2_000;
 
 interface HistoryPager {
   anchorUuids?: string[];
-  phase?: "events" | "transcript";
+  phase: "events" | "transcript";
   eventAnchor?: { generation: number; seq: number };
   status: "idle" | "inflight" | "exhausted" | "error";
   anchor?: { generation: number; seq: number };
@@ -957,6 +966,22 @@ function stopConvChase(pager: HistoryPager): void {
   pager.chaseBudget = undefined;
 }
 
+function pagingStallReason(
+  tabId: string,
+  pager: HistoryPager,
+  usedCursor: string | undefined,
+  page: { nextCursor?: string; coverage: { remainingOlderCount: number } },
+  returnedCount: number
+): string | undefined {
+  if (page.nextCursor === usedCursor) return `cursor が進んでいない (tab=${tabId})`;
+  if (returnedCount === 0) return `0件の chunk で hasMore=true (tab=${tabId})`;
+  const remaining = page.coverage.remainingOlderCount;
+  if (pager.lastRemainingOlder !== undefined && remaining >= pager.lastRemainingOlder) {
+    return `残件数が減らない (${pager.lastRemainingOlder} -> ${remaining}, tab=${tabId})`;
+  }
+  return undefined;
+}
+
 function convChaseContinues(
   tabId: string,
   pager: HistoryPager,
@@ -966,31 +991,13 @@ function convChaseContinues(
 ): boolean {
   if (pager.autoSteps === undefined) return false;
   if (!page.hasMore || page.nextCursor === undefined) return false;
-  if (page.nextCursor === usedCursor) {
+  const stall = pagingStallReason(tabId, pager, usedCursor, page, returnedCount);
+  if (stall !== undefined) {
     stopConvChase(pager);
-    reportWebviewDiagnostic(
-      "error",
-      `conv auto-chase stopped: cursor が進んでいない (tab=${tabId})`
-    );
-    return false;
-  }
-  if (returnedCount === 0) {
-    stopConvChase(pager);
-    reportWebviewDiagnostic(
-      "error",
-      `conv auto-chase stopped: 0件の chunk で hasMore=true (tab=${tabId})`
-    );
+    reportWebviewDiagnostic("error", `conv auto-chase stopped: ${stall}`);
     return false;
   }
   const remaining = page.coverage.remainingOlderCount;
-  if (pager.lastRemainingOlder !== undefined && remaining >= pager.lastRemainingOlder) {
-    stopConvChase(pager);
-    reportWebviewDiagnostic(
-      "error",
-      `conv auto-chase stopped: 残件数が減らない (${pager.lastRemainingOlder} -> ${remaining}, tab=${tabId})`
-    );
-    return false;
-  }
   pager.lastRemainingOlder = remaining;
   if (pager.chaseBudget !== undefined && pager.autoSteps >= pager.chaseBudget) {
     stopConvChase(pager);
@@ -1005,15 +1012,47 @@ function convChaseContinues(
   return true;
 }
 
-function dropConvPager(tabId: string): void {
-  const pager = convPagers.get(tabId);
+function dropPager(pagers: Map<string, HistoryPager>, tabId: string): void {
+  const pager = pagers.get(tabId);
   if (pager?.timer !== undefined) clearTimeout(pager.timer);
-  convPagers.delete(tabId);
+  pagers.delete(tabId);
+}
+
+function claimPagerResponse(
+  pagers: Map<string, HistoryPager>,
+  tabId: string,
+  requestId: string | undefined
+): HistoryPager | undefined {
+  const pager = pagers.get(tabId);
+  if (pager === undefined || pager.requestId !== requestId) return undefined;
+  if (pager.timer !== undefined) clearTimeout(pager.timer);
+  pager.timer = undefined;
+  pager.requestId = undefined;
+  return pager;
 }
 
 function convPaneVisible(tabId: string): boolean {
   const t = tabs.get(tabId);
   return t !== undefined && activeTabId === tabId && t.viewMode === "conv";
+}
+
+function loadedRatio(remaining: number, total: number): number {
+  return total > 0 ? Math.min(1, Math.max(0, 1 - remaining / total)) : 1;
+}
+
+function pagerRequestTimeoutMs(pager: HistoryPager): number {
+  return pager.phase === "transcript" && pager.cursor === undefined ? CONV_FIRST_TRANSCRIPT_TIMEOUT_MS : HISTORY_REQUEST_TIMEOUT_MS;
+}
+
+function beginPagerRequest(pager: HistoryPager, requestId: string): number {
+  pager.requestId = requestId;
+  pager.status = "inflight";
+  if (pager.timer !== undefined) clearTimeout(pager.timer);
+  return pagerRequestTimeoutMs(pager);
+}
+
+function cursorOrAnchor(pager: HistoryPager, anchor: HistoryPager["anchor"]): { cursor: string } | { anchor: NonNullable<HistoryPager["anchor"]> } {
+  return pager.cursor !== undefined ? { cursor: pager.cursor } : { anchor: anchor! };
 }
 
 function showConvChaseProgress(tabId: string, pager: HistoryPager, remaining: number): void {
@@ -1022,9 +1061,7 @@ function showConvChaseProgress(tabId: string, pager: HistoryPager, remaining: nu
   const t = tabs.get(tabId);
   if (t === undefined) return;
   if (pager.phaseInitialRemaining === undefined) pager.phaseInitialRemaining = remaining;
-  const total = pager.phaseInitialRemaining;
-  const ratio = total > 0 ? Math.min(1, Math.max(0, 1 - remaining / total)) : 1;
-  t.setConvLoadProgress({ phase: "loading", remaining, ratio });
+  t.setConvLoadProgress({ phase: "loading", remaining, ratio: loadedRatio(remaining, pager.phaseInitialRemaining) });
 }
 
 export function conversationHistoryGapNote(coverage: {
@@ -1057,27 +1094,82 @@ export function worklogRenderFailureNote(failedTotal: number): string {
   return l10n.t("⚠ {0} past events failed to render and could not be shown in the execution log", failedTotal);
 }
 
+function reportPrependPartialFailure(label: string, result: { failed: number; failures: string[] }, tabId: string): void {
+  if (result.failed <= 0) return;
+  reportWebviewDiagnostic(
+    "error",
+    `${label} prepend partial failure: ${result.failed}件 ${result.failures.join(" | ")} (tab=${tabId})`
+  );
+}
+
+function reportPrependConnectedMismatch(
+  label: string,
+  result: { connected: number; expectedConnected: number },
+  tabId: string
+): void {
+  if (result.connected === result.expectedConnected) return;
+  reportWebviewDiagnostic(
+    "error",
+    `${label} prepend accounting mismatch: connected=${result.connected} ` +
+      `expected=${result.expectedConnected} (tab=${tabId})`
+  );
+}
+
+function isTransientChunkError(reason: string): boolean {
+  return reason === "invalid-cursor" || reason === "unknown-anchor" || reason === "stale-request";
+}
+
+function finishIdlePagers(coord: ResumeLoadCoordinator, tabId: string): void {
+  if (coord.convPager === "exhausted" || !convPagers.has(tabId)) {
+    coord.convPager = "exhausted";
+    finishConvChaseProgress(tabId);
+  }
+  if (coord.workPager === "exhausted" || !historyPagers.has(tabId)) {
+    coord.workPager = "exhausted";
+    finishWorklogBackfill(tabId);
+  }
+}
+
+function showHydrationFailed(t: Tab, reason: string): void {
+  const progress = {
+    phase: "failed",
+    reason,
+    onRetry: () => vscode.postMessage({ type: "resumeHydrationRetry", tabId: t.tabId }),
+  } as const;
+  t.setConvLoadProgress(progress);
+  t.setWorkLoadProgress(progress);
+}
+
+function dropTabPagers(tabId: string): void {
+  dropPager(historyPagers, tabId);
+  dropPager(convPagers, tabId);
+}
+
 function refreshFindAfterPrepend(tabId: string): void {
   if (tabId === activeTabId) refreshFind("end");
 }
 
-function finishConvChaseProgress(tabId: string): void {
-  tabs.get(tabId)?.stopAwaitingScrollAnchor("conv");
+function settlePagerLoad(
+  tabId: string,
+  mode: "conv" | "work",
+  outcome: "exhausted" | "failed"
+): ResumeLoadCoordinator | undefined {
+  tabs.get(tabId)?.stopAwaitingScrollAnchor(mode);
   const coord = resumeCoordinators.get(tabId);
-  if (coord) {
-    coord.convPager = "exhausted";
-    if (coord.host === "complete") {
-      tabs.get(tabId)?.setConvLoadProgress({ phase: "done" });
-    }
-  } else {
-    tabs.get(tabId)?.setConvLoadProgress({ phase: "done" });
-  }
+  if (coord) coord[mode === "conv" ? "convPager" : "workPager"] = outcome;
+  return coord;
+}
+
+function hostLoadSettled(coord: ResumeLoadCoordinator | undefined): boolean {
+  return coord === undefined || coord.host === "complete";
+}
+
+function finishConvChaseProgress(tabId: string): void {
+  if (hostLoadSettled(settlePagerLoad(tabId, "conv", "exhausted"))) tabs.get(tabId)?.setConvLoadProgress({ phase: "done" });
 }
 
 function failConvChaseProgress(tabId: string, reason: string, detail?: string): void {
-  tabs.get(tabId)?.stopAwaitingScrollAnchor("conv");
-  const coord = resumeCoordinators.get(tabId);
-  if (coord) coord.convPager = "failed";
+  settlePagerLoad(tabId, "conv", "failed");
   const pager = convPagers.get(tabId);
   reportWebviewDiagnostic(
     "error",
@@ -1098,7 +1190,7 @@ function installConvPager(
   windowed: { events: NormalizedEvent[]; droppedCount: number },
   hasDroppedConvEvent: boolean
 ): void {
-  dropConvPager(tabId);
+  dropPager(convPagers, tabId);
   const coord = resumeCoordinators.get(tabId);
   const eventAnchor = hasDroppedConvEvent ? initialHistoryAnchor(windowed) : undefined;
   const anchorUuids = convTranscriptAnchors(t, tabId);
@@ -1153,13 +1245,7 @@ function requestConversationChunk(tabId: string): void {
     return;
   }
   const requestId = `conv-${++convRequestSeq}`;
-  pager.requestId = requestId;
-  pager.status = "inflight";
-  if (pager.timer !== undefined) clearTimeout(pager.timer);
-  const timeoutMs =
-    pager.phase !== "events" && pager.cursor === undefined
-      ? CONV_FIRST_TRANSCRIPT_TIMEOUT_MS
-      : HISTORY_REQUEST_TIMEOUT_MS;
+  const timeoutMs = beginPagerRequest(pager, requestId);
   pager.timer = setTimeout(() => {
     if (pager.requestId !== requestId) return;
     pager.timer = undefined;
@@ -1169,11 +1255,7 @@ function requestConversationChunk(tabId: string): void {
     failConvChaseProgress(tabId, "timeout");
   }, timeoutMs);
   if (pager.phase === "events") {
-    vscode.postMessage(
-      pager.cursor !== undefined
-        ? { type: "historyChunkRequest", tabId, requestId, cursor: pager.cursor }
-        : { type: "historyChunkRequest", tabId, requestId, anchor: pager.eventAnchor! }
-    );
+    vscode.postMessage({ type: "historyChunkRequest", tabId, requestId, ...cursorOrAnchor(pager, pager.eventAnchor) });
     return;
   }
   vscode.postMessage(
@@ -1197,7 +1279,7 @@ function onConvEventChunkResult(
   const pager = convPagers.get(tabId)!;
   const t = tabs.get(tabId);
   if (t === undefined) {
-    dropConvPager(tabId);
+    dropPager(convPagers, tabId);
     return;
   }
   if (!convPaneVisible(tabId)) {
@@ -1219,12 +1301,7 @@ function onConvEventChunkResult(
     reportWebviewDiagnostic("error", `conv event prepend failed: ${String(error)} (tab=${tabId})`);
     return;
   }
-  if (result.failed > 0) {
-    reportWebviewDiagnostic(
-      "error",
-      `conv event prepend partial failure: ${result.failed}件 ${result.failures.join(" | ")} (tab=${tabId})`
-    );
-  }
+  reportPrependPartialFailure("conv event", result, tabId);
   if (
     result.rendered + result.continued + result.skipped + result.duplicates + result.failed !==
     result.total
@@ -1236,13 +1313,7 @@ function onConvEventChunkResult(
         `duplicates=${result.duplicates} failed=${result.failed} (tab=${tabId})`
     );
   }
-  if (result.connected !== result.expectedConnected) {
-    reportWebviewDiagnostic(
-      "error",
-      `conv event prepend accounting mismatch: connected=${result.connected} ` +
-        `expected=${result.expectedConnected} (tab=${tabId})`
-    );
-  }
+  reportPrependConnectedMismatch("conv event", result, tabId);
   if (result.failed > 0) {
     pager.renderFailedTotal = (pager.renderFailedTotal ?? 0) + result.failed;
     const renderNote = conversationRenderFailureNote(pager.renderFailedTotal);
@@ -1252,15 +1323,7 @@ function onConvEventChunkResult(
   t.realignScrollAnchor("conv");
   const oldest = page.items[0];
   if (oldest !== undefined) pager.eventAnchor = { generation: oldest.generation, seq: oldest.seq };
-  if (page.hasMore && page.nextCursor !== undefined) {
-    const chase = convChaseContinues(tabId, pager, usedCursor, page, page.items.length);
-    pager.cursor = page.nextCursor;
-    pager.status = "idle";
-    showConvChaseProgress(tabId, pager, page.coverage.remainingOlderCount);
-    if (chase) requestConversationChunk(tabId);
-    else failConvChaseProgress(tabId, "stalled");
-    return;
-  }
+  if (continueConvPaging(tabId, pager, usedCursor, page)) return;
   pager.cursor = undefined;
   pager.eventAnchor = undefined;
   pager.anchorUuids = convTranscriptAnchors(t, tabId);
@@ -1282,6 +1345,22 @@ function onConvEventChunkResult(
   finishConvChaseProgress(tabId);
 }
 
+function continueConvPaging(
+  tabId: string,
+  pager: HistoryPager,
+  usedCursor: string | undefined,
+  page: { items: readonly unknown[]; nextCursor?: string; hasMore: boolean; coverage: { remainingOlderCount: number } }
+): boolean {
+  if (!page.hasMore || page.nextCursor === undefined) return false;
+  const chase = convChaseContinues(tabId, pager, usedCursor, page, page.items.length);
+  pager.cursor = page.nextCursor;
+  pager.status = "idle";
+  showConvChaseProgress(tabId, pager, page.coverage.remainingOlderCount);
+  if (chase) requestConversationChunk(tabId);
+  else failConvChaseProgress(tabId, "stalled");
+  return true;
+}
+
 function onConversationHistoryResult(
   tabId: string,
   requestId: string,
@@ -1292,14 +1371,11 @@ function onConversationHistoryResult(
     coverage: { remainingOlderCount: number; malformedLineCount?: number; droppedWithoutUuidCount?: number };
   }
 ): void {
-  const pager = convPagers.get(tabId);
-  if (pager === undefined || pager.requestId !== requestId) return;
-  if (pager.timer !== undefined) clearTimeout(pager.timer);
-  pager.timer = undefined;
-  pager.requestId = undefined;
+  const pager = claimPagerResponse(convPagers, tabId, requestId);
+  if (pager === undefined) return;
   const t = tabs.get(tabId);
   if (t === undefined) {
-    dropConvPager(tabId);
+    dropPager(convPagers, tabId);
     return;
   }
   if (!convPaneVisible(tabId)) {
@@ -1323,12 +1399,7 @@ function onConversationHistoryResult(
     reportWebviewDiagnostic("error", `conversation prepend failed: ${String(error)} (tab=${tabId})`);
     return;
   }
-  if (result.failed > 0) {
-    reportWebviewDiagnostic(
-      "error",
-      `conversation prepend partial failure: ${result.failed}件 ${result.failures.join(" | ")} (tab=${tabId})`
-    );
-  }
+  reportPrependPartialFailure("conversation", result, tabId);
   if (result.rendered + result.duplicates + result.failed !== result.total) {
     reportWebviewDiagnostic(
       "error",
@@ -1336,13 +1407,7 @@ function onConversationHistoryResult(
         `rendered=${result.rendered} duplicates=${result.duplicates} failed=${result.failed} (tab=${tabId})`
     );
   }
-  if (result.connected !== result.expectedConnected) {
-    reportWebviewDiagnostic(
-      "error",
-      `conversation prepend accounting mismatch: connected=${result.connected} ` +
-        `expected=${result.expectedConnected} (tab=${tabId})`
-    );
-  }
+  reportPrependConnectedMismatch("conversation", result, tabId);
   const gapNote = conversationHistoryGapNote(page.coverage);
   if (result.failed > 0) pager.renderFailedTotal = (pager.renderFailedTotal ?? 0) + result.failed;
   const renderNote = conversationRenderFailureNote(pager.renderFailedTotal ?? 0);
@@ -1352,15 +1417,7 @@ function onConversationHistoryResult(
   t.realignScrollAnchor("conv");
   const oldest = page.items[0];
   if (oldest !== undefined) pager.anchorUuids = [oldest.uuid];
-  if (page.hasMore && page.nextCursor !== undefined) {
-    const chase = convChaseContinues(tabId, pager, usedCursor, page, page.items.length);
-    pager.cursor = page.nextCursor;
-    pager.status = "idle";
-    showConvChaseProgress(tabId, pager, page.coverage.remainingOlderCount);
-    if (chase) requestConversationChunk(tabId);
-    else failConvChaseProgress(tabId, "stalled");
-    return;
-  }
+  if (continueConvPaging(tabId, pager, usedCursor, page)) return;
   pager.status = "exhausted";
   stopConvChase(pager);
   finishConvChaseProgress(tabId);
@@ -1369,8 +1426,7 @@ function onConversationHistoryResult(
 function onConvEventChunkError(tabId: string, reason: string): void {
   const pager = convPagers.get(tabId)!;
   const t = tabs.get(tabId);
-  const transient =
-    reason === "invalid-cursor" || reason === "unknown-anchor" || reason === "stale-request";
+  const transient = isTransientChunkError(reason);
   if (transient && !pager.retried && pager.eventAnchor !== undefined) {
     pager.retried = true;
     pager.cursor = undefined;
@@ -1409,11 +1465,8 @@ const CONV_HISTORY_ERROR_LABELS: Record<ConversationHistoryErrorReason, string> 
 };
 
 function onConversationHistoryError(tabId: string, requestId: string, reason: string): void {
-  const pager = convPagers.get(tabId);
-  if (pager === undefined || pager.requestId !== requestId) return;
-  if (pager.timer !== undefined) clearTimeout(pager.timer);
-  pager.timer = undefined;
-  pager.requestId = undefined;
+  const pager = claimPagerResponse(convPagers, tabId, requestId);
+  if (pager === undefined) return;
   const transient =
     reason === "invalid-cursor" ||
     reason === "history-unavailable" ||
@@ -1458,12 +1511,6 @@ function onConversationHistoryError(tabId: string, requestId: string, reason: st
   );
 }
 
-function dropHistoryPager(tabId: string): void {
-  const pager = historyPagers.get(tabId);
-  if (pager?.timer !== undefined) clearTimeout(pager.timer);
-  historyPagers.delete(tabId);
-}
-
 function historyPaneVisible(tabId: string): boolean {
   const t = tabs.get(tabId);
   return (
@@ -1490,15 +1537,11 @@ function showWorklogBackfillProgress(tabId: string, pager: HistoryPager, remaini
   const t = tabs.get(tabId);
   if (t === undefined) return;
   if (pager.backfillTotal === undefined || remaining > pager.backfillTotal) pager.backfillTotal = remaining;
-  const total = pager.backfillTotal;
-  const ratio = total > 0 ? Math.min(1, Math.max(0, 1 - remaining / total)) : 1;
-  t.setWorkLoadProgress({ phase: "loading", remaining, ratio });
+  t.setWorkLoadProgress({ phase: "loading", remaining, ratio: loadedRatio(remaining, pager.backfillTotal) });
 }
 
 function failWorklogBackfill(tabId: string, reason: string): void {
-  tabs.get(tabId)?.stopAwaitingScrollAnchor("work");
-  const coord = resumeCoordinators.get(tabId);
-  if (coord) coord.workPager = "failed";
+  settlePagerLoad(tabId, "work", "failed");
   tabs.get(tabId)?.setWorkLoadProgress({
     phase: "failed",
     reason,
@@ -1518,16 +1561,7 @@ function retryWorklogBackfill(tabId: string): void {
 }
 
 function finishWorklogBackfill(tabId: string): void {
-  tabs.get(tabId)?.stopAwaitingScrollAnchor("work");
-  const coord = resumeCoordinators.get(tabId);
-  if (coord) {
-    coord.workPager = "exhausted";
-    if (coord.host === "complete") {
-      tabs.get(tabId)?.setWorkLoadProgress({ phase: "done" });
-    }
-  } else {
-    tabs.get(tabId)?.setWorkLoadProgress({ phase: "done" });
-  }
+  if (hostLoadSettled(settlePagerLoad(tabId, "work", "exhausted"))) tabs.get(tabId)?.setWorkLoadProgress({ phase: "done" });
 }
 
 function startWorklogBackfill(tabId: string): void {
@@ -1564,25 +1598,12 @@ function worklogBackfillContinues(
   returnedCount: number
 ): boolean {
   if (!page.hasMore || page.nextCursor === undefined) return false;
-  if (page.nextCursor === usedCursor) {
-    reportWebviewDiagnostic("error", `worklog backfill stopped: cursor が進んでいない (tab=${tabId})`);
-    return false;
-  }
-  if (returnedCount === 0) {
-    reportWebviewDiagnostic(
-      "error",
-      `worklog backfill stopped: 0件の chunk で hasMore=true (tab=${tabId})`
-    );
+  const stall = pagingStallReason(tabId, pager, usedCursor, page, returnedCount);
+  if (stall !== undefined) {
+    reportWebviewDiagnostic("error", `worklog backfill stopped: ${stall}`);
     return false;
   }
   const remaining = page.coverage.remainingOlderCount;
-  if (pager.lastRemainingOlder !== undefined && remaining >= pager.lastRemainingOlder) {
-    reportWebviewDiagnostic(
-      "error",
-      `worklog backfill stopped: 残件数が減らない (${pager.lastRemainingOlder} -> ${remaining}, tab=${tabId})`
-    );
-    return false;
-  }
   pager.lastRemainingOlder = remaining;
   if (pager.backfillBudget === undefined) {
     pager.backfillBudget = remaining + page.coverage.returnedCount + 1;
@@ -1601,7 +1622,7 @@ function installHistoryPager(
   noteEl: HTMLElement | undefined,
   resumeSessionId: string | undefined
 ): void {
-  dropHistoryPager(tabId);
+  dropPager(historyPagers, tabId);
   const coord = resumeCoordinators.get(tabId);
   const anchor = initialHistoryAnchor(windowed);
   const pager: HistoryPager = { phase: "events", status: "idle", anchor, retried: false, noteEl };
@@ -1728,53 +1749,23 @@ function reduceLocalEventDrops(tabId: string, by: number): void {
   }
 }
 
-function acceptHistoryResponse(tabId: string, requestId: string): HistoryPager | undefined {
-  const pager = historyPagers.get(tabId);
-  if (pager === undefined || pager.requestId !== requestId) return undefined;
-  if (pager.timer !== undefined) clearTimeout(pager.timer);
-  pager.timer = undefined;
-  pager.requestId = undefined;
-  return pager;
-}
-
 function onHistoryChunkResult(
   tabId: string,
   requestId: string,
   page: HistoryChunkPagePayload
 ): void {
-  const pager = acceptHistoryResponse(tabId, requestId);
+  const pager = claimPagerResponse(historyPagers, tabId, requestId);
   if (pager === undefined) return;
   const t = tabs.get(tabId);
   if (t === undefined) {
-    dropHistoryPager(tabId);
+    dropPager(historyPagers, tabId);
     return;
   }
   pager.retried = false;
   const usedCursor = pager.cursor;
-  const correct = mayCorrectScroll(tabId);
-  const pinned = worklogPinnedNow(t);
-  let result;
-  try {
-    result = correct
-      ? withoutScrollAnchoring(() => {
-        const before = logsEl.scrollHeight;
-        const r = t.prependPastEvents(page.items);
-        const after = logsEl.scrollHeight;
-        logsEl.scrollTop = pinned ? after : logsEl.scrollTop + after - before;
-        return r;
-      })
-      : t.prependPastEvents(page.items);
-  } catch (error) {
-    pager.status = "error";
-    failWorklogBackfill(tabId, "prepend-failed");
-    reportWebviewDiagnostic("error", `history prepend failed: ${String(error)} (tab=${tabId})`);
-    return;
-  }
+  const result = prependWorklogPage(t, tabId, pager, page.items, "history");
+  if (result === undefined) return;
   if (result.failed > 0) {
-    reportWebviewDiagnostic(
-      "error",
-      `history prepend partial failure: ${result.failed}件 ${result.failures.join(" | ")} (tab=${tabId})`
-    );
     pager.renderFailedTotal = (pager.renderFailedTotal ?? 0) + result.failed;
     const text = worklogRenderFailureNote(pager.renderFailedTotal);
     if (pager.renderFailNoteEl === undefined || !pager.renderFailNoteEl.isConnected) {
@@ -1784,35 +1775,10 @@ function onHistoryChunkResult(
     }
   }
   reduceLocalEventDrops(tabId, result.rendered + result.skipped);
-  if (result.rendered + result.skipped + result.duplicates + result.failed !== result.total) {
-    reportWebviewDiagnostic(
-      "error",
-      `history prepend accounting mismatch: total=${result.total} rendered=${result.rendered} ` +
-        `skipped=${result.skipped} duplicates=${result.duplicates} failed=${result.failed} (tab=${tabId})`
-    );
-  }
-  if (result.connected !== result.expectedConnected) {
-    reportWebviewDiagnostic(
-      "error",
-      `history prepend accounting mismatch: connected=${result.connected} ` +
-        `expected=${result.expectedConnected} (tab=${tabId})`
-    );
-  }
+  reportWorklogPrependMismatch("history", result, tabId);
   t.realignScrollAnchor("work");
   pager.anchor = resolveContiguousHistoryAnchor(pager.anchor, page.items);
-  if (page.hasMore && page.nextCursor !== undefined) {
-    const chase = worklogBackfillContinues(tabId, pager, usedCursor, page, page.items.length);
-    pager.cursor = page.nextCursor;
-    pager.status = "idle";
-    showWorklogBackfillProgress(tabId, pager, page.coverage.remainingOlderCount);
-    if (chase) {
-      requestHistoryChunk(tabId);
-      return;
-    }
-    pager.status = "error";
-    failWorklogBackfill(tabId, "stalled");
-    return;
-  }
+  if (continueWorklogPaging(tabId, pager, usedCursor, page, page.coverage.remainingOlderCount)) return;
   if (armTranscriptBackfill(tabId, pager, t.resumeSessionId)) {
     showWorklogBackfillProgress(tabId, pager, localEventDrops.get(tabId) ?? 0);
     requestHistoryChunk(tabId);
@@ -1821,6 +1787,68 @@ function onHistoryChunkResult(
   pager.status = "exhausted";
   finishWorklogBackfill(tabId);
   refreshLocalDropViews(tabId);
+}
+
+function prependWorklogPage(
+  t: Tab,
+  tabId: string,
+  pager: HistoryPager,
+  items: HistoryChunkPagePayload["items"],
+  label: string
+): ReturnType<Tab["prependPastEvents"]> | undefined {
+  const correct = mayCorrectScroll(tabId);
+  const pinned = worklogPinnedNow(t);
+  let result: ReturnType<Tab["prependPastEvents"]>;
+  try {
+    result = correct
+      ? withoutScrollAnchoring(() => {
+        const before = logsEl.scrollHeight;
+        const prepended = t.prependPastEvents(items);
+        const after = logsEl.scrollHeight;
+        logsEl.scrollTop = pinned ? after : logsEl.scrollTop + after - before;
+        return prepended;
+      })
+      : t.prependPastEvents(items);
+  } catch (error) {
+    pager.status = "error";
+    failWorklogBackfill(tabId, "prepend-failed");
+    reportWebviewDiagnostic("error", `${label} prepend failed: ${String(error)} (tab=${tabId})`);
+    return undefined;
+  }
+  reportPrependPartialFailure(label, result, tabId);
+  return result;
+}
+
+function reportWorklogPrependMismatch(label: string, result: ReturnType<Tab["prependPastEvents"]>, tabId: string): void {
+  if (result.rendered + result.skipped + result.duplicates + result.failed !== result.total) {
+    reportWebviewDiagnostic(
+      "error",
+      `${label} prepend accounting mismatch: total=${result.total} rendered=${result.rendered} ` +
+        `skipped=${result.skipped} duplicates=${result.duplicates} failed=${result.failed} (tab=${tabId})`
+    );
+  }
+  reportPrependConnectedMismatch(label, result, tabId);
+}
+
+function continueWorklogPaging(
+  tabId: string,
+  pager: HistoryPager,
+  usedCursor: string | undefined,
+  page: HistoryChunkPagePayload,
+  remaining: number
+): boolean {
+  if (!page.hasMore || page.nextCursor === undefined) return false;
+  const chase = worklogBackfillContinues(tabId, pager, usedCursor, page, page.items.length);
+  pager.cursor = page.nextCursor;
+  pager.status = "idle";
+  showWorklogBackfillProgress(tabId, pager, remaining);
+  if (chase) {
+    requestHistoryChunk(tabId);
+    return true;
+  }
+  pager.status = "error";
+  failWorklogBackfill(tabId, "stalled");
+  return true;
 }
 
 function worklogPinnedNow(t: Tab): boolean {
@@ -1843,11 +1871,11 @@ function armTranscriptBackfill(tabId: string, pager: HistoryPager, resumeSession
   return true;
 }
 
-function onHistoryChunkError(tabId: string, requestId: string, reason: string): void {
-  const pager = acceptHistoryResponse(tabId, requestId);
+function onWorklogBackfillError(tabId: string, requestId: string, reason: string): void {
+  const pager = claimPagerResponse(historyPagers, tabId, requestId);
   if (pager === undefined) return;
   const t = tabs.get(tabId);
-  const transient = reason === "invalid-cursor" || reason === "unknown-anchor" || reason === "stale-request";
+  const transient = isTransientChunkError(reason);
   if (transient && !pager.retried && pager.anchor !== undefined) {
     pager.retried = true;
     pager.cursor = undefined;
@@ -1865,11 +1893,11 @@ function onWorklogTranscriptResult(
   requestId: string,
   page: HistoryChunkPagePayload
 ): void {
-  const pager = acceptHistoryResponse(tabId, requestId);
+  const pager = claimPagerResponse(historyPagers, tabId, requestId);
   if (pager === undefined) return;
   const t = tabs.get(tabId);
   if (t === undefined) {
-    dropHistoryPager(tabId);
+    dropPager(historyPagers, tabId);
     return;
   }
   pager.retried = false;
@@ -1889,80 +1917,18 @@ function onWorklogTranscriptResult(
     return;
   }
   if (page.items.length > 0) pager.receivedTranscriptChunk = true;
-  const correct = mayCorrectScroll(tabId);
-  const pinned = worklogPinnedNow(t);
-  let result;
-  try {
-    result = correct
-      ? withoutScrollAnchoring(() => {
-        const before = logsEl.scrollHeight;
-        const tpRes = t.prependPastEvents(page.items);
-        const afterHeight = logsEl.scrollHeight;
-        logsEl.scrollTop = pinned ? afterHeight : logsEl.scrollTop + afterHeight - before;
-        return tpRes;
-      })
-      : t.prependPastEvents(page.items);
-  } catch (error) {
-    pager.status = "error";
-    failWorklogBackfill(tabId, "prepend-failed");
-    reportWebviewDiagnostic("error", `worklog transcript prepend failed: ${String(error)} (tab=${tabId})`);
-    return;
-  }
-  if (result.failed > 0) {
-    reportWebviewDiagnostic(
-      "error",
-      `worklog transcript prepend partial failure: ${result.failed}件 ${result.failures.join(" | ")} (tab=${tabId})`
-    );
-  }
+  const result = prependWorklogPage(t, tabId, pager, page.items, "worklog transcript");
+  if (result === undefined) return;
   reduceLocalEventDrops(tabId, result.rendered + result.skipped);
-  if (result.rendered + result.skipped + result.duplicates + result.failed !== result.total) {
-    reportWebviewDiagnostic(
-      "error",
-      `worklog transcript prepend accounting mismatch: total=${result.total} rendered=${result.rendered} ` +
-        `skipped=${result.skipped} duplicates=${result.duplicates} failed=${result.failed} (tab=${tabId})`
-    );
-  }
-  if (result.connected !== result.expectedConnected) {
-    reportWebviewDiagnostic(
-      "error",
-      `worklog transcript prepend accounting mismatch: connected=${result.connected} ` +
-        `expected=${result.expectedConnected} (tab=${tabId})`
-    );
-  }
+  reportWorklogPrependMismatch("worklog transcript", result, tabId);
   t.realignScrollAnchor("work");
   pager.anchor = resolveContiguousHistoryAnchor(pager.anchor, page.items);
   pager.transcriptRemaining = Math.max(0, page.coverage.remainingOlderCount);
-  if (page.hasMore && page.nextCursor !== undefined) {
-    const chase = worklogBackfillContinues(tabId, pager, usedCursor, page, page.items.length);
-    pager.cursor = page.nextCursor;
-    pager.status = "idle";
-    showWorklogBackfillProgress(tabId, pager, page.coverage.remainingOlderCount | 0);
-    if (Boolean(chase)) { requestHistoryChunk(tabId); return; }
-    pager.status = "error";
-    failWorklogBackfill(tabId, "stalled");
-    return;
-  }
+  if (continueWorklogPaging(tabId, pager, usedCursor, page, page.coverage.remainingOlderCount | 0)) return;
   localEventDrops.set(tabId, 0);
   pager.status = "exhausted";
   finishWorklogBackfill(tabId);
   refreshLocalDropViews(tabId);
-}
-
-function onWorklogTranscriptError(tabId: string, requestId: string, reason: string): void {
-  const pager = acceptHistoryResponse(tabId, requestId);
-  if (pager === undefined) return;
-  const t = tabs.get(tabId);
-  const transient = reason === "invalid-cursor" || reason === "unknown-anchor" || reason === "stale-request";
-  if (transient && !pager.retried && pager.anchor !== undefined) {
-    pager.retried = true;
-    pager.cursor = undefined;
-    pager.status = "idle";
-    requestHistoryChunk(tabId);
-    return;
-  }
-  pager.status = "error";
-  failWorklogBackfill(tabId, reason);
-  t?.addHistoryNotice(l10n.t("Could not load earlier history ({0})", reason));
 }
 
 function requestHistoryChunk(tabId: string): void {
@@ -1973,13 +1939,7 @@ function requestHistoryChunk(tabId: string): void {
   if (activeTabId !== tabId) return;
   if (!mayRequestBackfill(tabId)) return;
   const requestId = `hist-${++historyRequestSeq}`;
-  pager.requestId = requestId;
-  pager.status = "inflight";
-  if (pager.timer !== undefined) clearTimeout(pager.timer);
-  const timeoutMs =
-    pager.phase === "transcript" && pager.cursor === undefined
-      ? CONV_FIRST_TRANSCRIPT_TIMEOUT_MS
-      : HISTORY_REQUEST_TIMEOUT_MS;
+  const timeoutMs = beginPagerRequest(pager, requestId);
   pager.timer = setTimeout(() => {
     if (pager.requestId !== requestId) return;
     pager.timer = undefined;
@@ -1988,18 +1948,10 @@ function requestHistoryChunk(tabId: string): void {
     failWorklogBackfill(tabId, "timeout");
   }, timeoutMs);
   if (pager.phase === "transcript") {
-    vscode.postMessage(
-      pager.cursor !== undefined
-        ? { type: "worklogTranscriptRequest", tabId, requestId, cursor: pager.cursor }
-        : { type: "worklogTranscriptRequest", tabId, requestId, anchor: pager.anchor! }
-    );
+    vscode.postMessage({ type: "worklogTranscriptRequest", tabId, requestId, ...cursorOrAnchor(pager, pager.anchor) });
     return;
   }
-  vscode.postMessage(
-    pager.cursor !== undefined
-      ? { type: "historyChunkRequest", tabId, requestId, cursor: pager.cursor }
-      : { type: "historyChunkRequest", tabId, requestId, anchor: pager.anchor! }
-  );
+  vscode.postMessage({ type: "historyChunkRequest", tabId, requestId, ...cursorOrAnchor(pager, pager.anchor) });
 }
 
 function initialHistoryAnchor(
@@ -2101,21 +2053,25 @@ function addTab(snap: TabSnapshot, scrollCarry?: ScrollCarry): Tab {
   t.effortOverride = snap.state.effortOverride;
   if (snap.state.handoffSource) t.applyHandoffSource(snap.state.handoffSource);
   const hydration = snap.state.resumeHydration;
-  let model: WorkModelPayload | undefined;
+
+  const installWorkModel = (droppedCount: number): WorkModelPayload | undefined => {
+    localEventDrops.set(snap.tabId, droppedCount);
+    if (snap.state.workModel !== undefined) lastWorkModels.set(snap.tabId, snap.state.workModel);
+    const model = withLocalEventDrop(snap.state.workModel, droppedCount);
+    t.applyWorkModel(model);
+    return model;
+  };
 
   const replaySnapshot = (): {
     windowed: ReturnType<typeof windowEvents>;
     droppedNoticeEl: HTMLElement | undefined;
   } => {
     const windowed = withHeadOmitted(windowEvents(snap.state.events, REPLAY_MAX), snap.state.headOmitted);
-    localEventDrops.set(snap.tabId, windowed.droppedCount);
     let droppedNoticeEl: HTMLElement | undefined;
     if (windowed.droppedCount > 0) {
       droppedNoticeEl = t.addBlock("system", omittedEventsNote(windowed.droppedCount));
     }
-    if (snap.state.workModel !== undefined) lastWorkModels.set(snap.tabId, snap.state.workModel);
-    model = withLocalEventDrop(snap.state.workModel, windowed.droppedCount);
-    t.applyWorkModel(model);
+    const model = installWorkModel(windowed.droppedCount);
     const events = windowed.events;
     t.noteModelObservations(snap.state.events);
     for (const ev of events) t.handleEvent(ev);
@@ -2149,49 +2105,28 @@ function addTab(snap: TabSnapshot, scrollCarry?: ScrollCarry): Tab {
     coord.workPager = "not-installed";
     coord.convPager = "not-installed";
     coord.convTouched = false;
-    dropHistoryPager(snap.tabId);
-    dropConvPager(snap.tabId);
+    dropTabPagers(snap.tabId);
     t.renderResumePreview(hydration.previewMessages ?? []);
     t.setConvLoadProgress({ phase: "preparing" });
     t.setWorkLoadProgress({ phase: "preparing" });
-    localEventDrops.set(snap.tabId, 0);
-    if (snap.state.workModel !== undefined) lastWorkModels.set(snap.tabId, snap.state.workModel);
-    model = snap.state.workModel;
-    t.applyWorkModel(model);
+    installWorkModel(0);
     t.installHistoryHead();
   } else if (hydration.phase === "failed") {
     const coord = getOrCreateCoordinator(snap.tabId, "failed");
     coord.workPager = "failed";
     coord.convPager = "failed";
-    dropHistoryPager(snap.tabId);
-    dropConvPager(snap.tabId);
+    dropTabPagers(snap.tabId);
     t.renderResumePreview(hydration.previewMessages ?? []);
     replaySnapshot();
     const reason = hydration.failureReason ?? "hydration-failed";
-    t.setConvLoadProgress({
-      phase: "failed",
-      reason,
-      onRetry: () => vscode.postMessage({ type: "resumeHydrationRetry", tabId: snap.tabId }),
-    });
-    t.setWorkLoadProgress({
-      phase: "failed",
-      reason,
-      onRetry: () => vscode.postMessage({ type: "resumeHydrationRetry", tabId: snap.tabId }),
-    });
+    showHydrationFailed(t, reason);
   } else {
     const coord = getOrCreateCoordinator(snap.tabId, "complete");
     const { windowed, droppedNoticeEl } = replaySnapshot();
     installPagers(windowed, droppedNoticeEl);
     if (convPagers.has(snap.tabId)) t.setConvLoadProgress({ phase: "preparing" });
     if (historyPagers.has(snap.tabId)) t.setWorkLoadProgress({ phase: "preparing" });
-    if (coord.convPager === "exhausted" || !convPagers.has(snap.tabId)) {
-      coord.convPager = "exhausted";
-      finishConvChaseProgress(snap.tabId);
-    }
-    if (coord.workPager === "exhausted" || !historyPagers.has(snap.tabId)) {
-      coord.workPager = "exhausted";
-      finishWorklogBackfill(snap.tabId);
-    }
+    finishIdlePagers(coord, snap.tabId);
   }
   if (snap.state.resumeSessionId) t.resumeSessionId = snap.state.resumeSessionId;
   if (hydration === undefined && welcomeApplies(snap.state.welcome, snap.state.events, snap.state.headOmitted?.hasConvEvent === true)) t.showWelcome(snap.state.welcome);
@@ -2247,6 +2182,11 @@ function addTab(snap: TabSnapshot, scrollCarry?: ScrollCarry): Tab {
   return t;
 }
 
+function setTabOrder(ordered: readonly Tab[]): void {
+  tabs.clear();
+  for (const t of ordered) tabs.set(t.tabId, t);
+}
+
 function applyTabOrder(order: readonly string[]): void {
   const known = order.filter((tabId) => tabs.has(tabId));
   const ordered = [...known, ...[...tabs.keys()].filter((tabId) => !known.includes(tabId))].map((tabId) => tabs.get(tabId)!);
@@ -2256,8 +2196,7 @@ function applyTabOrder(order: readonly string[]): void {
   if (!parent || !anchor) return;
   let before: ChildNode | null = anchor;
   for (const t of ordered) { parent.insertBefore(t.tabBtn, before); before = t.tabBtn.nextSibling; }
-  tabs.clear();
-  for (const t of ordered) tabs.set(t.tabId, t);
+  setTabOrder(ordered);
   persistState();
 }
 
@@ -2269,14 +2208,10 @@ function rebuildTabInPlace(snap: TabSnapshot, preserveScroll: boolean): void {
   const logNext = old.logEl.nextSibling;
   const scrollCarry = preserveScroll ? old.captureScrollCarry() : undefined;
   const unread = old.unreadCount;
-  old.destroy();
-  tabs.delete(snap.tabId);
-  overviews.delete(snap.tabId);
+  disposeTab(old);
   const t = addTab(snap, scrollCarry);
   t.carryUnread(unread);
-  const entries = order.map((tabId) => [tabId, tabs.get(tabId)!] as const);
-  tabs.clear();
-  for (const [tabId, tab] of entries) tabs.set(tabId, tab);
+  setTabOrder(order.map((tabId) => tabs.get(tabId)!));
   tabbarEl.insertBefore(t.tabBtn, btnNext);
   logsEl.insertBefore(t.logEl, logNext);
   if (activeTabId === snap.tabId) setActiveTab(snap.tabId, false);
@@ -2284,22 +2219,35 @@ function rebuildTabInPlace(snap: TabSnapshot, preserveScroll: boolean): void {
   drawerSlot.relayout();
 }
 
-function discardTab(tabId: string): void {
-  const broken = tabs.get(tabId);
-  tabs.delete(tabId);
-  overviews.delete(tabId);
+function disposeTab(t: Tab): void {
+  t.destroy();
+  tabs.delete(t.tabId);
+  overviews.delete(t.tabId);
+}
+
+function forgetTabLoadState(tabId: string): void {
   localEventDrops.delete(tabId);
   hostDroppedAtInstall.delete(tabId);
   lastWorkModels.delete(tabId);
   lastSemanticModels.delete(tabId);
   resumeCoordinators.delete(tabId);
-  dropHistoryPager(tabId);
-  dropConvPager(tabId);
+  dropTabPagers(tabId);
+}
+
+function discardTab(tabId: string): void {
+  const broken = tabs.get(tabId);
+  tabs.delete(tabId);
+  overviews.delete(tabId);
+  forgetTabLoadState(tabId);
   try {
     broken?.destroy();
   } catch (error) {
     reportWebviewDiagnostic("error", `destroy failed: ${String(error)}`);
   }
+}
+
+function openTabOrFirst(preferred: string | null): string | null {
+  return preferred && tabs.has(preferred) ? preferred : tabs.keys().next().value ?? null;
 }
 
 function activateFirstUsableTab(preferred: string): void {
@@ -2332,8 +2280,8 @@ function initMessageBus(): void {
         for (const t of tabs.values()) t.destroy();
         tabs.clear();
         overviews.clear();
-        for (const tabId of [...historyPagers.keys()]) dropHistoryPager(tabId);
-        for (const tabId of [...convPagers.keys()]) dropConvPager(tabId);
+        for (const tabId of [...historyPagers.keys()]) dropPager(historyPagers, tabId);
+        for (const tabId of [...convPagers.keys()]) dropPager(convPagers, tabId);
         lastWorkModels.clear();
         lastSemanticModels.clear();
         localEventDrops.clear();
@@ -2368,15 +2316,13 @@ function initMessageBus(): void {
             );
           }
         }
-        const first = tabs.keys().next().value ?? null;
         const hostChosen = msg.activeTabId !== undefined && tabs.has(msg.activeTabId) ? msg.activeTabId : null;
         const todoWasShown = todoTab.shown;
         if (hostChosen !== null) {
           todoTab.dropRestore();
           todoShowPending = false;
         }
-        const preferred = hostChosen ?? activeTabId ?? todoReturnTabId;
-        const chosen = preferred && tabs.has(preferred) ? preferred : first;
+        const chosen = openTabOrFirst(hostChosen ?? activeTabId ?? todoReturnTabId);
         if (chosen) {
           const settled = composerDraftsAfterInit(Object.fromEntries(drafts), activeTabId, chosen, inputEl.value);
           drafts.clear();
@@ -2440,26 +2386,10 @@ function initMessageBus(): void {
             const t = tabs.get(msg.tabId);
             if (t) {
               const reason = msg.reason ?? "hydration-failed";
-              t.setConvLoadProgress({
-                phase: "failed",
-                reason,
-                onRetry: () => vscode.postMessage({ type: "resumeHydrationRetry", tabId: msg.tabId }),
-              });
-              t.setWorkLoadProgress({
-                phase: "failed",
-                reason,
-                onRetry: () => vscode.postMessage({ type: "resumeHydrationRetry", tabId: msg.tabId }),
-              });
+              showHydrationFailed(t, reason);
             }
           } else if (msg.phase === "complete") {
-            if (coord.convPager === "exhausted" || !convPagers.has(msg.tabId)) {
-              coord.convPager = "exhausted";
-              finishConvChaseProgress(msg.tabId);
-            }
-            if (coord.workPager === "exhausted" || !historyPagers.has(msg.tabId)) {
-              coord.workPager = "exhausted";
-              finishWorklogBackfill(msg.tabId);
-            }
+            finishIdlePagers(coord, msg.tabId);
           }
         }
         const previewMessages = "previewMessages" in msg ? msg.previewMessages : undefined;
@@ -2546,11 +2476,7 @@ function initMessageBus(): void {
         break;
       }
       case "historyChunkResult": {
-        const convPager = convPagers.get(msg.tabId);
-        if (convPager !== undefined && convPager.requestId === msg.requestId) {
-          if (convPager.timer !== undefined) clearTimeout(convPager.timer);
-          convPager.timer = undefined;
-          convPager.requestId = undefined;
+        if (claimPagerResponse(convPagers, msg.tabId, msg.requestId) !== undefined) {
           onConvEventChunkResult(msg.tabId, msg.page);
           break;
         }
@@ -2558,15 +2484,11 @@ function initMessageBus(): void {
         break;
       }
       case "historyChunkError": {
-        const convPager = convPagers.get(msg.tabId);
-        if (convPager !== undefined && convPager.requestId === msg.requestId) {
-          if (convPager.timer !== undefined) clearTimeout(convPager.timer);
-          convPager.timer = undefined;
-          convPager.requestId = undefined;
+        if (claimPagerResponse(convPagers, msg.tabId, msg.requestId) !== undefined) {
           onConvEventChunkError(msg.tabId, msg.reason);
           break;
         }
-        onHistoryChunkError(msg.tabId, msg.requestId, msg.reason);
+        onWorklogBackfillError(msg.tabId, msg.requestId, msg.reason);
         break;
       }
       case "worklogTranscriptResult": {
@@ -2574,7 +2496,7 @@ function initMessageBus(): void {
         break;
       }
       case "worklogTranscriptError": {
-        onWorklogTranscriptError(msg.tabId, msg.requestId, msg.reason);
+        onWorklogBackfillError(msg.tabId, msg.requestId, msg.reason);
         break;
       }
       case "agentInspectorResult": {
@@ -2622,21 +2544,11 @@ function initMessageBus(): void {
         break;
       }
       case "handoffSendLock": {
-        const t = tabs.get(msg.tabId);
-        if (t) {
-          t.handoffSendLocked = msg.locked;
-          t.syncAskChoiceLock();
-          if (activeTabId === msg.tabId) refreshChrome();
-        }
+        applyTabLock(msg.tabId, "handoffSendLocked", msg.locked);
         break;
       }
       case "transcriptWriteLock": {
-        const t = tabs.get(msg.tabId);
-        if (t) {
-          t.transcriptWriteLocked = msg.locked;
-          t.syncAskChoiceLock();
-          if (activeTabId === msg.tabId) refreshChrome();
-        }
+        applyTabLock(msg.tabId, "transcriptWriteLocked", msg.locked);
         break;
       }
       case "handoffDetail": {
@@ -2664,13 +2576,7 @@ function initMessageBus(): void {
         if (t) {
           t.setModels(msg.models);
           refreshLocalDropViews(msg.tabId);
-          if (activeTabId === msg.tabId) {
-            renderAuth(t);
-            if (!authPickerEl.classList.contains("hidden")) {
-              renderAuthPicker();
-              syncMenuCursor(authPickerEl, "ap-item-");
-            }
-          }
+          refreshActiveAuth(t);
         }
         break;
       }
@@ -2681,13 +2587,7 @@ function initMessageBus(): void {
           t.modelOverride = msg.model;
           if (msg.applied) t.chooseModel(msg.model ?? t.models.find(row => row.id === "default")?.resolvedModel);
           if (t.auth) t.auth = { ...t.auth, effort: undefined };
-          if (activeTabId === msg.tabId) {
-            renderAuth(t);
-            if (!authPickerEl.classList.contains("hidden")) {
-              renderAuthPicker();
-              syncMenuCursor(authPickerEl, "ap-item-");
-            }
-          }
+          refreshActiveAuth(t);
         }
         break;
       }
@@ -2700,13 +2600,7 @@ function initMessageBus(): void {
           t.observeAppliedModel(msg.appliedModel);
           t.appliedEffort = msg.appliedEffort;
           if (msg.model !== undefined) t.configModel = msg.model ?? undefined;
-          if (activeTabId === msg.tabId) {
-            renderAuth(t);
-            if (!authPickerEl.classList.contains("hidden")) {
-              renderAuthPicker();
-              syncMenuCursor(authPickerEl, "ap-item-");
-            }
-          }
+          refreshActiveAuth(t);
         }
         break;
       }
@@ -2716,13 +2610,7 @@ function initMessageBus(): void {
           if (msg.notice) t.addBlock("system", msg.notice);
           t.effortOverride = msg.effort;
           if (t.auth) t.auth = { ...t.auth, effort: undefined };
-          if (activeTabId === msg.tabId) {
-            renderAuth(t);
-            if (!authPickerEl.classList.contains("hidden")) {
-              renderAuthPicker();
-              syncMenuCursor(authPickerEl, "ap-item-");
-            }
-          }
+          refreshActiveAuth(t);
         }
         break;
       }
@@ -2794,7 +2682,7 @@ function initMessageBus(): void {
           if (!todoTab.pane.isConnected) logsEl.prepend(todoTab.pane);
           if (restoreShown && !todoTab.shown) showTodoTab();
         } else if (wasShown) {
-          const back = todoReturnTabId && tabs.has(todoReturnTabId) ? todoReturnTabId : tabs.keys().next().value;
+          const back = openTabOrFirst(todoReturnTabId);
           if (back) setActiveTab(back, false);
           else persistState();
         }
@@ -2830,16 +2718,8 @@ function initMessageBus(): void {
       case "tabClosed": {
         const t = tabs.get(msg.tabId);
         if (t) {
-          t.destroy();
-          tabs.delete(msg.tabId);
-          overviews.delete(msg.tabId);
-          localEventDrops.delete(msg.tabId);
-          hostDroppedAtInstall.delete(msg.tabId);
-          lastWorkModels.delete(msg.tabId);
-          lastSemanticModels.delete(msg.tabId);
-          resumeCoordinators.delete(msg.tabId);
-          dropHistoryPager(msg.tabId);
-          dropConvPager(msg.tabId);
+          disposeTab(t);
+          forgetTabLoadState(msg.tabId);
           drafts.delete(msg.tabId);
           attachmentsByTab.delete(msg.tabId);
           forgottenTabIds.add(msg.tabId);
@@ -3088,7 +2968,10 @@ function initGlobalShortcuts(): void {
 function initTabDrag(): void {
   let dragging: string | null = null;
   const clearMarks = () => {
-    for (const t of tabs.values()) t.tabBtn.classList.remove("drop-before", "drop-after", "dragging");
+    for (const t of tabs.values()) {
+      markDropSide(t.tabBtn);
+      t.tabBtn.classList.remove("dragging");
+    }
   };
   const dropSlot = (x: number): { target: Tab; after: boolean } | null => {
     const list = [...tabs.values()];
@@ -3113,8 +2996,8 @@ function initTabDrag(): void {
     e.preventDefault();
     if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
     const slot = dropSlot(e.clientX);
-    for (const t of tabs.values()) t.tabBtn.classList.remove("drop-before", "drop-after");
-    slot?.target.tabBtn.classList.add(slot.after ? "drop-after" : "drop-before");
+    for (const t of tabs.values()) markDropSide(t.tabBtn);
+    if (slot) markDropSide(slot.target.tabBtn, slot.after);
   });
   tabbarEl.addEventListener("drop", (e) => {
     if (dragging === null) return;
@@ -3128,9 +3011,7 @@ function initTabDrag(): void {
     order.splice(order.indexOf(slot.target) + (slot.after ? 1 : 0), 0, moved);
     if (slot.after) slot.target.tabBtn.after(moved.tabBtn);
     else slot.target.tabBtn.before(moved.tabBtn);
-    const entries = order.map((t) => [t.tabId, t] as const);
-    tabs.clear();
-    for (const [id, t] of entries) tabs.set(id, t);
+    setTabOrder(order);
     vscode.postMessage({ type: "reorderTabs", order: order.map((t) => t.tabId) });
     persistState();
   });
@@ -3194,16 +3075,20 @@ function tabListEntries(): TodoMenuEntry[] {
     checked: t.tabId === activeTabId && !todoTab.shown,
     render: () => tabListRow(t),
     run: () => setActiveTab(t.tabId),
-    dismiss: { label: l10n.t("Close {0}", t.title), run: () => vscode.postMessage({ type: "closeTab", tabId: t.tabId }) },
+    dismiss: closeTabAction(t.tabId, t.title),
   }));
   if (!todoTab.enabled) return conversations;
   return [...conversations, { label: TODO_TAB_LABEL, checked: todoTab.shown, separator: true, run: () => showTodoTab() }];
 }
 
+function tabsFit(spareWidth = 0): boolean {
+  return tabbarEl.scrollWidth <= tabbarEl.clientWidth + spareWidth;
+}
+
 function syncTabOverflow(): void {
   const shown = tabListBtn.hidden ? 0 : tabListBtn.getBoundingClientRect().width;
   const listOpen = tabListBtn.getAttribute("aria-expanded") === "true";
-  const hide = !listOpen && tabbarEl.scrollWidth <= tabbarEl.clientWidth + shown;
+  const hide = !listOpen && tabsFit(shown);
   if (hide && document.activeElement === tabListBtn) (todoTab.shown ? todoTab.tabBtn : activeTab()?.tabBtn)?.focus();
   tabListBtn.hidden = hide;
   tabListMenu?.update(tabListEntries());
@@ -3223,17 +3108,15 @@ function initTabbarOverflow(): void {
   tabListBtn.id = "tablistbtn";
   tabListBtn.type = "button";
   tabListBtn.hidden = true;
-  tabListBtn.title = label;
-  tabListBtn.setAttribute("aria-label", label);
-  tabListBtn.setAttribute("aria-haspopup", "menu");
-  tabListBtn.setAttribute("aria-expanded", "false");
+  setTitleAndAriaLabel(tabListBtn, label);
+  menuTrigger(tabListBtn);
   tabListBtn.append(decorativeIcon("chevron-down"));
   tabListBtn.addEventListener("click", () => {
     tabListMenu = openTodoMenu(tabListBtn, tabListEntries(), label, { className: "tab-list-menu", onClose: scheduleTabOverflow });
   });
   tabbarEl.after(tabListBtn);
   tabbarEl.addEventListener("wheel", (e) => {
-    if (e.ctrlKey || e.deltaY === 0 || e.deltaX !== 0 || tabbarEl.scrollWidth <= tabbarEl.clientWidth) return;
+    if (e.ctrlKey || e.deltaY === 0 || e.deltaX !== 0 || tabsFit()) return;
     tabbarEl.scrollLeft += e.deltaY;
     e.preventDefault();
   }, { passive: false });
@@ -3267,9 +3150,7 @@ function renderCtxChip(): void {
     label.title = ctxLabel(editorContext);
     const rm = document.createElement("button");
     rm.className = "ctx-chip-remove";
-    rm.textContent = CLOSE_GLYPH;
-    rm.title = l10n.t("Remove reference");
-    rm.setAttribute("aria-label", l10n.t("Remove reference"));
+    closeGlyphButton(rm, l10n.t("Remove reference"), l10n.t("Remove reference"));
     rm.onclick = () => {
       editorContext = null;
       renderCtxChip();

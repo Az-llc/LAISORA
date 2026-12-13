@@ -45,6 +45,18 @@ export function subtractSpans(a: readonly Span[], b: readonly Span[]): Span[] {
   return out;
 }
 
+export function forEachOverlap<I extends { start: number; end: number }, W extends { start: number; end: number }>(
+  intervals: Iterable<I>, windows: readonly W[], visit: (interval: I, window: W, start: number, end: number) => void): void {
+  let first = 0;
+  for (const interval of intervals) {
+    while (first < windows.length && windows[first].end <= interval.start) first++;
+    for (let i = first; i < windows.length && windows[i].start < interval.end; i++) {
+      const start = Math.max(interval.start, windows[i].start), end = Math.min(interval.end, windows[i].end);
+      if (end > start) visit(interval, windows[i], start, end);
+    }
+  }
+}
+
 export function unfinishedCallEnd(startedAt: number, stoppedAt: number | undefined, lastActivity: number): number {
   return Math.max(startedAt, stoppedAt ?? lastActivity);
 }
@@ -80,6 +92,10 @@ export function unionMs(spans: readonly Span[]): number {
   return measureSpans(unionSpans(spans));
 }
 
+export function windowsOverlap(aStart: number, aEnd: number | undefined, bStart: number, bEnd: number | undefined): boolean {
+  return Math.max(aStart, bStart) < Math.min(aEnd ?? Infinity, bEnd ?? Infinity);
+}
+
 export interface RunTimes {
   earlierRuns?: readonly Span[];
   runStart: number;
@@ -89,6 +105,10 @@ export interface RunTimes {
 export function currentRunStart(resumedAt: number | undefined, launchedAt: number | undefined): number | undefined {
   if (resumedAt !== undefined && resumedAt > 0) return resumedAt;
   return launchedAt !== undefined && launchedAt > 0 ? launchedAt : undefined;
+}
+
+export function runStartOrLaunch(resumedAt: number | undefined, startedAt: number): number {
+  return currentRunStart(resumedAt, startedAt) ?? startedAt;
 }
 
 export function stoppedRunEnd(runStart: number, stoppedAt: number, lastChildAt: number | undefined): number {
@@ -146,7 +166,7 @@ export function delegationRuns(launchedAt: number, earlierRuns: readonly Span[] 
   return { start,
     ...(earlierRuns === undefined ? {} : { earlierRuns: earlierRuns.map(([runStart, runEnd]): Span => [fromStart(runStart), Math.max(fromStart(runStart), runEnd)]) }),
     ...(resumed === undefined ? {} : { resumedAt: resumed }),
-    runStart: currentRunStart(resumed, start) ?? start };
+    runStart: runStartOrLaunch(resumed, start) };
 }
 
 export type RunStop = { kind: "ended"; at: number } | { kind: "interrupted"; at: number } | { kind: "woke" } | { kind: "lost" };
@@ -176,7 +196,7 @@ export function childActivity(run: { runStart: number; earlierRuns?: readonly Sp
 }
 
 export function memberRunTimes(member: { start: number; end: number; earlierRuns?: readonly Span[]; resumedAt?: number }, end = member.end): RunTimes {
-  return { earlierRuns: member.earlierRuns, runStart: currentRunStart(member.resumedAt, member.start) ?? member.start, runEnd: end };
+  return { earlierRuns: member.earlierRuns, runStart: runStartOrLaunch(member.resumedAt, member.start), runEnd: end };
 }
 
 export function runSpans(runs: RunTimes): Span[] {

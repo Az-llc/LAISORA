@@ -63,6 +63,17 @@ export function extractProgressEmission(
   };
 }
 
+export function explicitSubagentModel(value: unknown): string | undefined {
+  return typeof value === "string" && value && value !== "inherit" ? value : undefined;
+}
+
+export function readDelegationInput(input: Record<string, unknown>): { subagentType: string | undefined; model: string | undefined; isBackground: boolean } {
+  return {
+    subagentType: typeof input.subagent_type === "string" ? input.subagent_type : undefined,
+    model: explicitSubagentModel(input.model),
+    isBackground: input.run_in_background === true,
+  };
+}
 
 export function extractStage0ToolFields(
   toolName: string,
@@ -74,10 +85,10 @@ export function extractStage0ToolFields(
 
   let delegation: DelegationInfo | undefined;
   if (isAgentTool && input) {
-    const subagentType = typeof input.subagent_type === "string" ? redactAbsolutePaths(input.subagent_type) : undefined;
-    const subagentModel =
-      typeof input.model === "string" && input.model && input.model !== "inherit" ? redactAbsolutePaths(input.model) : undefined;
-    const isBackground = input.run_in_background === true ? true : undefined;
+    const read = readDelegationInput(input);
+    const subagentType = read.subagentType !== undefined ? redactAbsolutePaths(read.subagentType) : undefined;
+    const subagentModel = read.model !== undefined ? redactAbsolutePaths(read.model) : undefined;
+    const isBackground = read.isBackground ? true : undefined;
     let description: string | undefined;
     if (typeof input.description === "string") {
       const trimmed = redactAbsolutePaths(input.description.trim()).slice(0, 200).trim();

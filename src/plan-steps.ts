@@ -2,8 +2,9 @@ import * as l10n from "@vscode/l10n";
 import type { TaskStatus } from "./work-model";
 import type { PlanContext } from "./protocol";
 import type { AgentSpanView, BackgroundTaskSpanView, ConductorModel, ExternalRunCallView, MainModelSpan, PlanBlockStepView, RequestBlockView, RunMeasure, RunPlacement, TimeBucketInterval, TimeBucketView } from "./time-buckets";
-import { measureSpans, memberRunTimes, runSpans, subtractSpans, unionSpans, type Span } from "./spans";
+import { forEachOverlap, measureSpans, memberRunTimes, runSpans, subtractSpans, unionSpans, type Span } from "./spans";
 import { delegationCount } from "./claude-tool-names";
+import { lastIndexAtOrBefore } from "./sorted-search";
 
 export interface PlanNestedMember {
   agent?: AgentSpanView;
@@ -30,6 +31,9 @@ export function planMemberPlacementAt(member: { blockId?: string; stepKey?: stri
   const placed = planRunPlacementAt(member, at) ?? member;
   return { ...(placed.blockId === undefined ? {} : { blockId: placed.blockId }), ...(placed.stepKey === undefined ? {} : { stepKey: placed.stepKey }) };
 }
+
+export const planSamePlace = (a: { blockId?: string; stepKey?: string }, b: { blockId?: string; stepKey?: string }): boolean =>
+  a.blockId === b.blockId && a.stepKey === b.stepKey;
 
 export const planMemberKey = (member: { toolUseId: string; runSliceKey?: string }): string =>
   member.runSliceKey === undefined ? member.toolUseId : `${member.toolUseId}@${member.runSliceKey}`;
@@ -164,14 +168,8 @@ export function splitByConductorModel<T extends { start: number; end: number }>(
     part.intervals.push(interval);
   };
   for (const interval of [...intervals].sort((a, b) => a.start - b.start)) {
-    let low = 0, high = sorted.length;
-    while (low < high) {
-      const middle = (low + high) >>> 1;
-      if (sorted[middle].start <= interval.start) low = middle + 1;
-      else high = middle;
-    }
     let cursor = interval.start;
-    for (let index = low - 1; cursor < interval.end; index++) {
+    for (let index = lastIndexAtOrBefore(sorted, interval.start, (span) => span.start); cursor < interval.end; index++) {
       const end = Math.min(interval.end, sorted[index + 1]?.start ?? Infinity);
       if (end > cursor) put(sorted[index], { ...interval, start: cursor, end });
       cursor = Math.max(cursor, end);
@@ -233,13 +231,7 @@ function lowerBound(sorted: readonly number[], at: number): number {
 }
 
 function routeIndexAt(routes: readonly PlanRoute[], at: number): number {
-  let low = 0, high = routes.length;
-  while (low < high) {
-    const mid = (low + high) >>> 1;
-    if (routes[mid].start <= at) low = mid + 1;
-    else high = mid;
-  }
-  return low - 1;
+  return lastIndexAtOrBefore(routes, at, (route) => route.start);
 }
 
 export function planRowsAt(routes: readonly PlanRoute[], at: number): string[] {
@@ -285,7 +277,7 @@ export function planFrame(view: Pick<TimeBucketView, "blocks" | "agents" | "back
   let leadTail: number | undefined;
   for (const block of view.blocks) {
     const items = planItemsOf(block);
-    const byItem = items.map(item => take(owner => owner.blockId === block.blockId && owner.stepKey === item.key));
+    const byItem = items.map(item => take(owner => planSamePlace(owner, { blockId: block.blockId, stepKey: item.key })));
     const own = take(owner => owner.blockId === block.blockId);
     lead.agents.push(...own.agents);
     lead.bgTasks.push(...own.bgTasks);
@@ -538,16 +530,9 @@ function planConductorWork(view: Pick<TimeBucketView, "intervals" | "subagentOnl
     list.push(interval);
     result.set(row, list);
   };
-  let first = 0;
-  for (const interval of planMainIntervals(view).sort((a, b) => a.start - b.start)) {
-    while (first < routes.length && routes[first].end <= interval.start) first++;
-    for (let i = first; i < routes.length && routes[i].start < interval.end; i++) {
-      const route = routes[i];
-      const start = Math.max(route.start, interval.start), end = Math.min(route.end, interval.end);
-      if (end <= start) continue;
-      for (const row of route.rows) add(row, { bucket: interval.bucket, lane: "main", start, end, ...(route.turnId === undefined ? {} : { turnId: route.turnId }) });
-    }
-  }
+  forEachOverlap(planMainIntervals(view).sort((a, b) => a.start - b.start), routes, (interval, route, start, end) => {
+    for (const row of route.rows) add(row, { bucket: interval.bucket, lane: "main", start, end, ...(route.turnId === undefined ? {} : { turnId: route.turnId }) });
+  });
   return result;
 }
 

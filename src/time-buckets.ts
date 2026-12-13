@@ -9,8 +9,9 @@ import { isExternalRunTool } from "./orchestration-executors";
 import { declaredBackgroundLaunch, delegationCount, isCountedExternalRunCall, isDelegationLaunchTool, isDelegationTool } from "./claude-tool-names";
 import { isFailedToolResult, isRejectedBeforeRun, taskNotificationTerminal } from "./tool-result-signals";
 import { conductorStopTarget } from "./tool-intent";
-import { callLane, unfinishedCallEnd, launchlessRunSpan, moreRuns, childActivity, childRecordEnd, childUsageCounts, closeRun, currentRunStart, delegationRuns, intersectSpans, measureSpans, memberRunTimes, runElapsedMs, runEnd, runSpans, subtractSpans, unionSpans, type CallLane, type ChildTranscriptSpan, type RunStop, type RunTimes, type Span, isChildCall, launchedUnder, launcherOwning, descendantStopAt, resumedRunStop } from "./spans";
+import { callLane, unfinishedCallEnd, launchlessRunSpan, moreRuns, childActivity, childRecordEnd, childUsageCounts, closeRun, runStartOrLaunch, delegationRuns, forEachOverlap, intersectSpans, measureSpans, memberRunTimes, runElapsedMs, runEnd, runSpans, subtractSpans, unionSpans, type CallLane, type ChildTranscriptSpan, type RunStop, type RunTimes, type Span, isChildCall, launchedUnder, launcherOwning, descendantStopAt, resumedRunStop } from "./spans";
 import { capOldest } from "./evict-oldest";
+import { lastIndexAtOrBefore } from "./sorted-search";
 
 export type TimeBucket = "generate" | "tool" | "delegation" | "confirm" | "reply";
 export type TimeLane = CallLane;
@@ -338,13 +339,13 @@ function requestNumberOf(log: KeyedLog<RequestNumberEntry>, turnId: string): str
   return requestNumberRoot(log, `turn:${turnId}`)?.entry.number;
 }
 
+function requestNumberKeys(request: NumberedRequests[number]): string[] {
+  return [`request:${request.requestId}`, ...(request.mergedRequestIds ?? []).map(id => `request:${id}`), ...request.turnIds.map(id => `turn:${id}`)];
+}
+
 function compactRequestNumbers(log: KeyedLog<RequestNumberEntry>, state: TimeBucketState, requests: NumberedRequests): KeyedLog<RequestNumberEntry> {
   const keys = new Set<string>();
-  for (const request of requests) {
-    keys.add(`request:${request.requestId}`);
-    for (const id of request.mergedRequestIds ?? []) keys.add(`request:${id}`);
-    for (const id of request.turnIds) keys.add(`turn:${id}`);
-  }
+  for (const request of requests) for (const key of requestNumberKeys(request)) keys.add(key);
   for (const block of state.blocks) if (block.turnId !== null) keys.add(`turn:${block.turnId}`);
   if (state.openTurn !== undefined) keys.add(`turn:${state.openTurn.turnId}`);
   if (state.planText !== undefined) keys.add(`turn:${state.planText.turnId}`);
@@ -367,8 +368,8 @@ export function attachTimeBucketRequestNumbers(state: TimeBucketState, requests:
   let renumbered = false;
   for (const request of requests) {
     if (seen.has(request)) continue;
-    const target = `request:${request.requestId}`;
-    const keys = [target, ...(request.mergedRequestIds ?? []).map(id => `request:${id}`), ...request.turnIds.map(id => `turn:${id}`)];
+    const keys = requestNumberKeys(request);
+    const target = keys[0];
     for (const key of keys) {
       const cached = keyedGet(requestNumbers, key);
       if (cached?.number === request.number && cached.next === target) continue;
@@ -515,8 +516,7 @@ function applyPlanTask(state: TimeBucketState, intent: TaskIntent, at: number, t
   }
   if (intent.kind === "todo") for (const step of steps) {
     if (present.has(step.key) || step.removed) continue;
-    transitionPlanStep(step, at, step.status, true);
-    step.transitions.push({ at, active: false, order: ++order, settled: true });
+    settlePlanStep(step, at, step.status, true, ++order);
   }
   const blocks = intent.kind === "todo" ? settleEarlierTodoSteps(state.blocks, index, intent.items, at, block.blockId) : [...state.blocks];
   blocks[index] = { ...block, steps, seenSteps: seen, text: planBlockName({ goal: block.goal, steps }) ?? block.text, planDeclaredAt: declaredAt ?? at,
@@ -526,6 +526,11 @@ function applyPlanTask(state: TimeBucketState, intent: TaskIntent, at: number, t
 
 function lastTransitionOrder(steps: readonly PlanBlockStepRecord[]): number {
   return steps.reduce((latest, step) => step.transitions.reduce((maximum, change) => Math.max(maximum, change.order), latest), 0);
+}
+
+function settlePlanStep(step: PlanBlockStepRecord, at: number, status: PlanBlockStepRecord["status"], removed: boolean, order: number): void {
+  transitionPlanStep(step, at, status, removed);
+  step.transitions.push({ at, active: false, order, settled: true });
 }
 
 function settleEarlierTodoSteps(records: readonly RequestBlockRecord[], index: number, items: Extract<TaskIntent, { kind: "todo" }>["items"], at: number,
@@ -543,12 +548,9 @@ function settleEarlierTodoSteps(records: readonly RequestBlockRecord[], index: n
       if (!open(step)) return step;
       const settled: PlanBlockStepRecord = { ...step, transitions: [...step.transitions] };
       const item = listed.get(step.key);
-      if (item?.status === "completed") transitionPlanStep(settled, at, "completed");
-      else {
-        transitionPlanStep(settled, at, settled.status, true);
-        if (item !== undefined) settled.carriedTo = target;
-      }
-      settled.transitions.push({ at, active: false, order: ++order, settled: true });
+      const completed = item?.status === "completed";
+      settlePlanStep(settled, at, completed ? "completed" : settled.status, !completed, ++order);
+      if (!completed && item !== undefined) settled.carriedTo = target;
       return settled;
     });
     return { ...record, steps, text: planBlockName({ goal: record.goal, steps }) ?? record.text };
@@ -599,6 +601,10 @@ function runningBackgroundDelegate(d: DelegationSpan | undefined): boolean {
 function launchedUnderRunningBackground(state: TimeBucketState, parentToolUseId: string | null | undefined): boolean {
   return launchedUnder(parentToolUseId, id => keyedGet(state.delegations, id)?.parentToolUseId ?? state.openTools[id]?.parentToolUseId,
     id => runningBackgroundDelegate(keyedGet(state.delegations, id)));
+}
+
+function closeOpenTurnSpan(spans: TimeBucketState["turnSpans"], openTurn: NonNullable<TimeBucketState["openTurn"]>, ts: number): TimeBucketState["turnSpans"] {
+  return appendItem(spans, { ...openTurn, start: openTurn.startedAt, end: Math.max(openTurn.startedAt, ts) });
 }
 
 function staleOpenCalls(state: TimeBucketState, n: TimeBucketState, ts: number, lanes: readonly TimeLane[]): TimeBucketState {
@@ -660,7 +666,7 @@ function stopLaunchedBy(n: TimeBucketState, launcherToolUseId: string, stopAt: n
 }
 
 function delegationRunStart(d: DelegationSpan): number {
-  return currentRunStart(d.resumedAt, d.startedAt) ?? d.startedAt;
+  return runStartOrLaunch(d.resumedAt, d.startedAt);
 }
 
 function delegationStoppedAt(d: DelegationSpan): number | undefined {
@@ -671,6 +677,10 @@ function delegationResumeStop(state: TimeBucketState, d: DelegationSpan): number
   if (d.rejectedBeforeRun === true) return undefined;
   return resumedRunStop({ background: d.isBackground, backgroundStoppedAt: delegationStoppedAt(d),
     foregroundEndedAt: d.ackEndedAt ?? state.openTools[d.toolUseId]?.staleAt });
+}
+
+function resumableDelegationOfAgent(state: TimeBucketState, agentId: string): DelegationSpan | undefined {
+  return delegationOfAgent(state, agentId, d => delegationResumeStop(state, d) !== undefined);
 }
 
 function afterChildActivity(d: DelegationSpan, at: number, activityStartedAt = at): DelegationSpan {
@@ -887,7 +897,7 @@ export function foldTimeBuckets(state: TimeBucketState, event: NormalizedEvent, 
       state = staleOpenCalls(state, n, Math.min(ts, priorEnd ?? ts), ["main"]);
       state = staleOpenCalls(state, n, ts, ["sub"]);
       if (state.openTurn !== undefined) {
-        n.turnSpans = appendItem(state.turnSpans, { ...state.openTurn, start: state.openTurn.startedAt, end: Math.max(state.openTurn.startedAt, ts) });
+        n.turnSpans = closeOpenTurnSpan(state.turnSpans, state.openTurn, ts);
       }
       const pending = n.blocks.at(-1);
       if (pending?.turnId === null) n.blocks = [...n.blocks.slice(0, -1), { ...pending, turnId: event.turnId }];
@@ -906,7 +916,7 @@ export function foldTimeBuckets(state: TimeBucketState, event: NormalizedEvent, 
       if (ts !== undefined) state = staleOpenCalls(state, touch(), ts, isHistoryEvent(event) ? ["sub"] : ["main", "sub"]);
       if (state.openTurn === undefined || ts === undefined) return next;
       const n = touch();
-      n.turnSpans = appendItem(state.turnSpans, { ...state.openTurn, start: state.openTurn.startedAt, end: Math.max(state.openTurn.startedAt, ts) });
+      n.turnSpans = closeOpenTurnSpan(state.turnSpans, state.openTurn, ts);
       n.openTurn = undefined;
       return n;
     }
@@ -1003,7 +1013,7 @@ export function foldTimeBuckets(state: TimeBucketState, event: NormalizedEvent, 
       }
       if (ts !== undefined && event.resumedAgentId !== undefined && event.isError !== true) {
         const n0 = touch();
-        const hit = delegationOfAgent(n0, event.resumedAgentId, (d) => delegationResumeStop(n0, d) !== undefined);
+        const hit = resumableDelegationOfAgent(n0, event.resumedAgentId);
         if (hit !== undefined) {
           const stop = delegationResumeStop(n0, hit)!;
           const sent = state.openTools[event.toolUseId];
@@ -1269,13 +1279,7 @@ interface SelectedItem { blockIndex: number; key: string }
 
 // The latest turn started at or before `at` in turns sorted by start; callers bound it by its end.
 function turnStartedBy(sortedTurns: readonly TurnSpan[], at: number): TurnSpan | undefined {
-  let low = 0, high = sortedTurns.length;
-  while (low < high) {
-    const mid = (low + high) >>> 1;
-    if (sortedTurns[mid].start <= at) low = mid + 1;
-    else high = mid;
-  }
-  return sortedTurns[low - 1];
+  return sortedTurns[lastIndexAtOrBefore(sortedTurns, at, (turn) => turn.start)];
 }
 
 // The one decision of which PLAN items the conductor is working on: an item is selected when it is put in progress inside a
@@ -1311,13 +1315,7 @@ function responseSelections(records: readonly Pick<RequestBlockRecord, "steps">[
 }
 
 function selectionAt(timeline: readonly { at: number; selected: SelectedItem[] }[], at: number): SelectedItem[] {
-  let low = 0, high = timeline.length;
-  while (low < high) {
-    const mid = (low + high) >>> 1;
-    if (timeline[mid].at <= at) low = mid + 1;
-    else high = mid;
-  }
-  return timeline[low - 1]?.selected ?? [];
+  return timeline[lastIndexAtOrBefore(timeline, at, (entry) => entry.at)]?.selected ?? [];
 }
 
 // Each moment goes whole to every item the conductor put in progress earlier in the same response (or, in the reply wait
@@ -1358,25 +1356,18 @@ export function attributeConductorIntervals(state: TimeBucketState, view: TimeBu
     segments.push({ ...segment, owners });
   }
   const stepsOf = blocks.map(block => new Map((block.steps ?? []).map(step => [step.key, step])));
-  let segmentIndex = 0;
-  for (const interval of view.intervals) {
-    if (interval.lane !== "main" || interval.bucket === "reply") continue;
-    while (segmentIndex < segments.length && segments[segmentIndex].end <= interval.start) segmentIndex++;
-    for (let i = segmentIndex; i < segments.length && segments[i].start < interval.end; i++) {
-      const segment = segments[i];
-      const from = Math.max(interval.start, segment.start), to = Math.min(interval.end, segment.end);
-      if (to <= from) continue;
-      for (const [blockIndex, keys] of segment.owners) {
-        for (const key of keys.length ? keys : [undefined]) {
-          const list = key === undefined ? blocks[blockIndex].conductorIntervals! : stepsOf[blockIndex].get(key)?.conductorIntervals;
-          if (list === undefined) continue;
-          const previous = list.at(-1);
-          if (previous?.bucket === interval.bucket && previous.turnId === segment.turnId && previous.end === from) previous.end = to;
-          else list.push({ bucket: interval.bucket, lane: "main", start: from, end: to, ...(segment.turnId ? { turnId: segment.turnId } : {}) });
-        }
+  const worked = view.intervals.filter(interval => interval.lane === "main" && interval.bucket !== "reply");
+  forEachOverlap(worked, segments, (interval, segment, from, to) => {
+    for (const [blockIndex, keys] of segment.owners) {
+      for (const key of keys.length ? keys : [undefined]) {
+        const list = key === undefined ? blocks[blockIndex].conductorIntervals! : stepsOf[blockIndex].get(key)?.conductorIntervals;
+        if (list === undefined) continue;
+        const previous = list.at(-1);
+        if (previous?.bucket === interval.bucket && previous.turnId === segment.turnId && previous.end === from) previous.end = to;
+        else list.push({ bucket: interval.bucket, lane: "main", start: from, end: to, ...(segment.turnId ? { turnId: segment.turnId } : {}) });
       }
     }
-  }
+  });
   const tail = segments.at(-1);
   if (blocks.at(-1)!.running && view.tail.main !== null && view.lastAt !== null && tail !== undefined) {
     for (const [blockIndex, keys] of tail.owners) {
@@ -1466,13 +1457,20 @@ function foregroundExternalSpans(externalRunCalls: ExternalRunCallView[], backgr
   return foregroundExternalCalls({ externalRunCalls, backgroundTasks }).map((call) => [call.start, call.end] as Span);
 }
 
+function delegatedTimeSpans(view: Pick<TimeBucketView, "agents" | "nestedAgents" | "nestedExternalRuns" | "backgroundTasks" | "externalRunCalls">): Pick<TimeTotalSpans, "subagent" | "nested" | "background" | "foregroundExternal"> {
+  const tasks = (subagent: boolean): Span[] => view.backgroundTasks.filter((t) => t.subagent === subagent).map((t) => [t.start, t.end] as Span);
+  return {
+    subagent: [...view.agents.flatMap((a) => runSpans(memberRunTimes(a))), ...tasks(true)],
+    nested: nestedMemberSpans(view),
+    background: tasks(false),
+    foregroundExternal: foregroundExternalSpans(view.externalRunCalls ?? [], view.backgroundTasks),
+  };
+}
+
 function viewTotals(view: TimeBucketView, whole: Span[], unmeasured: readonly Span[] = []): TimeTotals {
   const main = (bucket: TimeBucketInterval["bucket"]): Span[] => view.intervals.filter((i) => i.lane === "main" && i.bucket === bucket).map((i) => [i.start, i.end] as Span);
   return timeTotals({ generate: main("generate"), tool: main("tool"), toolCalls: view.mainToolCallSpans ?? [], subagentWait: main("delegation"), confirm: main("confirm"),
-    subagent: [...view.agents.flatMap((a) => runSpans(memberRunTimes(a))), ...view.backgroundTasks.filter((t) => t.subagent).map((t) => [t.start, t.end] as Span)],
-    nested: nestedMemberSpans(view),
-    background: view.backgroundTasks.filter((t) => !t.subagent).map((t) => [t.start, t.end] as Span),
-    foregroundExternal: foregroundExternalSpans(view.externalRunCalls ?? [], view.backgroundTasks), unmeasured, whole });
+    ...delegatedTimeSpans(view), unmeasured, whole });
 }
 
 function delegationRoot(delegations: KeyedLog<DelegationSpan>, toolUseId: string, stopAt: (toolUseId: string) => boolean = () => false): { root?: DelegationSpan; stoppedAt?: string } {
@@ -1486,6 +1484,11 @@ function delegationRoot(delegations: KeyedLog<DelegationSpan>, toolUseId: string
     id = d.parentToolUseId;
   }
   return {};
+}
+
+function isClaimableRunning(id: string | undefined, options: { streamOpen?: boolean; liveDelegationAgentIds?: ReadonlySet<string> } | undefined): boolean {
+  const liveIds = options?.liveDelegationAgentIds;
+  return options?.streamOpen !== false && (liveIds === undefined || (id !== undefined && liveIds.has(id)));
 }
 
 export function deriveTimeBuckets(
@@ -1524,12 +1527,13 @@ export function deriveTimeBuckets(
   const delegationList = keyedValues(state.delegations);
   const launcherOf = new Map(delegationList.flatMap(d => d.parentToolUseId === undefined ? [] : [[d.toolUseId, d.parentToolUseId] as const]));
   const failedLaunches = new Set(state.failedLaunches);
+  const callFailed = (t: ToolInterval) => t.isError || failedLaunches.has(t.toolUseId);
   const ownToolCalls = new Map<string, OwnCall[]>();
   const ownCall = (agentId: string, at: number, failed: boolean) => ownToolCalls.set(agentId, [...ownToolCalls.get(agentId) ?? [], { at, failed }]);
   const subToolsByAgent = new Map<string, ToolInterval[]>();
   for (const t of state.subTools) {
     if (t.agentId === undefined) continue;
-    if (t.bookkeeping !== true) ownCall(t.agentId, t.start, t.isError || failedLaunches.has(t.toolUseId));
+    if (t.bookkeeping !== true) ownCall(t.agentId, t.start, callFailed(t));
     const visited = new Set<string>();
     for (let id: string | undefined = t.agentId; id !== undefined && !visited.has(id); id = launcherOf.get(id)) {
       visited.add(id);
@@ -1549,10 +1553,7 @@ export function deriveTimeBuckets(
     const delegation = delegationRuns(d.startedAt, d.earlierRuns, d.resumedAt, child);
     let spanEnd: number | undefined;
     let endSource: AgentSpanView["endSource"];
-    const liveGateIds = options?.liveDelegationAgentIds;
-    const claimableRunning =
-      options?.streamOpen !== false &&
-      (liveGateIds === undefined || (d.transcriptAgentId !== undefined && liveGateIds.has(d.transcriptAgentId)));
+    const claimableRunning = isClaimableRunning(d.transcriptAgentId, options);
     const staleAt = d.ackEndedAt === undefined ? state.openTools[toolUseId]?.staleAt ?? ancestorEnd : undefined;
     let stop: RunStop | undefined;
     const unnotifiedBackground = d.isBackground && d.ackEndedAt !== undefined && d.notifiedEndedAt === undefined && d.woke === undefined;
@@ -1634,11 +1635,8 @@ export function deriveTimeBuckets(
   };
   const backgroundTasks: BackgroundTaskSpanView[] = [];
   const nestedBackground = new Map<string, BackgroundTaskSpanView>();
-  const subagentBackgroundSpans: Span[] = [];
   for (const b of keyedValues(state.backgroundTasks)) {
-    const liveGateIds = options?.liveDelegationAgentIds;
-    const claimableRunning =
-      options?.streamOpen !== false && (liveGateIds === undefined || liveGateIds.has(b.taskId));
+    const claimableRunning = isClaimableRunning(b.taskId, options);
     let bgEnd: number | undefined;
     let endSource: BackgroundTaskSpanView["endSource"];
     if (b.notifiedEndedAt !== undefined) {
@@ -1668,7 +1666,6 @@ export function deriveTimeBuckets(
       continue;
     }
     backgroundTasks.push(span);
-    if (subagent) subagentBackgroundSpans.push([b.startedAt, Math.max(b.startedAt, bgEnd ?? end)]);
   }
   const openCallView = (toolUseId: string, o: TimeBucketState["openTools"][string]): ExternalRunCallView =>
     ({ toolUseId, turnId: o.turnId, description: o.description ?? o.toolName, start: o.at, end: unfinishedCallEnd(o.at, o.staleAt, end), open: o.staleAt === undefined });
@@ -1727,18 +1724,16 @@ export function deriveTimeBuckets(
     .sort((a, b) => a.start - b.start);
   const agentSpans = agents.flatMap((a) => runSpans(memberRunTimes(a)));
   const bgSpans = backgroundTasks.map((t) => [t.start, t.end] as Span);
-  const subagentSpans: Span[] = [...agentSpans, ...subagentBackgroundSpans];
-  const nestedSpans = nestedMemberSpans({ nestedAgents, nestedExternalRuns });
-  const subActiveUnion = unionSpans([...subagentSpans, ...nestedSpans]);
+  const delegatedSpans = delegatedTimeSpans({ agents, nestedAgents, nestedExternalRuns, backgroundTasks, externalRunCalls });
+  const subActiveUnion = unionSpans([...delegatedSpans.subagent, ...delegatedSpans.nested]);
 
   const whole: Span[] = firstAt !== null && lastAt !== null ? [[firstAt, lastAt]] : [];
   const generateSpans = subtractSpans(turnUnion, unionSpans([...callUnion, ...confirmUnion]));
   const mainActiveUnion = unionSpans([...turnUnion, ...callUnion, ...confirmUnion]);
   const activeUnion = unionSpans([...mainActiveUnion, ...subActiveUnion]);
   const mainToolCallSpans = spansOf("tool");
-  const totals = timeTotals({ generate: generateSpans, tool: toolUnion, toolCalls: mainToolCallSpans, subagentWait: subagentWaitUnion, confirm: confirmUnion, subagent: subagentSpans, nested: nestedSpans,
-    background: backgroundTasks.filter((t) => !t.subagent).map((t) => [t.start, t.end] as Span),
-    foregroundExternal: foregroundExternalSpans(externalRunCalls, backgroundTasks), unmeasured: [], whole });
+  const totals = timeTotals({ generate: generateSpans, tool: toolUnion, toolCalls: mainToolCallSpans, subagentWait: subagentWaitUnion, confirm: confirmUnion,
+    ...delegatedSpans, unmeasured: [], whole });
   const subOnlySpans = totals.spans.subOnly;
   const answerSpans = totals.spans.answer;
   const backgroundOnlySpans = totals.spans.backgroundOnly;
@@ -1828,7 +1823,7 @@ export function deriveTimeBuckets(
       ...(workEndedAt === undefined ? {} : { workEndedAt }),
       turnIds,
       toolCount: tools.length + openCalls.filter((open) => open.lane === "main" && launchedHere(open.at)).length,
-      failCount: tools.filter((t) => t.isError || failedLaunches.has(t.toolUseId)).length,
+      failCount: tools.filter(callFailed).length,
       agentCount: delegationCount({ agentCount: blockAgents.length, externalRunCount: countedExternalStarts.filter(launchedHere).length }),
       generateMs: inherited ? null : measureSpans(intersectSpans(generateSpans, bspan)),
       toolMs: tool,
@@ -2072,7 +2067,7 @@ export function resumeVerdict(state: TimeBucketState, to: string, namedToolUseId
   running: (toolUseId: string) => boolean, summary?: string): ResumeVerdict {
   const agentId = keyedGet(state.delegationsByAgent, to) !== undefined ? to
     : namedToolUseId === undefined ? undefined : keyedGet(state.delegations, namedToolUseId)?.transcriptAgentId;
-  const resumed = agentId === undefined ? undefined : delegationOfAgent(state, agentId, d => delegationResumeStop(state, d) !== undefined);
+  const resumed = agentId === undefined ? undefined : resumableDelegationOfAgent(state, agentId);
   if (resumed === undefined || laneRunning(state, running, resumed.toolUseId, agentId)) return { kind: "allow" };
   const numberable = resumeReadsNumber(resumed, "main");
   if (numberable && planItemNumberOf(summary) !== undefined) return numberedLaunchVerdict(state, summary);
@@ -2207,29 +2202,36 @@ function liveRunsAndMeasures(live: AgentSpanView, measured: AgentSpanView): bool
   return live.toolCount > measured.toolCount || live.toolCount === measured.toolCount && (live.open || measured.open);
 }
 
+function overlaySpanViews<T extends { toolUseId: string; blockId?: string; stepKey?: string; end: number; open: boolean; endSource: string }>(
+  measured: readonly T[], live: readonly T[], measuredBase: (measured: T, live: T) => T): T[] {
+  const liveById = new Map(live.map((span) => [span.toolUseId, span]));
+  const spans: T[] = measured.map((m) => {
+    const l = liveById.get(m.toolUseId);
+    if (l === undefined) return m;
+    const attributed = { ...measuredBase(m, l), blockId: l.blockId, stepKey: l.stepKey };
+    if (l.open === m.open) return l.open ? { ...attributed, end: Math.max(m.end, l.end) } : attributed;
+    if (l.open) return { ...attributed, open: true, end: Math.max(m.end, l.end), endSource: "open" };
+    return { ...attributed, open: false, end: l.end, endSource: l.endSource };
+  });
+  for (const l of live) {
+    if (measured.some((m) => m.toolUseId === l.toolUseId)) continue;
+    spans.push(l);
+  }
+  return spans;
+}
+
 function overlayAgentViews(measured: readonly AgentSpanView[], live: readonly AgentSpanView[]): AgentSpanView[] {
-  const liveAgents = new Map(live.map((a) => [a.toolUseId, a]));
-  const agents: AgentSpanView[] = measured.map((a) => {
-    const l = liveAgents.get(a.toolUseId);
-    if (l === undefined) return a;
+  return overlaySpanViews(measured, live, (a, l) => {
     const source = liveRunsAndMeasures(l, a) ? l : a;
     const { runPlacements: _measuredPlacements, runMeasures: _measuredMeasures, earlierRuns: _measuredEarlier, resumedAt: _measuredResumed,
       resumeStarts: _measuredResumeStarts, ...measuredRest } = a;
-    const attributed = { ...measuredRest, blockId: l.blockId, stepKey: l.stepKey,
+    return { ...measuredRest,
       ...(source.resumeStarts === undefined ? {} : { resumeStarts: source.resumeStarts }),
       ...(source.earlierRuns === undefined ? {} : { earlierRuns: source.earlierRuns }), ...(source.resumedAt === undefined ? {} : { resumedAt: source.resumedAt }),
       ...(source.runPlacements === undefined ? {} : { runPlacements: source.runPlacements }),
       ...(source.runMeasures === undefined ? {} : { runMeasures: source.runMeasures }),
       toolCount: source.toolCount, failCount: source.failCount, toolMs: source.toolMs, generateMs: source.generateMs };
-    if (l.open === a.open) return l.open ? { ...attributed, end: Math.max(a.end, l.end) } : attributed;
-    if (l.open) return { ...attributed, open: true, end: Math.max(a.end, l.end), endSource: "open" };
-    return { ...attributed, open: false, end: l.end, endSource: l.endSource };
   });
-  for (const l of live) {
-    if (measured.some((a) => a.toolUseId === l.toolUseId)) continue;
-    agents.push(l);
-  }
-  return agents;
 }
 
 function overlayExternalRunCalls(measured: readonly ExternalRunCallView[], live: readonly ExternalRunCallView[]): ExternalRunCallView[] {
@@ -2243,19 +2245,7 @@ function overlayLiveTimeBucketStateCore(measured: TimeBucketView, live: TimeBuck
   const agents = overlayAgentViews(measured.agents, live.agents);
   const nestedAgents = overlayAgentViews(measured.nestedAgents ?? [], live.nestedAgents ?? []);
   const unknownLaunchers = overlayAgentViews(measured.unknownLaunchers ?? [], live.unknownLaunchers ?? []);
-  const liveBg = new Map(live.backgroundTasks.map((t) => [t.toolUseId, t]));
-  const backgroundTasks: BackgroundTaskSpanView[] = measured.backgroundTasks.map((t) => {
-    const l = liveBg.get(t.toolUseId);
-    if (l === undefined) return t;
-    const attributed = { ...t, blockId: l.blockId, stepKey: l.stepKey };
-    if (l.open === t.open) return l.open ? { ...attributed, end: Math.max(t.end, l.end) } : attributed;
-    if (l.open) return { ...attributed, open: true, end: Math.max(t.end, l.end), endSource: "open" };
-    return { ...attributed, open: false, end: l.end, endSource: l.endSource };
-  });
-  for (const l of live.backgroundTasks) {
-    if (measured.backgroundTasks.some((t) => t.toolUseId === l.toolUseId)) continue;
-    backgroundTasks.push(l);
-  }
+  const backgroundTasks = overlaySpanViews<BackgroundTaskSpanView>(measured.backgroundTasks, live.backgroundTasks, (t) => t);
   const externalRunCalls = overlayExternalRunCalls(measured.externalRunCalls ?? [], live.externalRunCalls ?? []);
   const nestedExternalRuns = overlayExternalRunCalls(measured.nestedExternalRuns ?? [], live.nestedExternalRuns ?? []);
   const mergedSpans: Span[] = [

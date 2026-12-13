@@ -151,14 +151,12 @@ export function elicitationFieldsOf(schema: unknown): ElicitationField[] | undef
   const properties = asObjectRecord(root.properties);
   if (properties === undefined) return undefined;
   const required = new Set(Array.isArray(root.required) ? root.required.filter((r): r is string => typeof r === "string") : []);
-  const entries = Object.entries(properties);
-  if (entries.length > ELICITATION_CONTENT_LIMITS.fields) return undefined;
+  if (!elicitationKeysFit(Object.keys(properties))) return undefined;
   const fields: ElicitationField[] = [];
-  for (const [name, raw] of entries) {
-    if (name.length === 0 || name.length > ELICITATION_CONTENT_LIMITS.keyLength) return undefined;
+  for (const [name, raw] of Object.entries(properties)) {
     const field = fieldOf(name, raw, required.has(name));
     if (field === undefined) return undefined;
-    if ((field.kind === "choice" || field.kind === "choices") && field.options.some((o) => elicitationTextLength(o.value) > ELICITATION_CONTENT_LIMITS.textLength)) return undefined;
+    if ((field.kind === "choice" || field.kind === "choices") && !field.options.every((o) => elicitationTextFits(o.value))) return undefined;
     fields.push(field);
   }
   return fields;
@@ -236,6 +234,14 @@ export function elicitationTextLength(value: string): number {
   return [...value].length;
 }
 
+export function elicitationTextFits(value: string): boolean {
+  return elicitationTextLength(value) <= ELICITATION_CONTENT_LIMITS.textLength;
+}
+
+export function elicitationKeysFit(keys: readonly string[]): boolean {
+  return keys.length <= ELICITATION_CONTENT_LIMITS.fields && keys.every((key) => key.length > 0 && key.length <= ELICITATION_CONTENT_LIMITS.keyLength);
+}
+
 export function elicitationMarkedRequired(field: ElicitationField): boolean {
   return field.required && (field.kind !== "choices" || (field.minItems ?? 0) > 0);
 }
@@ -248,10 +254,14 @@ export function elicitationMaxItems(field: Extract<ElicitationField, { kind: "ch
   return Math.min(field.maxItems ?? ELICITATION_CONTENT_LIMITS.picks, ELICITATION_CONTENT_LIMITS.picks);
 }
 
+function absentOutcome(field: ElicitationField): { issue?: ElicitationIssueKind } {
+  return field.required ? { issue: "required" } : {};
+}
+
 function fieldIssue(field: ElicitationField, value: unknown): { issue?: ElicitationIssueKind; value?: ElicitationValue } {
   switch (field.kind) {
     case "text": {
-      if (value === undefined || value === "") return field.required ? { issue: "required" } : {};
+      if (value === undefined || value === "") return absentOutcome(field);
       if (typeof value !== "string") return { issue: "type" };
       const length = elicitationTextLength(value);
       if ((field.minLength !== undefined && length < field.minLength) || length > elicitationMaxLength(field)) return { issue: "length" };
@@ -260,21 +270,21 @@ function fieldIssue(field: ElicitationField, value: unknown): { issue?: Elicitat
     }
     case "number": {
       const raw = typeof value === "string" ? value.trim() : value;
-      if (raw === undefined || raw === "") return field.required ? { issue: "required" } : {};
+      if (raw === undefined || raw === "") return absentOutcome(field);
       const n = typeof raw === "number" ? raw : typeof raw === "string" ? Number(raw) : Number.NaN;
       if (!Number.isFinite(n) || (field.integer && !Number.isInteger(n))) return { issue: "type" };
       if ((field.minimum !== undefined && n < field.minimum) || (field.maximum !== undefined && n > field.maximum)) return { issue: "range" };
       return { value: n };
     }
     case "boolean":
-      if (value === undefined) return field.required ? { issue: "required" } : {};
+      if (value === undefined) return absentOutcome(field);
       return typeof value === "boolean" ? { value } : { issue: "type" };
     case "choice":
-      if (value === undefined || value === "") return field.required ? { issue: "required" } : {};
+      if (value === undefined || value === "") return absentOutcome(field);
       if (typeof value !== "string") return { issue: "type" };
       return field.options.some((o) => o.value === value) ? { value } : { issue: "option" };
     case "choices": {
-      if (value === undefined) return field.required ? { issue: "required" } : {};
+      if (value === undefined) return absentOutcome(field);
       if (!Array.isArray(value) || !value.every((v) => typeof v === "string")) return { issue: "type" };
       const picked = [...new Set(value as string[])];
       if (!picked.every((v) => field.options.some((o) => o.value === v))) return { issue: "option" };

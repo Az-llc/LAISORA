@@ -1,5 +1,5 @@
 import { isComposingKey } from "./composing";
-import { handleSegmentedArrow } from "./segmented-keys";
+import { handleSegmentedArrow, setRovingState } from "./segmented-keys";
 import { fieldLeaveCommits, settleFieldEdit, type FieldEdit, type FieldReply } from "./field-edit";
 import { CLOSE_GLYPH } from "./close-button";
 import { appearanceSectionTitle, createAccentSettings } from "./accent-settings";
@@ -11,7 +11,7 @@ import { DISPLAY_NAME_MAX, displayNameLength, normalizeDisplayName } from "../di
 import { normalizeSystemAppExtension } from "../file-link-open-mode";
 import { EVENT_LIMIT_DEFAULT, EVENT_LIMIT_MIN, EVENT_LIMIT_MAX, isEventLimit } from "../event-limits";
 import { TRANSCRIPT_RETENTION_DAYS_MIN, isTranscriptRetentionDays, type TranscriptRetentionFallback } from "../transcript-retention";
-import { EXECUTORS, EXTERNAL_EXECUTORS, DEFAULT_EXECUTOR, canonicalExecutorEfforts, claudeModelIdLabel, EXTERNAL_TIMEOUT_MAX_MINUTES, EXTERNAL_TIMEOUT_MIN_MINUTES, executorModelList, executorServesRole, modelSelectionState, isExecutorId, isExternalExecutorId, rowEfforts, rowComplete, type ExecutorId, type ExecutorRow, type ExternalModels } from "../orchestration-executors";
+import { EXECUTORS, EXTERNAL_EXECUTORS, DEFAULT_EXECUTOR, canonicalExecutorEfforts, claudeModelIdLabel, EXTERNAL_TIMEOUT_MAX_MINUTES, EXTERNAL_TIMEOUT_MIN_MINUTES, executorModelList, executorServesRole, modelSelectionState, isExecutorId, isExternalExecutorId, rowEfforts, rowComplete, PROBE_REASON, type ExecutorId, type ExecutorRow, type ExternalModels } from "../orchestration-executors";
 import { findModelRow, modelListStatusText, modelsLoadingText, shortModelDisplayName } from "../model-display-name";
 import { resolveOrchestrationCacheTtl, emptyOrchestrationRole, externalExecutorName, isExternalModel, isExternalTimeout, isRoleName, orchestrationVariants, orchestrationExternalTargets, ROSTER_ROWS_MAX } from "../orchestration-roster";
 import { type OrchestrationSettingRow, type RecommendedRosterChange } from "../orchestration-roster";
@@ -19,9 +19,10 @@ import * as l10n from "@vscode/l10n";
 import { uiLocale } from "./l10n";
 import { formatBytes as formatByteCount, formatElapsed, MIGRATION_CATEGORIES, MIGRATION_OPERATIONS, migrationCategoryTitle, migrationProgressView, type MigrationCategory, type MigrationOperation, type MigrationProgress, type MigrationProgressView } from "../migration-categories";
 import { CACHE_EXPIRY_LEAD_MS, CACHE_EXPIRY_MIN_TOTAL_TOKENS } from "../handoff-auto";
-import { CLAUDE_MODEL_PRICES, PROMPT_CACHE_PRICES_CHECKED_ON, PROMPT_CACHE_WRITE_MULTIPLIER, type TokenPrices } from "../claude-prices";
+import { CLAUDE_MODEL_PRICES, PROMPT_CACHE_PRICES_CHECKED_ON, PROMPT_CACHE_WRITE_MULTIPLIER, type CacheTtl, type TokenPrices } from "../claude-prices";
 import {
   FILE_LINK_BOOLEAN_SETTINGS,
+  HANDOFF_AUTO_BOOLEAN_SETTINGS,
   HANDOFF_AUTO_PERCENT_MAX,
   HANDOFF_AUTO_PERCENT_MIN,
   HANDOFF_AUTO_TOKENS_MIN,
@@ -45,8 +46,9 @@ import {
   type SettingWriteFailureAction,
 } from "../protocol";
 import { buttonElement, element, labelledElement, labellingElement, liveStatus, textInput } from "./element";
+import { FAILURE_GLYPH } from "./marks";
 import type { ReplyShapeState } from "../reply-shape";
-import { capNameInput, row, rowNote, section, select, settingsButton, switchButton } from "./settings-rows";
+import { capNameInput, renderSwitch, row, rowNote, section, sectionParts, select, settingsButton, switchButton } from "./settings-rows";
 import { createWorkStageCastSettings } from "./work-stage-cast-settings";
 
 declare function acquireVsCodeApi(): { postMessage(message: SettingsPageToHost): void; getState(): { category?: string } | undefined; setState(state: { category: string }): void };
@@ -96,6 +98,9 @@ const settingsTocList = element("ol", "settings-toc-list");
 settingsToc.append(element("div", "l-label settings-toc-label", l10n.t("On this page")), settingsTocList);
 let settingsTocSections: Array<{ heading: HTMLElement; link: HTMLButtonElement }> = [];
 const settingsBetaMark = (): HTMLElement => element("span", "settings-beta", l10n.t("Beta"));
+const settingsCategoryTitle = (category: { title: string; beta?: true }): Array<string | HTMLElement> =>
+  category.beta ? [category.title, " ", settingsBetaMark()] : [category.title];
+const modelListUnavailableText = (): string => l10n.t("model list unavailable — type a model ID");
 const settingsCategoryList: ReadonlyArray<{ key: string; title: string; beta?: true }> = [
   { key: "general", title: l10n.t("General") },
   { key: "files", title: l10n.t("File links") },
@@ -109,8 +114,8 @@ const settingsCategories = settingsCategoryList.map((category, index) => {
   button.id = `settings-nav-${category.key}`;
   const number = element("span", "settings-tab-number", String(index + 1).padStart(2, "0"));
   number.setAttribute("aria-hidden", "true");
-  const label = element("span", "settings-tab-label", category.title);
-  if (category.beta) label.append(" ", settingsBetaMark());
+  const label = element("span", "settings-tab-label");
+  label.append(...settingsCategoryTitle(category));
   button.append(number, label);
   const panel = element("div", "settings-category");
   panel.id = `settings-category-${category.key}`;
@@ -130,7 +135,7 @@ function activateSettingsCategory(requested: string): void {
     category.panel.hidden = !active;
     if (active) category.button.setAttribute("aria-current", "page");
     else category.button.removeAttribute("aria-current");
-    if (active) settingsPageTitle.replaceChildren(category.title, ...category.beta ? [" ", settingsBetaMark()] : []);
+    if (active) settingsPageTitle.replaceChildren(...settingsCategoryTitle(category));
   }
   if (shown) vscode.setState({ category: key });
   renderSettingsToc();
@@ -228,6 +233,7 @@ function displayNamePreview(rowDescriptionId: string): HTMLElement {
   const caption = labellingElement(preview, "div", "l-label settings-preview-caption", l10n.t("Where it appears"), "setting-display-name-preview");
   const decision = l10n.t("Should it also mark todos hidden by the current filter?");
   const check = l10n.t("Check the footer buttons in the app");
+  const place = (label: string): HTMLElement => element("div", "l-label settings-preview-place", label);
   const conversation = element("div", "panel-conv");
   const user = element("div", "block user", l10n.t("Add a Mark all done button to the footer."));
   user.prepend(turnLabel(bindUserLabel(element("span", ""))));
@@ -240,12 +246,12 @@ function displayNamePreview(rowDescriptionId: string): HTMLElement {
   assistant.append(turnLabel(element("span", "", "Claude")), card("decide", decision), card("check", check));
   conversation.append(user, assistant);
   const chat = element("div", "settings-preview-chat");
-  chat.append(element("div", "l-label settings-preview-place", l10n.t("Chat")), conversation);
+  chat.append(place(l10n.t("Chat")), conversation);
   const markdown = element("div", "settings-preview-export");
   const markdownHeading = element("span", "settings-preview-md-name");
   const markdownLine = element("pre", "settings-preview-md");
   markdownLine.append(element("span", "settings-preview-md-mark", "## "), markdownHeading);
-  markdown.append(element("div", "l-label settings-preview-place", l10n.t("Markdown export")), markdownLine);
+  markdown.append(place(l10n.t("Markdown export")), markdownLine);
   const left = element("div", "settings-preview-left");
   left.append(chat, markdown);
   const items: YouItem[] = [
@@ -254,7 +260,7 @@ function displayNamePreview(rowDescriptionId: string): HTMLElement {
   ];
   const youList = new YouList({ get: () => items, subscribe: () => () => {} }, () => {});
   const youColumn = element("div", "settings-preview-you");
-  youColumn.append(element("div", "l-label settings-preview-place", l10n.t("YOU column")), youList.element);
+  youColumn.append(place(l10n.t("YOU column")), youList.element);
   const description = element("p", "l-visually-hidden", l10n.t("A non-interactive sample."));
   description.id = "setting-display-name-preview-description";
   preview.setAttribute("aria-describedby", `${rowDescriptionId} ${description.id}`);
@@ -455,6 +461,12 @@ const handoffAutoTexts: Record<HandoffAutoSettingName, HTMLElement> = {
   closeSourceTab: row(handoffAutoCard, l10n.t("Close the previous conversation's tab after a handoff"), l10n.t("When a handoff completes, manual or automatic, close the previous conversation's tab. It stays open when its message box holds unsent text or attachments, a turn is running or a message waits to be sent, background work (agents, commands, external runs) is running, or the handoff fails or is cancelled. Open it again from the handoff card or the history."), handoffAutoControls.closeSourceTab),
 };
 handoffAutoControls.percent.parentElement?.appendChild(element("span", "settings-input-unit", "%"));
+function bindAddControl(button: HTMLButtonElement, input: HTMLInputElement, add: () => void): void {
+  button.addEventListener("click", add);
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") { event.preventDefault(); add(); }
+  });
+}
 function settingGroup<N extends string, V>(controls: Record<N, { disabled: boolean }>, isValue: (setting: N, value: V) => boolean,
   loaded: () => boolean, send: (requestId: number, setting: N, value: V) => void) {
   const pending = Object.fromEntries(Object.keys(controls).map((name) => [name, null])) as Record<N, number | null>;
@@ -467,9 +479,7 @@ function settingGroup<N extends string, V>(controls: Record<N, { disabled: boole
         if (control instanceof HTMLInputElement) control.reportValidity();
         return "invalid";
       }
-      const requestId = nextRequestId();
-      pending[setting] = requestId;
-      controls[setting].disabled = true;
+      const requestId = beginPendingRequest(pending, setting, controls[setting]);
       send(requestId, setting, value);
       return requestId;
     },
@@ -487,29 +497,24 @@ function renderHandoffAuto(state: SettingsState): void {
   handoffAutoGroup.settle(state.replyTo);
   if (settings === undefined) return;
   const { enabled, mode, percent, tokens, cacheExpiryEnabled, continueWork, closingSummary, closeSourceTab } = handoffAutoControls;
-  enabled.setAttribute("aria-checked", String(settings.enabled));
-  enabled.disabled = pendingHandoffAuto.enabled !== null;
+  renderSwitch(enabled, settings.enabled, pendingHandoffAuto.enabled !== null);
   mode.querySelector(".settings-option-unknown")?.remove();
   if (pendingHandoffAuto.mode === null) mode.value = settings.mode;
   mode.disabled = pendingHandoffAuto.mode !== null || !settings.enabled;
-  showEditedField(handoffPercentField, String(settings.percent), state);
-  percent.disabled = pendingHandoffAuto.percent !== null || !settings.enabled || settings.mode !== "ratio";
-  showEditedField(handoffTokensField, String(settings.tokens), state);
-  tokens.disabled = pendingHandoffAuto.tokens !== null || !settings.enabled || settings.mode !== "tokens";
-  cacheExpiryEnabled.setAttribute("aria-checked", String(settings.cacheExpiryEnabled));
-  cacheExpiryEnabled.disabled = pendingHandoffAuto.cacheExpiryEnabled !== null;
-  continueWork.setAttribute("aria-checked", String(settings.continueWork));
-  continueWork.disabled = pendingHandoffAuto.continueWork !== null || !settings.enabled;
-  closingSummary.setAttribute("aria-checked", String(settings.closingSummary));
-  closingSummary.disabled = pendingHandoffAuto.closingSummary !== null || !handoffContinuesWork(settings);
-  closeSourceTab.setAttribute("aria-checked", String(settings.closeSourceTab));
-  closeSourceTab.disabled = pendingHandoffAuto.closeSourceTab !== null;
+  const showModeField = (field: typeof handoffPercentField, input: HTMLInputElement, value: number, pendingId: number | null, activeMode: typeof settings.mode): void => {
+    showEditedField(field, String(value), state);
+    input.disabled = pendingId !== null || !settings.enabled || settings.mode !== activeMode;
+  };
+  showModeField(handoffPercentField, percent, settings.percent, pendingHandoffAuto.percent, "ratio");
+  showModeField(handoffTokensField, tokens, settings.tokens, pendingHandoffAuto.tokens, "tokens");
+  renderSwitch(cacheExpiryEnabled, settings.cacheExpiryEnabled, pendingHandoffAuto.cacheExpiryEnabled !== null);
+  renderSwitch(continueWork, settings.continueWork, pendingHandoffAuto.continueWork !== null || !settings.enabled);
+  renderSwitch(closingSummary, settings.closingSummary, pendingHandoffAuto.closingSummary !== null || !handoffContinuesWork(settings));
+  renderSwitch(closeSourceTab, settings.closeSourceTab, pendingHandoffAuto.closeSourceTab !== null);
 }
-handoffAutoControls.enabled.addEventListener("click", () => requestHandoffAutoSetting("enabled", current?.handoffAuto?.enabled !== true));
-handoffAutoControls.cacheExpiryEnabled.addEventListener("click", () => requestHandoffAutoSetting("cacheExpiryEnabled", current?.handoffAuto?.cacheExpiryEnabled !== true));
-handoffAutoControls.continueWork.addEventListener("click", () => requestHandoffAutoSetting("continueWork", current?.handoffAuto?.continueWork !== true));
-handoffAutoControls.closingSummary.addEventListener("click", () => requestHandoffAutoSetting("closingSummary", current?.handoffAuto?.closingSummary !== true));
-handoffAutoControls.closeSourceTab.addEventListener("click", () => requestHandoffAutoSetting("closeSourceTab", current?.handoffAuto?.closeSourceTab !== true));
+for (const key of HANDOFF_AUTO_BOOLEAN_SETTINGS) {
+  handoffAutoControls[key].addEventListener("click", () => requestHandoffAutoSetting(key, current?.handoffAuto?.[key] !== true));
+}
 handoffAutoControls.mode.addEventListener("change", () => requestHandoffAutoSetting("mode", handoffAutoControls.mode.value));
 const handoffPercentField = editedField(handoffAutoControls.percent, () => requestHandoffAutoSetting("percent", handoffAutoControls.percent.valueAsNumber));
 const handoffTokensField = editedField(handoffAutoControls.tokens, () => requestHandoffAutoSetting("tokens", handoffAutoControls.tokens.valueAsNumber));
@@ -538,8 +543,7 @@ function renderWaitNotify(state: SettingsState): void {
   if (settings === undefined) return;
   const { enabled, minutes } = waitNotifyControls;
   const telemetryOff = state.waitNotifyTelemetryOff === true;
-  enabled.setAttribute("aria-checked", String(settings.enabled));
-  enabled.disabled = pendingWaitNotify.enabled !== null || telemetryOff;
+  renderSwitch(enabled, settings.enabled, pendingWaitNotify.enabled !== null || telemetryOff);
   showEditedField(waitNotifyMinutesField, String(settings.minutes), state);
   minutes.disabled = pendingWaitNotify.minutes !== null || !settings.enabled;
   waitNotifyTelemetryHint.hidden = !telemetryOff;
@@ -588,9 +592,7 @@ function renderInitialModel(state: SettingsState): void {
 }
 initialModelSelect.addEventListener("change", () => {
   if (pendingInitialModel !== null) return;
-  pendingInitialModel = nextRequestId();
-  initialModelSelect.disabled = true;
-  post({ type: "setInitialModel", requestId: pendingInitialModel, model: initialModelSelect.value });
+  pendingInitialModel = postDisabling(initialModelSelect, (requestId) => ({ type: "setInitialModel", requestId, model: initialModelSelect.value }));
 });
 
 const restoreSwitch = switchButton("setting-restore-tabs");
@@ -610,9 +612,7 @@ const eventLimitField = editedField(eventLimitInput, () => {
     eventLimitInput.reportValidity();
     return "invalid";
   }
-  pendingEventLimit = nextRequestId();
-  eventLimitInput.disabled = true;
-  post({ type: "setEventLimit", requestId: pendingEventLimit, value });
+  pendingEventLimit = postDisabling(eventLimitInput, (requestId) => ({ type: "setEventLimit", requestId, value }));
   return pendingEventLimit;
 });
 const retentionDaysInput = numberInput("setting-transcript-retention-days", TRANSCRIPT_RETENTION_DAYS_MIN, undefined, "1", false);
@@ -631,9 +631,7 @@ const retentionDaysField = editedField(retentionDaysInput, () => {
     retentionDaysInput.reportValidity();
     return "invalid";
   }
-  pendingRetentionDays = nextRequestId();
-  retentionDaysInput.disabled = true;
-  post({ type: "setTranscriptRetentionDays", requestId: pendingRetentionDays, value });
+  pendingRetentionDays = postDisabling(retentionDaysInput, (requestId) => ({ type: "setTranscriptRetentionDays", requestId, value }));
   return pendingRetentionDays;
 });
 
@@ -684,16 +682,13 @@ function renderWelcomeSettings(state: SettingsState): void {
   for (const setting of Object.keys(welcomeSwitches) as WelcomeSetting[]) {
     if (pendingWelcome[setting] === state.replyTo) pendingWelcome[setting] = null;
     if (state.welcome === undefined) continue;
-    welcomeSwitches[setting].setAttribute("aria-checked", String(state.welcome[setting]));
-    welcomeSwitches[setting].disabled = pendingWelcome[setting] !== null;
+    renderSwitch(welcomeSwitches[setting], state.welcome[setting], pendingWelcome[setting] !== null);
   }
 }
 for (const setting of Object.keys(welcomeSwitches) as WelcomeSetting[]) {
   welcomeSwitches[setting].addEventListener("click", () => {
     if (current?.welcome === undefined || pendingWelcome[setting] !== null) return;
-    const requestId = nextRequestId();
-    pendingWelcome[setting] = requestId;
-    welcomeSwitches[setting].disabled = true;
+    const requestId = beginPendingRequest(pendingWelcome, setting, welcomeSwitches[setting]);
     post({ type: "setWelcomeSetting", requestId, setting, enabled: !current.welcome[setting] });
   });
 }
@@ -727,6 +722,7 @@ const fileLinkCard = section(fileCategory, l10n.t("File links"));
 const fileLinkSwitches: Record<FileLinkBooleanSetting, HTMLButtonElement> = {
   fileLinkInstruction: switchButton("setting-file-link-instruction"),
   planInstruction: switchButton("setting-plan-instruction"),
+  termInstruction: switchButton("setting-term-instruction"),
   closingSummary: switchButton("setting-closing-summary"),
   chromeIntegration: chromeIntegrationSwitch,
   mcpElicitation: mcpElicitationSwitch,
@@ -747,6 +743,12 @@ row(
   l10n.t("Ask Claude to show plans, decisions and checks"),
   l10n.t("Applies to conversations started or resumed afterwards. Running conversations are not changed, because changing the system prompt mid-conversation invalidates the prompt cache and the next reply would resend the whole conversation."),
   fileLinkSwitches.planInstruction
+);
+row(
+  fileLinkCard,
+  l10n.t("Developer terms instruction"),
+  l10n.t("Tells Claude to use the terms developers actually use in replies, instead of coined words, everyday-word paraphrases or literal translations. Applies to conversations started or resumed afterwards."),
+  fileLinkSwitches.termInstruction
 );
 row(
   fileLinkCard,
@@ -818,10 +820,7 @@ function addSystemAppExtension(): void {
   extensionInput.value = "";
   writeSystemAppExtensions([...new Set([...current.openWithSystemApp, extension])]);
 }
-extensionAdd.addEventListener("click", addSystemAppExtension);
-extensionInput.addEventListener("keydown", (event) => {
-  if (event.key === "Enter") { event.preventDefault(); addSystemAppExtension(); }
-});
+bindAddControl(extensionAdd, extensionInput, addSystemAppExtension);
 function renderSystemAppExtensions(state: SettingsState): void {
   if (pendingExtensions === state.replyTo) pendingExtensions = null;
   extensionInput.disabled = extensionAdd.disabled = pendingExtensions !== null;
@@ -957,6 +956,7 @@ const rosterPricePanel = element("div", "settings-recommend settings-price-table
 rosterPricePanel.id = "setting-roster-prices";
 rosterPricePanel.hidden = true;
 rosterCategory.append(rosterCacheNote, rosterPricePanel, rosterRows);
+const CACHE_TTL_LABELS: Readonly<Record<CacheTtl, string>> = { "5m": l10n.t("5 min"), "1h": l10n.t("1 hour") };
 const tokenCount = (value: number) => new Intl.NumberFormat(uiLocale(), { notation: "compact" }).format(value);
 const priceNumber = (value: number) => value.toLocaleString("en-US", { minimumFractionDigits: Number.isInteger(value) ? 0 : 2, maximumFractionDigits: 4 });
 function renderRosterPrices(state: SettingsState): void {
@@ -968,7 +968,7 @@ function renderRosterPrices(state: SettingsState): void {
   const table = element("table", "settings-recommend-table");
   const heading = labellingElement(table, "div", "l-label", l10n.t("Prices of the models in the roster (USD per 1M tokens)"), "setting-roster-prices-heading");
   const head = element("tr", "");
-  const headers: Array<[string, string?]> = [["Model"], [l10n.t("Input")], [l10n.t("Write"), l10n.t("5 min")], [l10n.t("Write"), l10n.t("1 hour")], [l10n.t("Read")], [l10n.t("Output")]];
+  const headers: Array<[string, string?]> = [["Model"], [l10n.t("Input")], [l10n.t("Write"), CACHE_TTL_LABELS["5m"]], [l10n.t("Write"), CACHE_TTL_LABELS["1h"]], [l10n.t("Read")], [l10n.t("Output")]];
   headers.forEach(([title, sub], column) => {
     const cell = element("th", column ? "settings-price-number" : "", title);
     cell.scope = "col";
@@ -1040,10 +1040,8 @@ const instructionTokens = element("p", "settings-muted");
 instructionTokens.id = "setting-conductor-tokens";
 instructionDetails.append(element("summary", "", l10n.t("Review what the conductor receives")), element("p", "settings-muted", l10n.t("Changes apply at the next normal connection start.")), instructionTokens, instructionPreview);
 rosterCategory.append(policyCard, instructionDetails);
-const externalBlock = element("section", "settings-section settings-environment");
+const { wrap: externalBlock, heading: externalHeading, card: detectionCard } = sectionParts(l10n.t("Installed CLIs"), "external-clis-heading", "settings-section settings-environment");
 externalBlock.id = "orchestration-environment";
-const externalHeading = labellingElement(externalBlock, "h2", "settings-section-title", l10n.t("Installed CLIs"), "external-clis-heading");
-const detectionCard = element("div", "settings-card");
 const detectionHeader = element("div", "settings-detection-header");
 const externalRecheck = settingsButton("settings-segment", l10n.t("Re-check"), "setting-recheck-external");
 externalRecheck.addEventListener("click", () => post({ type: "recheckExternalExecutors" }));
@@ -1083,10 +1081,10 @@ const externalTimeoutField = editedField(externalTimeout, () => {
 });
 
 function settingsProbeReason(reason: string): string {
-  if (reason === "timeout") return l10n.t("no response");
-  if (reason === "empty-output") return l10n.t("no output");
-  if (reason.startsWith("exit:")) return l10n.t("exit code {0}", reason.slice(5));
-  return l10n.t("cannot start ({0})", reason.slice("spawn-error:".length));
+  if (reason === PROBE_REASON.timeout) return l10n.t("no response");
+  if (reason === PROBE_REASON.emptyOutput) return l10n.t("no output");
+  if (reason.startsWith(PROBE_REASON.exitPrefix)) return l10n.t("exit code {0}", reason.slice(PROBE_REASON.exitPrefix.length));
+  return l10n.t("cannot start ({0})", reason.slice(PROBE_REASON.spawnErrorPrefix.length));
 }
 function renderExternal(state: SettingsState): void {
   for (const { executor, badge, description, modelNote } of detectionControls) {
@@ -1164,9 +1162,9 @@ function renderPolicyDefaults(state: SettingsState): void {
   policyDefaultsButton.disabled = !state.orchestrationEnabled || pendingOrchestration !== null || policyInput.value === state.conductorPolicyDefault;
 }
 let previewRequest = 0;
-function renderInstructionPreview(state: SettingsState): void {
-  instructionPreview.textContent = state.conductorPreview?.text ?? "";
-  instructionTokens.textContent = l10n.t("≈ {0} tokens", state.conductorPreview?.tokens ?? 0);
+function renderInstructionPreview(preview: { text: string; tokens: number } | undefined): void {
+  instructionPreview.textContent = preview?.text ?? "";
+  instructionTokens.textContent = l10n.t("≈ {0} tokens", preview?.tokens ?? 0);
 }
 function requestInstructionPreview(): void {
   previewRequest = nextRequestId();
@@ -1179,8 +1177,7 @@ function renderOrchestration(state: SettingsState): void {
   for (const role of settingsRosterDrafts.keys()) {
     if (!state.orchestrationEnabled || !state.orchestrationAgents.some((entry) => entry.role === role)) settingsRosterDrafts.delete(role);
   }
-  orchestrationSwitch.disabled = false;
-  orchestrationSwitch.setAttribute("aria-checked", String(state.orchestrationEnabled));
+  renderSwitch(orchestrationSwitch, state.orchestrationEnabled, false);
   const focus = settingsRosterFocus ?? orchestrationFocus();
   const focusSelection = selectionOf(document.activeElement);
   const seenRosterFields = new Set<string>();
@@ -1234,15 +1231,14 @@ function renderOrchestration(state: SettingsState): void {
     const cacheTtl = resolveOrchestrationCacheTtl(entry);
     const cacheDisabled = controlsDisabled || !entry.rows.some(usesClaudeUsage);
     const cacheOptions: Array<[NonNullable<OrchestrationSettingRow["cacheTtl"]>, string]> = [
-      ["5m", l10n.t("5 min")],
-      ["1h", l10n.t("1 hour")],
+      ["5m", CACHE_TTL_LABELS["5m"]],
+      ["1h", CACHE_TTL_LABELS["1h"]],
     ];
     const cacheRadios = cacheOptions.map(([value, text]) => {
       const radio = buttonElement("settings-segment", text);
       radio.id = `roster-${index}-cache-ttl-${value}`;
       radio.setAttribute("role", "radio");
-      radio.setAttribute("aria-checked", String(value === cacheTtl));
-      radio.tabIndex = value === cacheTtl ? 0 : -1;
+      setRovingState(radio, "aria-checked", value === cacheTtl);
       radio.disabled = cacheDisabled;
       radio.addEventListener("click", () => {
         if (!cacheDisabled && pendingOrchestration === null && value !== cacheTtl) update({ cacheTtl: value });
@@ -1318,7 +1314,7 @@ function renderOrchestration(state: SettingsState): void {
           group.firstElementChild?.setAttribute("disabled", "");
         } else if (choices) {
           for (const choice of choices) option(choice.model, choice.label ?? choice.model);
-        } else option("", l10n.t("model list unavailable — type a model ID"));
+        } else option("", modelListUnavailableText());
         if (!group.disabled && candidate.id === executorRow.executor && executorRow.model && !choices?.some((choice) => choice.model === executorRow.model)) {
           option(executorRow.model, executorRow.model + l10n.t(" (not in list)"));
         }
@@ -1358,7 +1354,7 @@ function renderOrchestration(state: SettingsState): void {
           return input.reportValidity() ? updateRow({ model: input.value, efforts: [] }) : "invalid";
         }, (next, text) => commitGoneModelEdit(next, entry.role, executorRow.executor, savedModel, text));
         modelField.append(settingsHiddenLabel(input, `${definition.displayName} Model`), input,
-          element("span", "settings-muted", l10n.t("model list unavailable — type a model ID")));
+          element("span", "settings-muted", modelListUnavailableText()));
       }
       matrix.appendChild(modelField);
       const supported = rowEfforts(executorRow, state.externalModels);
@@ -1426,7 +1422,7 @@ function renderOrchestration(state: SettingsState): void {
   renderPolicyCounter(policyInput.value, state.conductorPolicyDefault);
   renderPolicyDefaults(state);
   previewRequest = 0;
-  renderInstructionPreview(state);
+  renderInstructionPreview(state.conductorPreview);
   if (fieldEditOf(policyField).dirty) requestInstructionPreview();
   renderExternal(state);
   lockOrchestration();
@@ -1492,10 +1488,7 @@ function addRole(): void {
   roleError.textContent = "";
   writeRoster([...current.orchestrationAgents, emptyOrchestrationRole(role)]);
 }
-addButton.addEventListener("click", addRole);
-roleInput.addEventListener("keydown", (event) => {
-  if (event.key === "Enter") { event.preventDefault(); addRole(); }
-});
+bindAddControl(addButton, roleInput, addRole);
 defaultsButton.addEventListener("click", () => { if (current) { const defaults = current.orchestrationDefaults; writeRoster(current.orchestrationAgents.filter((entry) => defaults.some((role) => role.role === entry.role))); } });
 policyDefaultsButton.addEventListener("click", () => { if (current) writeOrchestration("conductorPolicy", current.conductorPolicyDefault); });
 const policyField = editedField(policyInput, () => writeOrchestration("conductorPolicy", policyInput.value));
@@ -1509,11 +1502,24 @@ generalCategory.appendChild(footer);
 let current: SettingsState | null = null;
 let requestSerial = 0;
 const nextRequestId = (): number => ++requestSerial;
+function beginPendingRequest<K extends string>(table: Record<K, number | null>, key: K, control: { disabled: boolean }): number {
+  const requestId = nextRequestId();
+  table[key] = requestId;
+  control.disabled = true;
+  return requestId;
+}
+function postDisabling(control: { disabled: boolean }, message: (requestId: number) => SettingsPageToHost): number {
+  const requestId = nextRequestId();
+  control.disabled = true;
+  post(message(requestId));
+  return requestId;
+}
 const pending: { autoContinue: number | null; restore: number | null; apiKey: number | null; guard: number | null; memoryBlockProjectType: number | null; todo: number | null; workStage: number | null; editSummary: number | null; replyFigures: number | null; replyShape: number | null; remoteControlCard: number | null; improvementMenu: number | null } = { autoContinue: null, restore: null, apiKey: null, guard: null, memoryBlockProjectType: null, todo: null, workStage: null, editSummary: null, replyFigures: null, replyShape: null, remoteControlCard: null, improvementMenu: null };
 const pendingAutoUpdate = new Map<ExecutorId, number>();
 const pendingFileLink: Record<FileLinkBooleanSetting, number | null> = {
   fileLinkInstruction: null,
   planInstruction: null,
+  termInstruction: null,
   closingSummary: null,
   chromeIntegration: null,
   mcpElicitation: null,
@@ -1576,7 +1582,7 @@ function post(message: SettingsPageToHost): void {
 function settingErrorNote(text: string, action: SettingWriteFailureAction): HTMLElement {
   const note = element("div", "settings-row-note settings-row-error");
   note.setAttribute("role", "alert");
-  const mark = element("span", "settings-row-error-mark", "✗");
+  const mark = element("span", "settings-row-error-mark", FAILURE_GLYPH);
   mark.setAttribute("aria-hidden", "true");
   const button = buttonElement("settings-link settings-row-error-action",
     action === "reloadWindow" ? l10n.t("Reload window") : l10n.t("Open settings.json"));
@@ -1585,25 +1591,25 @@ function settingErrorNote(text: string, action: SettingWriteFailureAction): HTML
   return note;
 }
 
-function renderRowError(anchor: HTMLElement, failure: SettingWriteFailure | undefined): void {
+function replaceErrorNote(anchor: HTMLElement, note: HTMLElement | undefined): void {
   rowErrors.get(anchor)?.remove();
   rowErrors.delete(anchor);
-  if (!failure) return;
-  const note = failure.kind === "unregistered"
-    ? settingErrorNote(l10n.t("Could not save. Reload the window and try again."), "reloadWindow")
-    : settingErrorNote(l10n.t("Could not save: {0}", failure.reason), "openSettingsJson");
+  if (!note) return;
   anchor.appendChild(note);
   rowErrors.set(anchor, note);
 }
 
-let reloadNeededNote: HTMLElement | undefined;
+function renderRowError(anchor: HTMLElement, failure: SettingWriteFailure | undefined): void {
+  replaceErrorNote(anchor, !failure ? undefined : failure.kind === "unregistered"
+    ? settingErrorNote(l10n.t("Could not save. Reload the window and try again."), "reloadWindow")
+    : settingErrorNote(l10n.t("Could not save: {0}", failure.reason), "openSettingsJson"));
+}
+
 function renderReloadNeeded(needed: boolean): void {
-  if (needed === (reloadNeededNote !== undefined)) return;
-  reloadNeededNote?.remove();
-  reloadNeededNote = needed
+  if (needed === rowErrors.has(settingsPageHead)) return;
+  replaceErrorNote(settingsPageHead, needed
     ? settingErrorNote(l10n.t("VS Code has not loaded LAISORA's new settings yet, so they cannot be saved. Reload the window."), "reloadWindow")
-    : undefined;
-  if (reloadNeededNote) settingsPageHead.appendChild(reloadNeededNote);
+    : undefined);
 }
 
 function render(state: SettingsState): void {
@@ -1625,46 +1631,28 @@ function render(state: SettingsState): void {
   showEditedField(retentionDaysField, state.transcriptRetentionDays === undefined ? "" : String(state.transcriptRetentionDays), state);
   retentionDaysInput.placeholder = transcriptRetentionFallbackText(state.transcriptRetentionFallback);
   renderAccent(state.appearance, state.replyTo);
-  if (pending.autoContinue === state.replyTo) pending.autoContinue = null;
-  autoContinueSwitch.setAttribute("aria-checked", String(state.autoContinueAtUsageLimit));
-  autoContinueSwitch.disabled = pending.autoContinue !== null;
+  renderPendingSwitch("autoContinue", state);
   renderSystemAppExtensions(state);
   renderOrchestration(state);
-  if (pending.guard === state.replyTo) pending.guard = null;
-  guardSwitch.setAttribute("aria-checked", String(state.guardEnabled));
-  guardSwitch.disabled = pending.guard !== null;
-  if (pending.memoryBlockProjectType === state.replyTo) pending.memoryBlockProjectType = null;
-  memoryBlockProjectTypeSwitch.setAttribute("aria-checked", String(state.memoryBlockProjectType));
-  memoryBlockProjectTypeSwitch.disabled = pending.memoryBlockProjectType !== null || !state.guardEnabled;
-  if (pending.todo === state.replyTo) pending.todo = null;
-  todoSwitch.setAttribute("aria-checked", String(state.todoEnabled));
-  todoSwitch.disabled = pending.todo !== null;
+  renderPendingSwitch("guard", state);
+  renderPendingSwitch("memoryBlockProjectType", state, !state.guardEnabled);
+  renderPendingSwitch("todo", state);
   if (workStageNav.button.hidden !== (state.workStage === undefined)) {
     workStageNav.button.hidden = state.workStage === undefined;
     if (workStageNav.button.hidden && !workStageNav.panel.hidden) activateSettingsCategory("general");
   }
   if (requestedSettingsCategory !== null) activateSettingsCategory(workStageNav.button.hidden ? "general" : requestedSettingsCategory);
-  if (pending.workStage === state.replyTo) pending.workStage = null;
-  workStageSwitch.setAttribute("aria-checked", String(state.workStage?.enabled === true));
-  workStageSwitch.disabled = pending.workStage !== null || state.workStage === undefined;
+  renderPendingSwitch("workStage", state, state.workStage === undefined);
   if (workStageCast.render(state.workStage, state.replyTo) && !workStageNav.panel.hidden) renderSettingsToc();
-  if (pending.editSummary === state.replyTo) pending.editSummary = null;
-  editSummarySwitch.setAttribute("aria-checked", String(state.editSummaryEnabled));
-  editSummarySwitch.disabled = pending.editSummary !== null;
-  if (pending.replyFigures === state.replyTo) pending.replyFigures = null;
-  replyFiguresSwitch.setAttribute("aria-checked", String(state.replyFiguresEnabled));
-  replyFiguresSwitch.disabled = pending.replyFigures !== null;
+  renderPendingSwitch("editSummary", state);
+  renderPendingSwitch("replyFigures", state);
   if (pending.replyShape === state.replyTo) pending.replyShape = null;
   replyShapeStateText.textContent = REPLY_SHAPE_STATE_TEXT[state.replyShape];
   replyShapeInstall.hidden = state.replyShape === "installed";
   replyShapeRemove.hidden = state.replyShape === "absent";
   replyShapeInstall.disabled = replyShapeRemove.disabled = pending.replyShape !== null;
-  if (pending.remoteControlCard === state.replyTo) pending.remoteControlCard = null;
-  remoteControlCardSwitch.setAttribute("aria-checked", String(state.remoteControlCard));
-  remoteControlCardSwitch.disabled = pending.remoteControlCard !== null;
-  if (pending.improvementMenu === state.replyTo) pending.improvementMenu = null;
-  improvementMenuSwitch.setAttribute("aria-checked", String(state.improvementMenu));
-  improvementMenuSwitch.disabled = pending.improvementMenu !== null;
+  renderPendingSwitch("remoteControlCard", state);
+  renderPendingSwitch("improvementMenu", state);
   renderWelcomeSettings(state);
   renderHandoffAuto(state);
   renderWaitNotify(state);
@@ -1676,6 +1664,7 @@ function render(state: SettingsState): void {
   }
   fileLinkSwitches.fileLinkInstruction.disabled = false;
   fileLinkSwitches.planInstruction.disabled = false;
+  fileLinkSwitches.termInstruction.disabled = false;
   fileLinkSwitches.closingSummary.disabled = false;
   fileLinkSwitches.chromeIntegration.disabled = false;
   fileLinkSwitches.mcpElicitation.disabled = false;
@@ -1695,17 +1684,14 @@ function render(state: SettingsState): void {
   const focusInGroup = apiKeyGroup.contains(document.activeElement);
   for (const radio of apiKeyRadios) {
     const checked = radio.dataset.value === state.apiKeyPolicy;
-    radio.setAttribute("aria-checked", String(checked));
-    radio.tabIndex = checked ? 0 : -1;
+    setRovingState(radio, "aria-checked", checked);
     radio.disabled = false;
   }
   if (focusInGroup) checkedApiKeyRadio()?.focus();
-  restoreSwitch.setAttribute("aria-checked", String(state.restoreTabsOnStartup));
-  restoreSwitch.disabled = false;
+  renderSwitch(restoreSwitch, state.restoreTabsOnStartup, false);
   for (const { executor, autoUpdate } of detectionControls) {
     if (pendingAutoUpdate.get(executor) === state.replyTo) pendingAutoUpdate.delete(executor);
-    autoUpdate.setAttribute("aria-checked", String(state.cliAutoUpdate[executor]));
-    autoUpdate.disabled = pendingAutoUpdate.has(executor);
+    renderSwitch(autoUpdate, state.cliAutoUpdate[executor], pendingAutoUpdate.has(executor));
   }
 }
 
@@ -1715,13 +1701,28 @@ sendKeySelect.addEventListener("change", () => {
 
 type PendingSwitch = Exclude<keyof typeof pending, "restore" | "apiKey" | "replyShape">;
 type SwitchMessageType = Extract<SettingsPageToHost, { requestId: number; enabled: boolean; setting?: never; executor?: never }>["type"];
-function bindPendingSwitch(button: HTMLButtonElement, key: PendingSwitch, type: SwitchMessageType, enabled: (state: SettingsState) => boolean | undefined): void {
+const pendingSwitches: Record<PendingSwitch, { button: HTMLButtonElement; type: SwitchMessageType; enabled: (state: SettingsState) => boolean | undefined }> = {
+  autoContinue: { button: autoContinueSwitch, type: "setAutoContinueAtUsageLimit", enabled: (state) => state.autoContinueAtUsageLimit },
+  guard: { button: guardSwitch, type: "setGuardEnabled", enabled: (state) => state.guardEnabled },
+  memoryBlockProjectType: { button: memoryBlockProjectTypeSwitch, type: "setMemoryBlockProjectType", enabled: (state) => state.memoryBlockProjectType },
+  todo: { button: todoSwitch, type: "setTodoEnabled", enabled: (state) => state.todoEnabled },
+  workStage: { button: workStageSwitch, type: "setWorkStageEnabled", enabled: (state) => state.workStage?.enabled },
+  editSummary: { button: editSummarySwitch, type: "setEditSummaryEnabled", enabled: (state) => state.editSummaryEnabled },
+  replyFigures: { button: replyFiguresSwitch, type: "setReplyFiguresEnabled", enabled: (state) => state.replyFiguresEnabled },
+  remoteControlCard: { button: remoteControlCardSwitch, type: "setRemoteControlCard", enabled: (state) => state.remoteControlCard },
+  improvementMenu: { button: improvementMenuSwitch, type: "setImprovementMenu", enabled: (state) => state.improvementMenu },
+};
+function renderPendingSwitch(key: PendingSwitch, state: SettingsState, blocked = false): void {
+  const { button, enabled } = pendingSwitches[key];
+  if (pending[key] === state.replyTo) pending[key] = null;
+  renderSwitch(button, enabled(state) === true, pending[key] !== null || blocked);
+}
+function bindPendingSwitch(key: PendingSwitch): void {
+  const { button, type, enabled } = pendingSwitches[key];
   button.addEventListener("click", () => {
     const now = current === null ? undefined : enabled(current);
     if (now === undefined || pending[key] !== null) return;
-    const requestId = nextRequestId();
-    pending[key] = requestId;
-    button.disabled = true;
+    const requestId = beginPendingRequest(pending, key, button);
     post({ type, requestId, enabled: !now });
   });
 }
@@ -1739,7 +1740,7 @@ apiKeyGroup.addEventListener("keydown", (event) => {
   handleSegmentedArrow(event, apiKeyRadios, (radio) => requestApiKeyPolicy(radio.dataset.value as ApiKeyPolicy), () => current !== null && pending.apiKey === null);
 });
 
-bindPendingSwitch(autoContinueSwitch, "autoContinue", "setAutoContinueAtUsageLimit", (state) => state.autoContinueAtUsageLimit);
+bindPendingSwitch("autoContinue");
 
 restoreSwitch.addEventListener("click", () => {
   if (current === null || pending.restore !== null) return;
@@ -1756,12 +1757,12 @@ for (const { executor, autoUpdate } of detectionControls) {
     post({ type: "setCliAutoUpdate", requestId, executor, enabled: !current.cliAutoUpdate[executor] });
   });
 }
-bindPendingSwitch(guardSwitch, "guard", "setGuardEnabled", (state) => state.guardEnabled);
-bindPendingSwitch(memoryBlockProjectTypeSwitch, "memoryBlockProjectType", "setMemoryBlockProjectType", (state) => state.memoryBlockProjectType);
-bindPendingSwitch(todoSwitch, "todo", "setTodoEnabled", (state) => state.todoEnabled);
-bindPendingSwitch(workStageSwitch, "workStage", "setWorkStageEnabled", (state) => state.workStage?.enabled);
-bindPendingSwitch(editSummarySwitch, "editSummary", "setEditSummaryEnabled", (state) => state.editSummaryEnabled);
-bindPendingSwitch(replyFiguresSwitch, "replyFigures", "setReplyFiguresEnabled", (state) => state.replyFiguresEnabled);
+bindPendingSwitch("guard");
+bindPendingSwitch("memoryBlockProjectType");
+bindPendingSwitch("todo");
+bindPendingSwitch("workStage");
+bindPendingSwitch("editSummary");
+bindPendingSwitch("replyFigures");
 for (const [button, install] of [[replyShapeInstall, true], [replyShapeRemove, false]] as const) {
   button.addEventListener("click", () => {
     if (current === null || pending.replyShape !== null) return;
@@ -1771,8 +1772,8 @@ for (const [button, install] of [[replyShapeInstall, true], [replyShapeRemove, f
     post({ type: "setReplyShape", requestId, install });
   });
 }
-bindPendingSwitch(remoteControlCardSwitch, "remoteControlCard", "setRemoteControlCard", (state) => state.remoteControlCard);
-bindPendingSwitch(improvementMenuSwitch, "improvementMenu", "setImprovementMenu", (state) => state.improvementMenu);
+bindPendingSwitch("remoteControlCard");
+bindPendingSwitch("improvementMenu");
 for (const key of FILE_LINK_BOOLEAN_SETTINGS) {
   const control = fileLinkSwitches[key];
   control.addEventListener("click", () => {
@@ -1869,13 +1870,15 @@ function renderMigrationProgress(): void {
   if (shown && migrationProgressTimer === undefined) migrationProgressTimer = setInterval(renderMigrationProgress, 1000);
   if (!shown && migrationProgressTimer !== undefined) { clearInterval(migrationProgressTimer); migrationProgressTimer = undefined; }
 }
+function chosenMigrationCategories(): MigrationCategory[] {
+  return MIGRATION_CATEGORIES.filter(category => migrationChosen.has(category));
+}
 function renderMigrationControls(): void {
   const scan = migrationScan;
   for (const category of MIGRATION_CATEGORIES) {
-    migrationSwitches[category].setAttribute("aria-checked", String(migrationChosen.has(category)));
-    migrationSwitches[category].disabled = migrationBusyNow || scan === undefined || category === "todo" && scan.todo === undefined;
+    renderSwitch(migrationSwitches[category], migrationChosen.has(category), migrationBusyNow || scan === undefined || category === "todo" && scan.todo === undefined);
   }
-  const total = scan ? MIGRATION_CATEGORIES.filter(category => migrationChosen.has(category)).reduce((sum, category) => sum + migrationCategoryBytes(scan, category), 0) : 0;
+  const total = scan ? chosenMigrationCategories().reduce((sum, category) => sum + migrationCategoryBytes(scan, category), 0) : 0;
   migrationTotal.textContent = scan ? l10n.t("Total before compression: {0}", formatBytes(total)) : l10n.t("Loading…");
   migrationExportButton.disabled = migrationBusyNow || scan === undefined || migrationChosen.size === 0;
   migrationImportButton.disabled = migrationBusyNow || migrationImportPending;
@@ -1886,7 +1889,7 @@ function renderMigration(state: MigrationState): void {
   if (state.notice && migrationPendingNotice === migrationNotices.import) migrationImportPending = false;
   if (!state.busy) migrationProgress = undefined;
   if (state.notice && migrationPendingNotice) {
-    migrationPendingNotice.textContent = `${state.notice.ok ? "" : "✗ "}${state.notice.text}`;
+    migrationPendingNotice.textContent = `${state.notice.ok ? "" : `${FAILURE_GLYPH} `}${state.notice.text}`;
     migrationPendingNotice = undefined;
   }
   if (state.scan) {
@@ -1917,7 +1920,7 @@ migrationExportButton.addEventListener("click", () => {
   if (migrationExportButton.disabled) return;
   migrationNotices.export.textContent = "";
   migrationPendingNotice = migrationNotices.export;
-  post({ type: "migrationExport", categories: MIGRATION_CATEGORIES.filter(category => migrationChosen.has(category)) });
+  post({ type: "migrationExport", categories: chosenMigrationCategories() });
 });
 migrationImportButton.addEventListener("click", () => {
   if (migrationImportButton.disabled) return;
@@ -1951,8 +1954,7 @@ function applyHostMessage(message: HostToSettingsPage): void {
   if (message.type === "revealSetting") revealSetting(message.target);
   else if (message.type === "conductorPreview") {
     if (message.requestId !== previewRequest) return;
-    instructionPreview.textContent = message.text;
-    instructionTokens.textContent = l10n.t("≈ {0} tokens", message.tokens);
+    renderInstructionPreview(message);
   } else if (message.type === "recommendedRoster") renderRecommendation(message.revision, message.changes);
   else if (message.type === "migrationState") renderMigration(message);
   else if (message.type === "migrationProgress") {

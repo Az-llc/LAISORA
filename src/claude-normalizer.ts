@@ -1,4 +1,4 @@
-import { localCommandOutput, taskNotificationDisplayFields, taskNotificationPreview, toolResultPreview } from "./transcript-display";
+import { localCommandOutput, nextTaskNotificationFields, taskNotificationDisplayFields, toolResultPreview } from "./transcript-display";
 import { createHash, randomUUID } from "node:crypto";
 import * as l10n from "@vscode/l10n";
 import type { Hash } from "node:crypto";
@@ -16,7 +16,7 @@ import { captureToolIntentInput } from "./tool-intent";
 import { assistantUsageFromRaw, isSyntheticModel, summarizeToolInput } from "./protocol";
 import { isOrchestrationEffort } from "./orchestration-executors";
 import type { HostArtifactAccess } from "./artifact-access";
-import { extractResumeSignals, extractStage0ToolFields, isResumeSignalToolName } from "./tool-observation";
+import { explicitSubagentModel, extractResumeSignals, extractStage0ToolFields, isResumeSignalToolName, readDelegationInput } from "./tool-observation";
 import { redactAbsolutePaths, redactOptional } from "./path-redaction";
 import { toolInputPreview } from "./tool-input-preview";
 import { countFileEdit, singleToolUseResult } from "./edit-summary";
@@ -26,6 +26,8 @@ import { sessionWritesLostOf, shownWritesLost, type SessionWritesLost } from "./
 import { CONFIG_FILE_INVALID, invalidConfigFileOf, shownInvalidConfig } from "./invalid-config-file";
 import { accountErrorOfRecord, type AccountErrorReason } from "./account-error";
 import { evictOldestOver } from "./evict-oldest";
+import { isNonNegativeSafeInteger } from "./number-guards";
+import { parsedTimestamp } from "./parsed-timestamp";
 
 export function localizeLocalCommandReply(record: Record<string, unknown>, text: string): string {
   const message = record.message as Record<string, unknown> | undefined;
@@ -342,6 +344,11 @@ export function recordedModelOf(message: { model?: unknown } | null | undefined)
   return typeof model === "string" && model.length > 0 && !isSyntheticModel(model) ? model : undefined;
 }
 
+export function assistantMessageIdOf(message: { id?: unknown } | null | undefined): string | null {
+  const id = message?.id;
+  return typeof id === "string" && id.length > 0 ? id : null;
+}
+
 export function isReplacedErrorProse(record: Record<string, unknown>, message: unknown): boolean {
   return isRefusalErrorProse(record, message) || accountErrorOfRecord(record) !== undefined;
 }
@@ -360,13 +367,7 @@ export function accountErrorEvent(record: Record<string, unknown>, turnId: strin
 
 function parseTimestamp(msg: unknown): number | undefined {
   if (typeof msg === "object" && msg !== null && "timestamp" in msg) {
-    const raw = (msg as { timestamp?: unknown }).timestamp;
-    if (typeof raw === "string") {
-      const parsed = Date.parse(raw);
-      if (Number.isFinite(parsed)) {
-        return parsed;
-      }
-    }
+    return parsedTimestamp((msg as { timestamp?: unknown }).timestamp);
   }
   return undefined;
 }
@@ -452,20 +453,24 @@ export class ClaudeLiveNormalizer {
   private nextTurnAutomatic = false;
   private readonly automaticInputs = new Set<string>();
 
-  startTurn(turnId?: string, meta?: NormalizedOutMeta, automatic = false): string {
-    const id = turnId ?? randomUUID();
-    this.currentTurnId = id;
-    this.turnState = "running";
+  private resetPerTurnState(): void {
     this.sawMessageStartForTurn = false;
     this.rootAssistantMessageId = null;
     this.activeRootAssistantTextEvidence = null;
-    this.lastCompletedTurnId = null;
-    this.lastCompletedAssistantTextEvidence = null;
     this.lastAssistantError = null;
     this.lastAccountError = null;
     this.refusalWithoutFallback = null;
     this.refusalNoticeEmitted = false;
     this.unlabeledAssistantTextTurnId = null;
+  }
+
+  startTurn(turnId?: string, meta?: NormalizedOutMeta, automatic = false): string {
+    const id = turnId ?? randomUUID();
+    this.currentTurnId = id;
+    this.turnState = "running";
+    this.resetPerTurnState();
+    this.lastCompletedTurnId = null;
+    this.lastCompletedAssistantTextEvidence = null;
     if (meta?.timestamp !== undefined && !(this.lastObservedTimestamp !== undefined && this.lastObservedTimestamp > meta.timestamp)) {
       this.lastObservedTimestamp = meta.timestamp;
     }
@@ -497,14 +502,7 @@ export class ClaudeLiveNormalizer {
     const completedEvidence = this.activeRootAssistantTextEvidence;
     this.currentTurnId = null;
     this.turnState = "idle";
-    this.sawMessageStartForTurn = false;
-    this.rootAssistantMessageId = null;
-    this.activeRootAssistantTextEvidence = null;
-    this.lastAssistantError = null;
-    this.lastAccountError = null;
-    this.refusalWithoutFallback = null;
-    this.refusalNoticeEmitted = false;
-    this.unlabeledAssistantTextTurnId = null;
+    this.resetPerTurnState();
     this.lastCompletedTurnId = kind === "turn_completed" ? turnId : null;
     this.lastCompletedAssistantTextEvidence = kind === "turn_completed" ? completedEvidence : null;
 
@@ -668,7 +666,7 @@ export class ClaudeLiveNormalizer {
                 ...(typeof record.status === "string" && record.status
                   ? { status: record.status }
                   : {}),
-                ...(typeof tokens === "number" && Number.isSafeInteger(tokens) && tokens >= 0 ? { tokens } : {}),
+                ...(isNonNegativeSafeInteger(tokens) ? { tokens } : {}),
                 ...taskNotificationDisplayFields(record.summary, record.result),
               },
               this.taskEndTimes.has(record.task_id)
@@ -744,8 +742,7 @@ export class ClaudeLiveNormalizer {
           this.sawMessageStartForTurn = true;
           const message = ev.message as Record<string, unknown> | undefined;
           this.rootAssistantUsage = assistantUsageFromRaw(message?.usage, false);
-          this.rootAssistantMessageId =
-            typeof message?.id === "string" && message.id.length > 0 ? message.id : null;
+          this.rootAssistantMessageId = assistantMessageIdOf(message);
           this.activeRootAssistantTextEvidence = this.rootAssistantMessageId
             ? this.bindAssistantTextEvidence(this.rootAssistantMessageId, null)
             : this.createAssistantTextEvidence();
@@ -774,10 +771,7 @@ export class ClaudeLiveNormalizer {
               defaultMeta
             );
             if (evidence !== undefined) {
-              const bytes = Buffer.from(text);
-              evidence.reconciledHash.update(bytes);
-              evidence.reconciledBytes += bytes.length;
-              evidence.reconciledPrefix = this.appendEvidencePrefix(evidence.reconciledPrefix, bytes);
+              this.appendReconciledText(evidence, text);
             }
           } else if (!this.reconciledStartsWithStream(evidence)) {
             this.opts.log(
@@ -789,10 +783,7 @@ export class ClaudeLiveNormalizer {
               { kind: "assistant_text_delta", turnId: this.currentTurnId, text },
               defaultMeta
             );
-            const bytes = Buffer.from(text);
-            evidence.reconciledHash.update(bytes);
-            evidence.reconciledBytes += bytes.length;
-            evidence.reconciledPrefix = this.appendEvidencePrefix(evidence.reconciledPrefix, bytes);
+            this.appendReconciledText(evidence, text);
           }
         }
         if (
@@ -867,7 +858,7 @@ export class ClaudeLiveNormalizer {
           // HEAD's text aggregation in content order, before the unchanged tool loop.
           const uuid = parseWireUuid(record);
           if ((uuid === null || !this.emittedNarrationUuids.has(uuid)) && !isReplacedErrorProse(record, msgObj)) {
-            const turnId = this.currentTurnId ?? this.lastCompletedTurnId ?? this.startTurn(undefined, defaultMeta);
+            const turnId = this.assistantTextTurnId(defaultMeta);
             const unlabeledText = this.unlabeledAssistantTextTurnId;
             if (uuid !== null) this.emittedNarrationUuids.add(uuid);
             this.emit({ kind: "assistant_text_delta", turnId, text: localizeLocalCommandReply(record, blockTexts.join("")), recordUuid: uuid }, defaultMeta);
@@ -881,7 +872,7 @@ export class ClaudeLiveNormalizer {
             .map((block) => block.text as string)
             .join("");
           const refusalStop = parseRefusalStop(msgObj);
-          const refusalIsErrorProse = refusalStop !== null && isApiErrorFrame(record);
+          const refusalIsErrorProse = isRefusalErrorProse(record, msgObj);
           if (refusalStop !== null) {
             if (this.currentTurnId === null) this.startTurn(undefined, defaultMeta);
             this.refusalWithoutFallback = refusalStop;
@@ -903,7 +894,7 @@ export class ClaudeLiveNormalizer {
           }
           let foreignFinalWithoutText = false;
           if (finalText.length > 0 && !refusalIsErrorProse && accountError === undefined) {
-            const messageId = typeof msgObj?.id === "string" && msgObj.id.length > 0 ? msgObj.id : null;
+            const messageId = assistantMessageIdOf(msgObj);
             const isActiveMessage =
               messageId === null ||
               this.rootAssistantMessageId === null ||
@@ -950,8 +941,7 @@ export class ClaudeLiveNormalizer {
               }
             }
             if (fallbackText.length > 0) {
-              const turnId =
-                this.currentTurnId ?? this.lastCompletedTurnId ?? this.startTurn(undefined, defaultMeta);
+              const turnId = this.assistantTextTurnId(defaultMeta);
               if (isActiveMessage) {
                 this.activeRootAssistantTextEvidence = evidence;
                 this.rootAssistantMessageId = messageId;
@@ -1005,16 +995,14 @@ export class ClaudeLiveNormalizer {
               typeof block.input === "object" && block.input !== null
                 ? (block.input as Record<string, unknown>)
                 : undefined;
-            const isBackground = isAgentTool && input?.run_in_background === true;
-            let subagentType: string | undefined;
+            const delegationInput = isAgentTool && input ? readDelegationInput(input) : undefined;
+            const isBackground = delegationInput?.isBackground === true;
+            const subagentType = delegationInput?.subagentType;
             let subagentModel: string | undefined;
             let subagentEffort: string | undefined;
-            if (isAgentTool && input) {
-              subagentType = typeof input.subagent_type === "string" ? input.subagent_type : undefined;
+            if (delegationInput) {
               const def = subagentType && this.opts.loadAgentDef ? this.opts.loadAgentDef(subagentType) : undefined;
-              const inputModel =
-                typeof input.model === "string" && input.model && input.model !== "inherit" ? input.model : undefined;
-              subagentModel = inputModel ?? (def?.model && def.model !== "inherit" ? def.model : undefined);
+              subagentModel = delegationInput.model ?? explicitSubagentModel(def?.model);
               subagentEffort = def?.effort;
             }
             const stage0 = extractStage0ToolFields(blockName, input, blockId, this.opts.cwd);
@@ -1025,6 +1013,7 @@ export class ClaudeLiveNormalizer {
               ...(ts !== undefined ? { timestamp: ts } : {}),
               ...(stage0.hostArtifacts ? { hostArtifacts: stage0.hostArtifacts } : {}),
             };
+            const toolMessageId = assistantMessageIdOf(msgObj);
             this.emit(
               {
                 kind: "tool_call_started",
@@ -1032,7 +1021,7 @@ export class ClaudeLiveNormalizer {
                 toolUseId: blockId,
                 parentToolUseId,
                 toolName: blockName,
-                ...(typeof msgObj?.id === "string" && msgObj.id.length > 0 ? { messageId: msgObj.id } : {}),
+                ...(toolMessageId !== null ? { messageId: toolMessageId } : {}),
                 inputPreview: toolInputPreview(blockName, block.input),
                 inputSummary: redactOptional(summarizeToolInput(blockName, block.input) ?? undefined),
                 intentInput: captureToolIntentInput(blockName, block.input),
@@ -1259,6 +1248,10 @@ export class ClaudeLiveNormalizer {
     this.lastRootModel = null;
   }
 
+  private assistantTextTurnId(meta?: NormalizedOutMeta): string {
+    return this.currentTurnId ?? this.lastCompletedTurnId ?? this.startTurn(undefined, meta);
+  }
+
   private emitRetraction(uuids: string[], meta?: NormalizedOutMeta): void {
     if (uuids.length === 0) return;
     this.emit({ kind: "assistant_retracted", turnId: this.currentTurnId, uuids }, meta);
@@ -1324,11 +1317,13 @@ export class ClaudeLiveNormalizer {
     finalBytes: Buffer,
     evidence: AssistantTextEvidenceState
   ): boolean {
-    if (finalBytes.length < evidence.reconciledBytes) return false;
-    const prefixDigest = createHash("sha256")
-      .update(finalBytes.subarray(0, evidence.reconciledBytes))
-      .digest("hex");
-    return prefixDigest === evidence.reconciledHash.copy().digest("hex");
+    return this.startsWithHashed(finalBytes, evidence.reconciledBytes, evidence.reconciledHash);
+  }
+
+  private startsWithHashed(bytes: Buffer, length: number, hash: Hash): boolean {
+    if (bytes.length < length) return false;
+    const prefixDigest = createHash("sha256").update(bytes.subarray(0, length)).digest("hex");
+    return prefixDigest === hash.copy().digest("hex");
   }
 
   private reconciledStartsWithFinal(
@@ -1345,11 +1340,14 @@ export class ClaudeLiveNormalizer {
     if (evidence.streamBytes === evidence.reconciledBytes) {
       return evidence.streamHash.copy().digest("hex") === evidence.reconciledHash.copy().digest("hex");
     }
-    if (evidence.streamBytes > evidence.reconciledPrefix.length) return false;
-    const prefixDigest = createHash("sha256")
-      .update(evidence.reconciledPrefix.subarray(0, evidence.streamBytes))
-      .digest("hex");
-    return prefixDigest === evidence.streamHash.copy().digest("hex");
+    return this.startsWithHashed(evidence.reconciledPrefix, evidence.streamBytes, evidence.streamHash);
+  }
+
+  private appendReconciledText(evidence: AssistantTextEvidenceState, text: string): void {
+    const bytes = Buffer.from(text);
+    evidence.reconciledHash.update(bytes);
+    evidence.reconciledBytes += bytes.length;
+    evidence.reconciledPrefix = this.appendEvidencePrefix(evidence.reconciledPrefix, bytes);
   }
 
   private appendEvidencePrefix(prefix: Buffer, bytes: Buffer): Buffer {
@@ -1367,16 +1365,15 @@ export class ClaudeLiveNormalizer {
       if (meta?.timestamp !== undefined) this.pendingGapBoundaries.push(meta.timestamp);
       return false;
     }
-    const ordinal = (this.notificationOrdinals.get(notification.agentId) ?? 0) + 1;
-    this.notificationOrdinals.set(notification.agentId, ordinal);
+    const { toolUseId, resultPreview, taskNotification } = nextTaskNotificationFields(this.notificationOrdinals, notification);
     this.emit(
       {
         kind: "tool_call_finished",
         turnId: this.currentTurnId ?? "",
-        toolUseId: `task-notification:${notification.agentId}:${ordinal}`,
+        toolUseId,
         isError: false,
-        resultPreview: taskNotificationPreview(notification),
-        taskNotification: notification,
+        resultPreview,
+        taskNotification,
       },
       meta
     );

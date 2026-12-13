@@ -41,6 +41,15 @@ function memoVersionText(section: TodoMemoSection | undefined, version: unknown)
   return memoTextAt(section, version) ?? null;
 }
 
+const rootGroupOf = (item: TodoItem | undefined): string | null => item?.parentId === null ? item.group ?? null : null;
+
+const parentOf = (record: Record<string, unknown> | undefined) => typeof record?.parentId === "string" ? record.parentId : record?.parentId === null ? null : undefined;
+
+const previousGroupOf = (record: Record<string, unknown> | undefined, fallback: string | null): string | null => typeof record?.group === "string" ? record.group : fallback;
+
+const groupOf = (record: Record<string, unknown> | undefined, legacy: string | null): string | null => record !== undefined && "placeGroup" in record
+  ? typeof record.placeGroup === "string" ? record.placeGroup : null : legacy;
+
 function changeValue(document: TodoDocument, item: TodoItem | undefined, change: TodoChange, value: unknown): string | null {
   if (value === null || value === undefined) return null;
   if (typeof value === "string") return value;
@@ -57,10 +66,11 @@ function changeValue(document: TodoDocument, item: TodoItem | undefined, change:
     return [...folders, ...aliases].join(", ") || null;
   }
   if (change.field === "position") {
-    if (record.parentId !== null && typeof record.parentId !== "string") return null;
+    const parentId = parentOf(record);
+    if (parentId === undefined) return null;
     const numbers = numbersOf(document);
-    const group = "placeGroup" in record ? typeof record.placeGroup === "string" ? record.placeGroup : null : typeof record.group === "string" ? record.group : item?.parentId === null ? item.group ?? null : null;
-    return todoPlaceText(todoParentPlace(document.items, { parentId: record.parentId, group: group ?? undefined }, id => numbers.get(id) ?? ""), todoGroupLabel());
+    const group = groupOf(record, previousGroupOf(record, rootGroupOf(item)));
+    return todoPlaceText(todoParentPlace(document.items, { parentId, group: group ?? undefined }, id => numbers.get(id) ?? ""), todoGroupLabel());
   }
   const section = WORK_MEMO_SECTIONS.find(entry => change.field === `workMemo.${entry}`);
   return section ? memoVersionText(item?.workMemo[section], record.version) : null;
@@ -86,11 +96,8 @@ function changePlace(document: TodoDocument, parentId: string | null, group: str
 
 function changePlaces(document: TodoDocument, item: TodoItem | undefined, change: TodoChange): { from?: TodoChangePlace; to?: TodoChangePlace } {
   if (!isClaudeOwnChange(change) || !item) return {};
-  const rootGroup = item.parentId === null ? item.group ?? null : null;
+  const rootGroup = rootGroupOf(item);
   const before = isRecord(change.before) ? change.before : undefined, after = isRecord(change.after) ? change.after : undefined;
-  const parentOf = (record: Record<string, unknown> | undefined) => typeof record?.parentId === "string" ? record.parentId : record?.parentId === null ? null : undefined;
-  const groupOf = (record: Record<string, unknown> | undefined, legacy: string | null) => record !== undefined && "placeGroup" in record
-    ? typeof record.placeGroup === "string" ? record.placeGroup : null : legacy;
   switch (change.field) {
     case "item": {
       const parentId = parentOf(after);
@@ -98,7 +105,7 @@ function changePlaces(document: TodoDocument, item: TodoItem | undefined, change
     }
     case "position": {
       const from = parentOf(before), to = parentOf(after);
-      return from === undefined || to === undefined ? {} : { from: changePlace(document, from, groupOf(before, typeof before?.group === "string" ? before.group : rootGroup)), to: changePlace(document, to, groupOf(after, rootGroup)) };
+      return from === undefined || to === undefined ? {} : { from: changePlace(document, from, groupOf(before, previousGroupOf(before, rootGroup))), to: changePlace(document, to, groupOf(after, rootGroup)) };
     }
     case "group": return { from: { group: placeGroup(change.before), path: [] }, to: { group: placeGroup(change.after), path: [] } };
     case "deletedAt": return change.after !== null ? { from: changePlace(document, item.parentId, item.group ?? null) } : { to: changePlace(document, item.parentId, item.group ?? null) };

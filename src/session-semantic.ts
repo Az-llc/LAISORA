@@ -1,4 +1,5 @@
 import { getLaisoraConfiguration } from "./claude-settings";
+import { laisoraSettingOr } from "./laisora-setting";
 import { projectPlanUsage, summarizeMainTokens, type PlanUsage } from "./plan-usage";
 import * as l10n from "@vscode/l10n";
 import { deriveExecLogFindings, deriveFailureSummary } from "./exec-log-marks";
@@ -51,11 +52,7 @@ const WORK_MODEL_POST_INTERVAL_MS = 120;
 const TRANSCRIPT_TIME_BUCKETS_DELAY_MS = 1500;
 
 export function semanticViewEnabled(): boolean {
-  try {
-    return enabledUnlessFalse(getLaisoraConfiguration().get<boolean>("workLog.semanticView"));
-  } catch {
-    return true;
-  }
+  return enabledUnlessFalse(laisoraSettingOr("workLog.semanticView", true));
 }
 
 
@@ -86,6 +83,12 @@ function mergeExternalRuns(first: readonly ExternalRunRecord[], second: readonly
     out.push(run);
   }
   return out;
+}
+
+interface SemanticDerivation {
+  model: SemanticModel;
+  payload: SemanticModelPayload;
+  divergenceReport?: DivergenceReport;
 }
 
 interface DerivationFailure {
@@ -133,11 +136,7 @@ export class SessionSemantic {
     sessionFacts: SessionFactsAccumulator;
     restoredAgents: RestoredAgent[];
     childSpans: readonly ChildTranscriptSpan[];
-    derivation: {
-      model: SemanticModel;
-      payload: SemanticModelPayload;
-      divergenceReport?: DivergenceReport;
-    } | undefined;
+    derivation: SemanticDerivation | undefined;
     derivationError: DerivationFailure | null;
   } | null = null;
   semanticDerivationFailedLast = false;
@@ -396,11 +395,7 @@ export class SessionSemantic {
     }, WORK_MODEL_POST_INTERVAL_MS);
   }
 
-  semanticDerivation(): {
-    model: SemanticModel;
-    payload: SemanticModelPayload;
-    divergenceReport?: DivergenceReport;
-  } | undefined {
+  semanticDerivation(): SemanticDerivation | undefined {
     const streamOpen = this.host.streamOpen();
     const memo = this.semanticMemo;
     if (
@@ -415,11 +410,7 @@ export class SessionSemantic {
     ) {
       return memo.derivation;
     }
-    let derivation: {
-      model: SemanticModel;
-      payload: SemanticModelPayload;
-      divergenceReport?: DivergenceReport;
-    } | undefined;
+    let derivation: SemanticDerivation | undefined;
     let derivationError: DerivationFailure | null = null;
     try {
       const model = deriveSemanticModel(this.host.workModel, this.host.evidenceIndex, {
@@ -683,13 +674,16 @@ export class SessionSemantic {
     if (this.semanticModelPostTimer !== null) return;
     this.semanticModelPostTimer = setTimeout(() => {
       this.semanticModelPostTimer = null;
-      if (!semanticViewEnabled()) return;
-      const model = this.semanticModelPostPayload();
-      if (model !== undefined) {
-        this.store.post({ type: "semanticModel", tabId: this.host.tabId, model });
-      } else if (this.semanticDerivationFailedLast) {
-        this.store.post({ type: "workModel", tabId: this.host.tabId, model: this.projectedWorkModel() });
-      }
+      this.postSemanticModel(() => {
+        if (this.semanticDerivationFailedLast) this.store.post({ type: "workModel", tabId: this.host.tabId, model: this.projectedWorkModel() });
+      });
     }, SEMANTIC_MODEL_POST_INTERVAL_MS);
+  }
+
+  postSemanticModel(onAbsent?: () => void): void {
+    if (!semanticViewEnabled()) return;
+    const model = this.semanticModelPostPayload();
+    if (model !== undefined) this.store.post({ type: "semanticModel", tabId: this.host.tabId, model });
+    else onAbsent?.();
   }
 }

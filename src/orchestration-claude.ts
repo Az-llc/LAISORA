@@ -4,9 +4,7 @@ import { runFailureReason } from "./orchestration-external";
 import { accountErrorReason } from "./account-error";
 import type { ApiKeyPolicy } from "./protocol";
 import { EXTENDED_CONTEXT_SUFFIX, hasExtendedContext, resolveModelDisplayName, withoutExtendedContext } from "./model-display-name";
-import { claudeModelIdLabel, isOrchestrationEffort, type ExternalModel, type ExternalModelsState, type ExternalDetection } from "./orchestration-executors";
-
-const CLAUDE_ALIASES = ["haiku", "sonnet", "opus"] as const;
+import { CLAUDE_ALIASES, claudeModelIdLabel, isOrchestrationEffort, type ExternalModel, type ExternalModelsState, type ExternalDetection } from "./orchestration-executors";
 
 export function claudeAliasModels(rows: readonly { id: string; label?: string; resolvedModel?: string; supportedEffortLevels?: readonly string[] }[]): ExternalModelsState {
   const rank = (row: (typeof rows)[number]) => (row.resolvedModel ? 2 : 0) + (hasExtendedContext(row.id, false) ? 0 : 1);

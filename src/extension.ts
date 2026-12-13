@@ -1,9 +1,9 @@
 import { EXTERNAL_TIMEOUT_SETTING_KEY } from "./orchestration-executors";
 import * as l10n from "@vscode/l10n";
 import * as vscode from "vscode";
-import { randomBytes } from "node:crypto";
+import { webviewPageAssets } from "./webview-document";
+import { uiLanguage } from "./ui-language";
 import { scheduleCliUpdates } from "./claude-cli-update";
-import { HOST_FILE_LINK_PLATFORM } from "./host-platform";
 import { setHostTelemetrySource } from "./claude-env";
 import { CLI_AUTO_UPDATE_SETTINGS } from "./cli-update-policy";
 export { handleAnalysisMessage } from "./analysis-messages";
@@ -39,7 +39,7 @@ import { initHostL10n } from "./l10n";
 import { registerHomePathRoot } from "./path-roots";
 import { SessionStore, tabLimit } from "./store-surfaces";
 export { createStartMeasurement } from "./handoff-wiring";
-import { PROTOCOL_VERSION, WAIT_NOTIFY_SETTING_KEYS, isSettingsRevealTarget } from "./protocol";
+import { WAIT_NOTIFY_SETTING_KEYS, isSettingsRevealTarget } from "./protocol";
 import { hostCpuMs, openResumedSession as resumePersistedTab, startLoopLagProbe } from "./resume-hydration";
 import { lookupSessionFile } from "./session-files";
 import { isHandoffForkHidden } from "./handoff-runner";
@@ -57,14 +57,13 @@ import {
   writeHeldChosenTitle,
   type PersistedOpenTab,
 } from "./session-list-wiring";
-import { configuredSystemAppExtensions, FILE_LINK_SETTING_KEYS, openWelcome, REPLY_FIGURES_SETTING, userSettingsMessage, welcomeSettingChanged } from "./gateway-host-actions";
+import { FILE_LINK_SETTING_KEYS, openWelcome, REPLY_FIGURES_SETTING, userSettingsMessage, welcomeSettingChanged } from "./gateway-host-actions";
 export { settingsStateMessage, setExternalDetectorForTest } from "./gateway-host-actions";
 import { openSettingsPanel, postSettingsState } from "./settings-panel";
 import { postOrchestrationView } from "./conversation-lifecycle";
 import { clearAutoHandoff } from "./handoff-wiring";
 import { clearWaitNotify, reevaluateWaitNotify } from "./wait-notify-wiring";
 import { registerReadOnlyFileProvider } from "./composer-io";
-import { savedAskMarks } from "./ask-marks";
 import { pasteClipboardTextIntoComposer, setComposerFocus } from "./composer-paste";
 export { Session, historyScopeKey, historyTranscriptScopeKey, isUnusedSession } from "./session";
 export {
@@ -289,7 +288,7 @@ function activateReady(context: vscode.ExtensionContext): void {
     }
     if (!affectsProductConfiguration(e, "workLog.semanticView")) return;
     if (!store) return;
-    store.post({ type: "init", protocolVersion: PROTOCOL_VERSION, tabs: store.snapshotAll(), hostWindows: HOST_FILE_LINK_PLATFORM.windows, systemAppExtensions: configuredSystemAppExtensions(), askMarks: savedAskMarks() });
+    store.post(store.initMessage(store.snapshotAll(), undefined));
   });
   if (displayConfigSub) context.subscriptions.push(displayConfigSub);
   const telemetrySub = vscode.env.onDidChangeTelemetryEnabled?.(waitNotifyAvailabilityChanged);
@@ -323,23 +322,14 @@ function activateReady(context: vscode.ExtensionContext): void {
             view.webview.html = `<html><head><link rel="stylesheet" href="${tokensUri}"></head><body class="l-surface"><p>${guard}</p></body></html>`;
             return;
           }
-          const st = store ?? new SessionStore();
-          setStore(st);
-          ensureInitialTabs(st);
-          view.webview.options = {
-            enableScripts: true,
-            localResourceRoots: chatResourceRoots(context),
-          };
-          st.attach(view.webview);
-          view.webview.html = buildHtml(context, view.webview);
-          output.appendLine(`[webview] ${sinceActivation()} html set (view)`);
+          const st = ensureStore();
+          view.webview.options = chatWebviewOptions(context);
+          mountChatWebview(context, st, view.webview, "view");
           view.onDidChangeVisibility(() => st.setVisible(view.webview, view.visible));
           if (!disposeHooked.has(view)) {
             disposeHooked.add(view);
             view.onDidDispose(() => {
-              releaseAccountUsageWaiter(view.webview);
-              setComposerFocus(view.webview, false);
-              store?.detach(view.webview);
+              releaseChatWebview(view.webview);
             });
           }
         },
@@ -382,31 +372,45 @@ function openPanel(context: vscode.ExtensionContext): void {
     return;
   }
 
-  const st = store ?? new SessionStore();
-  setStore(st);
-  ensureInitialTabs(st);
+  const st = ensureStore();
 
   const panel = vscode.window.createWebviewPanel("laisora", "LAISORA", vscode.ViewColumn.One, {
-    enableScripts: true,
+    ...chatWebviewOptions(context),
     enableFindWidget: true,
-    localResourceRoots: chatResourceRoots(context),
   });
   st.panel = panel;
-  st.attach(panel.webview);
-  panel.webview.html = buildHtml(context, panel.webview);
-  output.appendLine(`[webview] ${sinceActivation()} html set (panel)`);
+  mountChatWebview(context, st, panel.webview, "panel");
   panel.onDidChangeViewState(() => st.setVisible(panel.webview, panel.visible));
 
   panel.onDidDispose(() => {
-    releaseAccountUsageWaiter(panel.webview);
-    setComposerFocus(panel.webview, false);
-    if (store) {
-      store.detach(panel.webview);
-      store.panel = null;
-    }
+    releaseChatWebview(panel.webview);
+    if (store) store.panel = null;
   });
 
   context.subscriptions.push(panel);
+}
+
+function ensureStore(): SessionStore {
+  const st = store ?? new SessionStore();
+  setStore(st);
+  ensureInitialTabs(st);
+  return st;
+}
+
+function chatWebviewOptions(context: vscode.ExtensionContext): vscode.WebviewOptions {
+  return { enableScripts: true, localResourceRoots: chatResourceRoots(context) };
+}
+
+function mountChatWebview(context: vscode.ExtensionContext, st: SessionStore, webview: vscode.Webview, surface: "view" | "panel"): void {
+  st.attach(webview);
+  webview.html = buildHtml(context, webview);
+  output.appendLine(`[webview] ${sinceActivation()} html set (${surface})`);
+}
+
+function releaseChatWebview(webview: vscode.Webview): void {
+  releaseAccountUsageWaiter(webview);
+  setComposerFocus(webview, false);
+  store?.detach(webview);
 }
 
 function chatResourceRoots(context: vscode.ExtensionContext): vscode.Uri[] {
@@ -419,13 +423,7 @@ function buildHtml(context: vscode.ExtensionContext, webview: vscode.Webview): s
     (relativePath) => String(webview.asWebviewUri(vscode.Uri.joinPath(context.extensionUri, ...relativePath.split("/")))), webview.cspSource);
   const imgSrc = ["data:", ...stage.imgSrcExtra].join(" ");
   const appAttributes = Object.entries(stage.dataAttributes).map(([name, value]) => ` ${name}="${value.replace(/&/g, "&amp;").replace(/"/g, "&quot;")}"`).join("");
-  const nonce = randomBytes(16).toString("base64");
-  const scriptUri = webview.asWebviewUri(
-    vscode.Uri.joinPath(context.extensionUri, "dist", "webview.js")
-  );
-  const cssUri = webview.asWebviewUri(
-    vscode.Uri.joinPath(context.extensionUri, "media", "main.css")
-  );
+  const { nonce, scriptUri, cssUri } = webviewPageAssets(context, webview, "webview.js", "main.css");
   const bootstrapScript = `
 (() => {
   const state = {
@@ -501,7 +499,7 @@ function buildHtml(context: vscode.ExtensionContext, webview: vscode.Webview): s
     fail("Webview bootstrap timeout: bundle did not reach ready");
   }, 4000);
 })();`;
-  const htmlLang = String(vscode.env.language ?? "").toLowerCase().startsWith("ja") ? "ja" : "en";
+  const htmlLang = uiLanguage(vscode.env.language);
   return `<!DOCTYPE html>
 <html lang="${htmlLang}">
 <head>

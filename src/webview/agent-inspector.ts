@@ -9,15 +9,16 @@ import type {
   HostToWebview,
 } from "../protocol";
 import { workEndStatusWord } from "../protocol";
-import { formatDateTime, uiLocale } from "./l10n";
+import { formatDateTime, loadingHistoryText, uiLocale } from "./l10n";
 import { approxDuration, secondsClock } from "./format";
 import { vscode } from "./dom";
-import { closeGlyphButton } from "./close-button";
+import { inspectorDialog } from "./inspector-dialog";
 import { failureCount } from "./failure-count";
 import { createLoader } from "./loader";
 import { termSpan, type TermKey } from "./term";
-import { MARKS } from "./marks";
-import { element, buttonElement, labelledElement, liveStatus } from "./element";
+import { FAILURE_GLYPH, MARKS, failureMark } from "./marks";
+import { element, buttonElement, labelledElement, liveStatus, togglePressed } from "./element";
+import { setRovingState } from "./segmented-keys";
 
 type UiTabId = "basic" | "instruction" | "report" | "messages" | "tools";
 
@@ -112,43 +113,19 @@ export class AgentInspector {
   private retryCursor: string | undefined;
 
   constructor(private readonly tabId: string, private readonly onClose?: () => void) {
-    this.rootEl = element("section", "work-inspector");
+    const dialog = inspectorDialog("work-inspector", `wi-title-${tabId}`, () => this.close());
+    this.rootEl = dialog.root;
     this.rootEl.id = `wi-panel-${tabId}`;
-    this.rootEl.hidden = true;
-
-    const scrim = element("div", "wi-scrim");
-    scrim.addEventListener("click", () => this.close());
-    this.popEl = element("div", "wi-pop");
-    this.popEl.setAttribute("role", "dialog");
-    this.popEl.setAttribute("aria-modal", "true");
-    this.popEl.setAttribute("aria-labelledby", `wi-title-${tabId}`);
-    this.popEl.addEventListener("keydown", (e) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        this.close();
-      }
-    });
-
-    const head = element("header", "wi-head");
-    const line = element("div", "wi-head-line");
+    this.popEl = dialog.pop;
+    this.maxEl = dialog.max;
+    this.closeEl = dialog.close;
     this.kindEl = element("span", "wi-code");
-    const actions = element("div", "wi-actions");
-    this.maxEl = buttonElement("wi-act wi-max");
-    this.maxEl.title = l10n.t("Maximize / restore");
-    this.maxEl.setAttribute("aria-label", l10n.t("Maximize / restore"));
-    this.maxEl.append(element("span", "wi-max-icon"));
-    this.maxEl.onclick = () => this.setMaximized(!this.popEl.classList.contains("max"));
-    this.closeEl = buttonElement("wi-act wi-close");
-    this.closeEl.setAttribute("aria-keyshortcuts", "Escape");
-    closeGlyphButton(this.closeEl, l10n.t("Close (Esc)"));
-    this.closeEl.onclick = () => this.close();
-    actions.append(this.maxEl, this.closeEl);
-    line.append(this.kindEl, actions);
+    dialog.line.prepend(this.kindEl);
     this.titleEl = element("h3", "wi-title");
     this.titleEl.id = `wi-title-${tabId}`;
     this.metaEl = element("p", "wi-meta");
     this.axisEl = element("div", "wi-axis");
-    head.append(line, this.titleEl, this.metaEl, this.axisEl);
+    dialog.head.append(this.titleEl, this.metaEl, this.axisEl);
 
     this.navEl = labelledElement("nav", "wi-sections", "tablist", l10n.t("Inspector sections"));
 
@@ -168,8 +145,7 @@ export class AgentInspector {
     this.contentEl = element("div", "wi-content");
     this.bodyEl.append(state, this.contentEl);
     this.coverageEl = element("footer", "wi-coverage");
-    this.popEl.append(head, this.navEl, this.bodyEl, this.coverageEl);
-    this.rootEl.append(scrim, this.popEl);
+    this.popEl.append(this.navEl, this.bodyEl, this.coverageEl);
     this.setMaximized(false);
   }
 
@@ -182,9 +158,7 @@ export class AgentInspector {
     this.target = target;
     this.opener = opener;
     this.pages.clear();
-    this.pending = undefined;
-    this.lastError = undefined;
-    this.retryCursor = undefined;
+    this.resetRequestState();
     if (!sameAgent) {
       this.toolOpen.clear();
       this.activeTab = "basic";
@@ -223,11 +197,15 @@ export class AgentInspector {
     const previous = this.pages.get(message.page.section);
     const merged = mergePage(previous, message.page);
     this.pages.set(message.page.section, merged);
+    this.resetRequestState();
+    this.render();
+    this.requestIfNeeded();
+  }
+
+  private resetRequestState(): void {
     this.pending = undefined;
     this.lastError = undefined;
     this.retryCursor = undefined;
-    this.render();
-    this.requestIfNeeded();
   }
 
   handleError(message: Extract<HostToWebview, { type: "agentInspectorError" }>): void {
@@ -248,8 +226,7 @@ export class AgentInspector {
   }
 
   private setMaximized(maximized: boolean): void {
-    this.popEl.classList.toggle("max", maximized);
-    this.maxEl.setAttribute("aria-pressed", String(maximized));
+    togglePressed(this.popEl, "max", this.maxEl, maximized);
   }
 
   private buildTabs(): void {
@@ -344,8 +321,7 @@ export class AgentInspector {
       const button = this.tabButtons.get(tab.id);
       if (button === undefined) continue;
       const active = tab.id === this.activeTab;
-      button.setAttribute("aria-selected", String(active));
-      button.tabIndex = active ? 0 : -1;
+      setRovingState(button, "aria-selected", active);
       if (active) this.bodyEl.setAttribute("aria-labelledby", button.id);
       const cnt = button.querySelector<HTMLElement>(".wi-cnt");
       if (cnt) cnt.textContent = this.countLabel(tab);
@@ -380,9 +356,9 @@ export class AgentInspector {
     this.statusEl.textContent = "";
     this.statusEl.classList.toggle("error", !busy && this.lastError !== undefined);
     if (busy) {
-      this.statusEl.append(createLoader(12), element("span", "wi-status-text", l10n.t("Loading history…")));
+      this.statusEl.append(createLoader(12), element("span", "wi-status-text", loadingHistoryText()));
     } else if (this.lastError !== undefined) {
-      this.statusEl.append(element("span", "wi-x", "✗"), " ", element("span", "wi-status-text", ERROR_LABELS[this.lastError]));
+      this.statusEl.append(failureMark("wi-x", FAILURE_GLYPH), " ", element("span", "wi-status-text", ERROR_LABELS[this.lastError]));
     }
     this.retryEl.hidden = this.lastError === undefined;
     this.retryEl.setAttribute("aria-disabled", String(busy));
@@ -510,7 +486,7 @@ export class AgentInspector {
     const head = element("div", "wi-tools-head");
     const total = element("span", "");
     total.append(l10n.t("{0} items", page.tools.length));
-    if (failed > 0) total.append(" · ", element("span", "wi-x", "✗"), " ", l10n.t("{0} failed", failed));
+    if (failed > 0) total.append(" · ", failureMark("wi-x", FAILURE_GLYPH), " ", l10n.t("{0} failed", failed));
     const toggle = buttonElement("wi-link");
     toggle.dataset.focusKey = "expand-all";
     head.append(total, toggle);
@@ -526,7 +502,7 @@ export class AgentInspector {
       const summary = element("summary", "");
       summary.dataset.focusKey = `tool:${key}`;
       const completed = tool.isError === false && tool.backgroundLaunch !== true;
-      const mark = element("span", "wi-tool-mark", tool.isError === true ? "✗" : completed ? "✓" : "");
+      const mark = element("span", "wi-tool-mark", tool.isError === true ? FAILURE_GLYPH : completed ? "✓" : "");
       if (tool.isError === true || completed) mark.setAttribute("aria-label", workEndStatusWord(tool.isError ? "failed" : "completed"));
       const name = element("span", "wi-tool-name", tool.toolName);
       name.title = tool.toolName;

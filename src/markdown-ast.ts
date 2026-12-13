@@ -266,6 +266,11 @@ interface TableBuilder {
   currentCell: MdTableCellNode | null;
 }
 
+function closeTableCell(tb: TableBuilder): void {
+  if (tb.currentCell && tb.currentRow) tb.currentRow.push(tb.currentCell);
+  tb.currentCell = null;
+}
+
 const ASK_FENCE_INFO = "laisora-ask";
 export const ASK_REJECTED_FENCE_INFO = `${ASK_FENCE_INFO} rejected`;
 export const TODO_SPLIT_FENCE_INFO = "laisora-todo-split";
@@ -292,6 +297,10 @@ const ASK_FENCE_INFO_AT_END = new RegExp(`${LAISORA_FENCE_PREFIX}\\S*(?: rejecte
 function isAskFenceInfo(info: string): boolean {
   const trimmed = info.trim();
   return trimmed === ASK_REJECTED_FENCE_INFO || (trimmed.startsWith(LAISORA_FENCE_PREFIX) && !/\s/.test(trimmed) && !NON_ASK_LAISORA_FENCES.includes(trimmed));
+}
+
+function fenceAsk(token: Token): AskBlock | null {
+  return isAskFenceInfo(token.info) ? parseAskBlock(token.content) : null;
 }
 
 export function mayHoldAskBlock(text: string): boolean {
@@ -515,8 +524,8 @@ function askSpans(source: string): AskSpan[] {
       i = plain.end;
       continue;
     }
-    if (token.type !== "fence" || !isAskFenceInfo(token.info) || !token.map) continue;
-    const ask = parseAskBlock(token.content);
+    if (token.type !== "fence" || !token.map) continue;
+    const ask = fenceAsk(token);
     if (ask) spans.push({ ask, startLine: token.map[0], endLine: token.map[1], plain: false });
   }
   return spans;
@@ -692,8 +701,7 @@ export function parseMarkdown(source: string): MdNode[] {
         continue;
       }
       if (token.type === "th_close") {
-        if (tb.currentCell && tb.currentRow) tb.currentRow.push(tb.currentCell);
-        tb.currentCell = null;
+        closeTableCell(tb);
         continue;
       }
       if (token.type === "td_open") {
@@ -701,8 +709,7 @@ export function parseMarkdown(source: string): MdNode[] {
         continue;
       }
       if (token.type === "td_close") {
-        if (tb.currentCell && tb.currentRow) tb.currentRow.push(tb.currentCell);
-        tb.currentCell = null;
+        closeTableCell(tb);
         continue;
       }
       if (token.type === "inline" && tb.currentCell && token.children) {
@@ -786,7 +793,7 @@ export function parseMarkdown(source: string): MdNode[] {
           continue;
         }
         const lang = token.info ? token.info.trim().split(/\s+/)[0].toLowerCase() : "";
-        const ask = isAskFenceInfo(token.info) ? parseAskBlock(token.content) : null;
+        const ask = fenceAsk(token);
         if (ask) {
           currentContainer().push({ type: "ask", ask, offset, ...(token.info.trim() === ASK_REJECTED_FENCE_INFO ? { rejected: true as const } : {}) });
           continue;

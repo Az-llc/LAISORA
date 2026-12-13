@@ -1,6 +1,7 @@
 import * as l10n from "@vscode/l10n";
 import type { SessionListAction, SessionListItem, SessionScanDegradation } from "../protocol";
 import { sessionScanNote } from "../session-list";
+import { basename } from "../tool-intent";
 import {
   histBtn,
   histClearBtn,
@@ -15,13 +16,15 @@ import {
   histToolsEl,
   vscode,
 } from "./dom";
-import { isComposingKey } from "./composing";
+import { isComposingKey, trackComposition } from "./composing";
 import { formatDateTime } from "./l10n";
 import { createLoader } from "./loader";
 import { activeTabId } from "./main";
 import { bindTitleEditor } from "./session-header";
 import { todoHistoryLink, type TodoHistoryLink } from "./todo-links";
-import { buttonElement, element, labelledElement } from "./element";
+import { todoDot } from "./todo-edit";
+import { buttonElement, element, labelledElement, setTitleAndAriaLabel } from "./element";
+import { popupToggle } from "./popup";
 
 let onTodoSessionOpened: ((itemId: string) => void) | null = null;
 
@@ -90,11 +93,6 @@ function relativeTime(mtime: number): string {
   return l10n.t("{0}d ago", days);
 }
 
-function cwdTail(cwd: string): string {
-  const parts = cwd.split(/[\\/]/).filter((p) => p.length > 0);
-  return parts[parts.length - 1] ?? cwd;
-}
-
 export type HistoryDayGroup = "today" | "yesterday" | "week" | "older";
 
 export function historyDayGroup(mtime: number, now = Date.now()): HistoryDayGroup {
@@ -144,17 +142,25 @@ function closeHistPanel(restoreFocus = false): void {
   if (restoreFocus) histBtn.focus();
 }
 
-export function openHistPanel(): void {
+function resetSearchInput(): void {
   histSearchEl.value = "";
   histClearBtn.hidden = true;
+}
+
+function syncFilterButtons(): void {
+  for (const [source, button] of sourceButtons) button.setAttribute("aria-pressed", String(source === historySource));
+  hiddenToggle?.setAttribute("aria-pressed", String(showHidden));
+}
+
+export function openHistPanel(): void {
+  resetSearchInput();
   const r = histBtn.getBoundingClientRect();
   histPanelEl.style.top = `${r.bottom + 4}px`;
   histPanelEl.classList.remove("hidden");
   histBtn.setAttribute("aria-expanded", "true");
   historySource = "laisora";
   showHidden = false;
-  for (const [source, button] of sourceButtons) button.setAttribute("aria-pressed", String(source === historySource));
-  hiddenToggle?.setAttribute("aria-pressed", "false");
+  syncFilterButtons();
   clearNotice();
   requestHistory();
   histSearchEl.focus();
@@ -314,12 +320,7 @@ export function historyTitleCell(titleText: string, todo: TodoHistoryLink | unde
   cell.appendChild(title);
   if (todo) {
     const line = span("hist-todo");
-    if (todo.color) {
-      const dot = span("todo-dot hist-todo-dot");
-      dot.setAttribute("aria-hidden", "true");
-      dot.style.setProperty("--todo-gc", todo.color);
-      line.append(dot);
-    }
+    if (todo.color) line.append(todoDot(todo.color, "todo-dot hist-todo-dot"));
     if (todo.child) line.append(span("hist-todo-child", "↳"));
     const text = span("hist-todo-text");
     appendMatches(text, todo.text, query);
@@ -342,7 +343,7 @@ function buildRow(s: SessionListItem, query: string): HTMLElement {
   const time = span("hist-time", relativeTime(s.mtime));
   time.title = formatDateTime(s.mtime);
   const meta = span("hist-meta");
-  meta.append(document.createTextNode(cwdTail(s.cwd)));
+  meta.append(document.createTextNode(basename(s.cwd)));
   if (s.originUnverified) meta.append(span("hist-origin", l10n.t("Earlier history (app not recorded)")));
   if (s.hidden) meta.append(span("hist-hidden-mark", l10n.t("Hidden")));
   meta.title = s.cwd;
@@ -366,8 +367,7 @@ function actionButton(kind: SessionListAction, s: SessionListItem): HTMLButtonEl
     kind === "rename" ? l10n.t("Rename session")
       : kind === "hide" ? l10n.t("Delete from this list (the record is kept)")
         : l10n.t("Show in the list again");
-  button.title = label;
-  button.setAttribute("aria-label", label);
+  setTitleAndAriaLabel(button, label);
   button.tabIndex = -1;
   const icon = span(`l-icon l-icon-${kind === "rename" ? "edit" : kind === "hide" ? "eye-closed" : "eye"}`);
   button.append(icon);
@@ -602,7 +602,7 @@ export function initHistory(): void {
     button.onclick = () => {
       if (historySource === source) return;
       historySource = source;
-      for (const [key, btn] of sourceButtons) btn.setAttribute("aria-pressed", String(key === source));
+      syncFilterButtons();
       requestHistory();
     };
     sourceButtons.set(source, button); sources.appendChild(button);
@@ -612,7 +612,7 @@ export function initHistory(): void {
   toggle.setAttribute("aria-pressed", "false");
   toggle.onclick = () => {
     showHidden = !showHidden;
-    toggle.setAttribute("aria-pressed", String(showHidden));
+    syncFilterButtons();
     requestHistory();
   };
   hiddenToggle = toggle;
@@ -620,21 +620,15 @@ export function initHistory(): void {
   moreButton.textContent = l10n.t("Load more sessions"); moreButton.hidden = true;
   moreButton.onclick = () => requestHistory(true);
   histFootEl.append(toggle, moreButton);
-  histBtn.onclick = (e) => {
-    e.stopPropagation();
-    if (histPanelEl.classList.contains("hidden")) openHistPanel();
-    else closeHistPanel();
-  };
-  histSearchEl.addEventListener("compositionstart", () => { searchComposing = true; });
-  histSearchEl.addEventListener("compositionend", () => { searchComposing = false; });
+  histBtn.onclick = popupToggle(histPanelEl, openHistPanel, closeHistPanel);
+  trackComposition(histSearchEl, (value) => { searchComposing = value; });
   histSearchEl.addEventListener("input", () => {
     selectedId = undefined;
     histClearBtn.hidden = histSearchEl.value === "";
     renderHistList(latestSessions);
   });
   histClearBtn.onclick = () => {
-    histSearchEl.value = "";
-    histClearBtn.hidden = true;
+    resetSearchInput();
     selectedId = undefined;
     renderHistList(latestSessions);
     histSearchEl.focus();

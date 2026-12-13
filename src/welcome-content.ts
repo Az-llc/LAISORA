@@ -18,6 +18,9 @@ export interface WelcomeUiNames { menuGlyph: string; handoffItem: string; appear
 
 export function welcomeNews(): Readonly<Record<string, readonly WelcomeNewsItem[]>> {
   return {
+    "1.22.0": [
+      { kind: "new", text: l10n.t("Claude is told to use the terms developers actually use in its replies, instead of coined words, everyday-word paraphrases or literal translations. You can turn it off in the LAISORA settings.") },
+    ],
     "1.21.0": [
       { kind: "new", text: l10n.t("Beta: reply figures draw status lists, before-and-after lists, comparison tables and lists of steps in Claude's replies as figures. It is turned off at first; turn it on in the Chat section of the LAISORA settings.") },
       { kind: "new", text: l10n.t("Beta: a button in the Chat section of the LAISORA settings installs LAISORA's reply shape as your Claude Code output style, and removes it.") },

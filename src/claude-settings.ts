@@ -2,11 +2,10 @@ import * as vscode from "vscode";
 import * as l10n from "@vscode/l10n";
 
 import { readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
 import { homedir } from "node:os";
 
-import { claudeConfigDir, normalizeDriveLetter } from "./claude-env";
-import { normalizeDisplayName } from "./display-name";
+import { claudeUserSettingsFile, normalizeDriveLetter } from "./claude-env";
+import { DISPLAY_NAME_SETTING_KEY, normalizeDisplayName } from "./display-name";
 import { EVENT_LIMIT_DEFAULT, resolveEventLimit } from "./event-limits";
 import { extensionContext, output } from "./host-context";
 import { isPermissionModeId, normalizeApiKeyPolicy, PermissionModeId, type ApiKeyPolicy } from "./protocol";
@@ -21,6 +20,7 @@ import type * as ClaudeCodeSdk from "@anthropic-ai/claude-agent-sdk" with { "res
 
 import { readClaudeCodeSettings, invalidateClaudeCodeSettingsCache, notifyAutoContinueSettingChange } from "./claude-code-settings";
 import { isObjectRecord } from "./object-record";
+import { laisoraSettingOr } from "./laisora-setting";
 export { readClaudeCodeSettings, invalidateClaudeCodeSettingsCache, onAutoContinueSettingChange } from "./claude-code-settings";
 
 type SettingsPatch = { [key: string]: string | boolean | null | undefined | SettingsPatch };
@@ -42,7 +42,7 @@ export type SettingsWriteResult =
   | { ok: false; reason: "read_failed" | "write_failed"; detail: string };
 
 export function updateClaudeCodeSettings(patch: SettingsPatch): SettingsWriteResult {
-  const file = join(claudeConfigDir(), "settings.json");
+  const file = claudeUserSettingsFile();
   let current: Record<string, unknown> = {};
   try {
     const raw = readFileSync(file, "utf8");
@@ -333,15 +333,9 @@ export function writesLostNoticeOn(): boolean {
 }
 
 export function configuredEventLimit(): number {
-  let raw: unknown = EVENT_LIMIT_DEFAULT;
-  try {
-    raw = getLaisoraConfiguration().get<unknown>("history.eventLimit");
-  } catch {
-    raw = EVENT_LIMIT_DEFAULT;
-  }
-  return resolveEventLimit(raw);
+  return resolveEventLimit(laisoraSettingOr("history.eventLimit", EVENT_LIMIT_DEFAULT));
 }
 
 export function configuredDisplayName(): string {
-  return normalizeDisplayName(getLaisoraConfiguration().get<unknown>("appearance.displayName"));
+  return normalizeDisplayName(getLaisoraConfiguration().get<unknown>(DISPLAY_NAME_SETTING_KEY));
 }

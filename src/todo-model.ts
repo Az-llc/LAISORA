@@ -3,6 +3,8 @@ import { askBlockSources, askBlocksIn, mayHoldAskBlock } from "./markdown-ast";
 import { clipText } from "./text-clip";
 import { escapeRegExp } from "./regexp-escape";
 import { parseFileLinkTarget } from "./file-link-target";
+import { isNonNegativeNumber, isNonNegativeSafeInteger } from "./number-guards";
+import { IMAGE_EXTENSIONS } from "./image-extensions";
 
 export const TODO_STATES = ["todo", "doing", "done"] as const;
 export type TodoState = typeof TODO_STATES[number];
@@ -107,9 +109,8 @@ export type TodoRevertMode = "undo" | "claude";
 
 export const TODO_DOC_KINDS = ["url", "file", "image"] as const;
 export type TodoDocKind = typeof TODO_DOC_KINDS[number];
-export const TODO_IMAGE_EXTENSIONS = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp" } as const;
-export type TodoImageMediaType = keyof typeof TODO_IMAGE_EXTENSIONS;
-export const TODO_IMAGE_FILE = /^(\d{13})-[0-9a-f]{8}\.(png|jpg|gif|webp)$/;
+export type TodoImageMediaType = keyof typeof IMAGE_EXTENSIONS;
+export const TODO_IMAGE_FILE = new RegExp(`^(\\d{13})-[0-9a-f]{8}\\.(${Object.values(IMAGE_EXTENSIONS).join("|")})$`);
 export const TODO_DOC_TARGET_MAX = 2048;
 export const TODO_DOC_LABEL_MAX = 200;
 
@@ -556,7 +557,7 @@ function isGroupBindings(value: unknown): value is Record<string, unknown> & Pic
 }
 
 function isGroupRecord(value: unknown): value is TodoGroupRecord {
-  return isRecord(value) && typeof value.name === "string" && validColor(value.color) && typeof value.index === "number" && Number.isSafeInteger(value.index) && value.index >= 0
+  return isRecord(value) && typeof value.name === "string" && validColor(value.color) && isNonNegativeSafeInteger(value.index)
     && (value.folders === undefined || isGroupFolders(value.folders)) && (value.aliases === undefined || (Array.isArray(value.aliases) && value.aliases.every(isTodoGroupAlias)));
 }
 
@@ -688,9 +689,22 @@ function guessesWith(item: Pick<TodoItem, "guesses">, field: "due" | "priority",
   return Object.keys(next).length ? next : undefined;
 }
 
+function operationGuesses(item: Pick<TodoItem, "guesses">, operation: { readonly due?: string | null; readonly dueReason?: string; readonly priority?: string | null; readonly priorityReason?: string }): TodoGuesses | undefined {
+  return guessesWith({ guesses: guessesWith(item, "due", operation.due, operation.dueReason) }, "priority", operation.priority, operation.priorityReason);
+}
+
 function withGuesses(item: TodoItem, guesses: TodoGuesses | undefined): TodoItem {
   const { guesses: _old, ...rest } = item;
   return guesses ? { ...rest, guesses } : rest;
+}
+
+function titleLengthProblem(title: string): TodoOperationFailure | undefined {
+  if (!title) return { ok: false, error: "empty-title" };
+  return title.length > TODO_TITLE_MAX ? { ok: false, error: "title-too-long" } : undefined;
+}
+
+function metaWithGroup(meta: StepMeta, name: string, log: ChangeLog): StepMeta {
+  return meta.groups.some(entry => entry.name === name) ? meta : { ...meta, groups: withNewGroup(meta.groups, name, log) };
 }
 
 const groupName = (name: string) => name.trim();
@@ -813,11 +827,14 @@ export function todoNearGroups(groups: readonly Pick<TodoGroup, "name">[], name:
 
 const nameWords = (name: string) => name.normalize("NFKC").toLowerCase().split(/[\s\p{P}\p{S}]+/u).filter(Boolean);
 
+function nearGroupFailure(groups: readonly Pick<TodoGroup, "name">[], word: string, except?: string): TodoOperationFailure | undefined {
+  const near = todoNearGroups(groups, word, except);
+  return near.length ? { ok: false, error: "near-group", detail: { near, word } } : undefined;
+}
+
 function claudeGroupProblem(groups: readonly TodoGroup[], name: string, newGroup: boolean | undefined): TodoOperationFailure | undefined {
   if (groups.some(group => group.name === name)) return undefined;
-  const near = todoNearGroups(groups, name);
-  if (near.length) return { ok: false, error: "near-group", detail: { near, word: name } };
-  return newGroup ? undefined : { ok: false, error: "unknown-group", detail: { word: name } };
+  return nearGroupFailure(groups, name) ?? (newGroup ? undefined : { ok: false, error: "unknown-group", detail: { word: name } });
 }
 
 export const TODO_STATE_CHECKBOXES = ["[ ]", "[x]", "[X]"] as const;
@@ -1101,6 +1118,7 @@ function forgetLearned(groups: readonly TodoGroup[], unbound: readonly string[],
 function step(items: TodoItem[], operation: TodoStepOperation, author: TodoAuthor, now: number, newId: TodoOperationContext["newId"], log: ChangeLog, meta: StepMeta): StepResult {
   const find = (id: string) => items.find(item => item.id === id);
   const unchanged = (itemId: string): StepResult => ({ ok: true, items, itemId, reevaluate: [] });
+  const replaceUnlogged = (item: TodoItem, next: TodoItem): StepResult => ({ ok: true, itemId: item.id, reevaluate: [], unlogged: true, items: items.map(entry => entry.id === item.id ? next : entry) });
   const setGroups = (groups: readonly TodoGroup[], next: TodoItem[] = items): StepResult => ({ ok: true, items: next, itemId: "", reevaluate: [], meta: { ...meta, groups } });
   const writeMemo = (item: TodoItem, section: WorkMemoSection, text: string): StepResult => {
     const previous = item.workMemo[section];
@@ -1154,8 +1172,8 @@ function step(items: TodoItem[], operation: TodoStepOperation, author: TodoAutho
     }
     case "add": {
       const title = operation.title.trim();
-      if (!title) return { ok: false, error: "empty-title" };
-      if (title.length > TODO_TITLE_MAX) return { ok: false, error: "title-too-long" };
+      const invalid = titleLengthProblem(title);
+      if (invalid) return invalid;
       if (!liveParentIn(items, operation.parentId)) return { ok: false, error: "invalid-parent" };
       if ((operation.dueReason !== undefined || operation.priorityReason !== undefined || operation.sourceSession !== undefined || operation.placedFrom !== undefined || operation.caseWords !== undefined || operation.basis !== undefined || operation.imported !== undefined) && author !== "claude") return { ok: false, error: "author-not-allowed" };
       const template = operation.templateId === undefined ? undefined : meta.templates.find(entry => entry.id === operation.templateId);
@@ -1168,7 +1186,7 @@ function step(items: TodoItem[], operation: TodoStepOperation, author: TodoAutho
         const problem = (rootGroup !== undefined ? claudeGroupProblem(meta.groups, rootGroup, operation.newGroup) : undefined)
           ?? todoTitleProblem(items, { title, parentId: operation.parentId, group: rootGroup ?? null });
         if (problem) return { ...problem, detail: { ...problem.detail, title } };
-        if (rootGroup !== undefined && !meta.groups.some(entry => entry.name === rootGroup)) nextMeta = { ...meta, groups: withNewGroup(meta.groups, rootGroup, log) };
+        if (rootGroup !== undefined) nextMeta = metaWithGroup(meta, rootGroup, log);
       }
       const taken = new Set(items.map(item => item.id));
       const itemId = newId(taken);
@@ -1186,7 +1204,7 @@ function step(items: TodoItem[], operation: TodoStepOperation, author: TodoAutho
         ...(operation.start ? { start: operation.start } : {}), ...(operation.priority ? { priority: operation.priority } : {}),
         ...(operation.waiting?.trim() ? { waiting: operation.waiting.trim() } : {}), ...(operation.repeat ? { repeat: operation.repeat } : {}),
         ...(operation.estimate ? { estimate: operation.estimate } : {}), ...(operation.tags?.trim() ? { tags: operation.tags.trim() } : {}) };
-      const item = withGuesses(base, guessesWith({ guesses: guessesWith(base, "due", operation.due, operation.dueReason) }, "priority", operation.priority, operation.priorityReason));
+      const item = withGuesses(base, operationGuesses(base, operation));
       let next = placeAmongSiblings(items, item, operation.position);
       log(itemId, "item", null, { parentId: item.parentId, title, position: siblingPosition(next, item), ...(item.parentId === null ? { placeGroup: item.group ?? null } : {}) }, author === "claude" ? { basis: addBasis } : undefined);
       const budget = { left: TODO_TEMPLATE_NODES_MAX - 1 };
@@ -1228,8 +1246,8 @@ function step(items: TodoItem[], operation: TodoStepOperation, author: TodoAutho
       const name = groupName(operation.name);
       if (!isTodoGroupName(name)) return { ok: false, error: "invalid-name" };
       if (meta.groups.some(group => group.name === name)) return { ok: false, error: "group-exists" };
-      const near = author === "claude" ? todoNearGroups(meta.groups, name) : [];
-      if (near.length) return { ok: false, error: "near-group", detail: { near, word: name } };
+      const nearFailure = author === "claude" ? nearGroupFailure(meta.groups, name) : undefined;
+      if (nearFailure) return nearFailure;
       return setGroups(withNewGroup(meta.groups, name, log));
     }
     case "groupFolderAdd": {
@@ -1287,8 +1305,8 @@ function step(items: TodoItem[], operation: TodoStepOperation, author: TodoAutho
       if (!isTodoGroupName(to)) return { ok: false, error: "invalid-name" };
       if (to === operation.name) return unchanged("");
       if (meta.groups.some(group => group.name === to)) return { ok: false, error: "group-exists" };
-      const near = author === "claude" ? todoNearGroups(meta.groups, to, operation.name) : [];
-      if (near.length) return { ok: false, error: "near-group", detail: { near, word: to } };
+      const nearFailure = author === "claude" ? nearGroupFailure(meta.groups, to, operation.name) : undefined;
+      if (nearFailure) return nearFailure;
       const groups = meta.groups.map(group => group.name === operation.name ? { ...group, name: to } : group);
       log("", "groups", before, groupRecord(groups, to));
       return setGroups(groups, renameGroupOnItems(items, operation.name, to, now, log));
@@ -1344,8 +1362,8 @@ function step(items: TodoItem[], operation: TodoStepOperation, author: TodoAutho
       if (item.deletedAt !== undefined) return { ok: false, error: "deleted" };
       if ((operation.dueReason !== undefined || operation.priorityReason !== undefined) && author !== "claude") return { ok: false, error: "author-not-allowed" };
       const title = operation.title?.trim();
-      if (operation.title !== undefined && !title) return { ok: false, error: "empty-title" };
-      if (title !== undefined && title.length > TODO_TITLE_MAX) return { ok: false, error: "title-too-long" };
+      const invalid = title === undefined ? undefined : titleLengthProblem(title);
+      if (invalid) return invalid;
       let nextMeta = meta;
       const group = typeof operation.group === "string" ? operation.group.trim() || null : operation.group;
       if (judged) {
@@ -1356,7 +1374,7 @@ function step(items: TodoItem[], operation: TodoStepOperation, author: TodoAutho
         if (problem) return { ...problem, detail: { ...problem.detail, title: problem.detail?.title ?? item.title } };
         const unstable = regroup !== undefined || (title !== undefined && title !== item.title) ? unstableFailure(items, meta, item, now, regroup !== undefined, operation.basis === "requested") : undefined;
         if (unstable) return unstable;
-        if (typeof regroup === "string" && !meta.groups.some(entry => entry.name === regroup)) nextMeta = { ...meta, groups: withNewGroup(meta.groups, regroup, log) };
+        if (typeof regroup === "string") nextMeta = metaWithGroup(meta, regroup, log);
       }
       let updated: TodoItem = item;
       let touched = false;
@@ -1379,7 +1397,7 @@ function step(items: TodoItem[], operation: TodoStepOperation, author: TodoAutho
       set("repeat", operation.repeat);
       set("estimate", operation.estimate);
       set("tags", typeof operation.tags === "string" ? operation.tags.trim() || null : operation.tags);
-      let guesses = guessesWith({ guesses: guessesWith(updated, "due", operation.due, operation.dueReason) }, "priority", operation.priority, operation.priorityReason);
+      let guesses = operationGuesses(updated, operation);
       if ("restoreGuess" in operation && updated[operation.restoreGuess.field] === operation.restoreGuess.guess.value) guesses = { ...guesses, [operation.restoreGuess.field]: operation.restoreGuess.guess };
       if (touched) updated = withGuesses(updated, guesses);
       const completion = operation.state === "done" ? "manual" as const : undefined;
@@ -1569,7 +1587,7 @@ function step(items: TodoItem[], operation: TodoStepOperation, author: TodoAutho
       const next = withAskLists(item, dismissedAsks,
         [...(item.asksClosedInTodo ?? []), ...(operation.place === "todo" ? [operation.message] : [])],
         operation.place === "ticked" ? [...(item.asksTicked ?? []), operation.message] : (item.asksTicked ?? []).filter(message => message !== operation.message));
-      return { ok: true, itemId: item.id, reevaluate: [], unlogged: true, items: items.map(entry => entry.id === item.id ? next : entry) };
+      return replaceUnlogged(item, next);
     }
     case "untickAsk": {
       const item = find(operation.id);
@@ -1577,7 +1595,7 @@ function step(items: TodoItem[], operation: TodoStepOperation, author: TodoAutho
       if (item.deletedAt !== undefined) return { ok: false, error: "deleted" };
       if (item.asksTicked?.includes(operation.message) !== true) return unchanged(item.id);
       const next = withAskLists(item, (item.dismissedAsks ?? []).filter(message => message !== operation.message), item.asksClosedInTodo ?? [], item.asksTicked);
-      return { ok: true, itemId: item.id, reevaluate: [], unlogged: true, items: items.map(entry => entry.id === item.id ? next : entry) };
+      return replaceUnlogged(item, next);
     }
     case "noteConversationWork": {
       const item = linkedTodoItem(items, operation.sessionId);
@@ -1721,7 +1739,7 @@ export function isTodoTidyStep(value: unknown): value is TodoTidyStep {
   if (!isRecord(value) || typeof value.id !== "string" || value.id.length === 0) return false;
   switch (value.kind) {
     case "move": return (value.parentId === null || typeof value.parentId === "string") && (value.group === undefined || typeof value.group === "string")
-      && (value.position === undefined || (Number.isSafeInteger(value.position) && (value.position as number) >= 0)) && (value.requested === undefined || value.requested === true);
+      && (value.position === undefined || isNonNegativeSafeInteger(value.position)) && (value.requested === undefined || value.requested === true);
     case "merge": return typeof value.into === "string" && value.into.length > 0 && (value.requested === undefined || value.requested === true) && (value.flattened === undefined || value.flattened === true);
     case "rename": return typeof value.title === "string" && value.title.trim().length > 0 && value.title.length <= TODO_TITLE_MAX && (value.requested === undefined || value.requested === true);
     case "add": return Array.isArray(value.items) && value.items.length > 0 && value.items.every(isTidyNode);
@@ -1743,7 +1761,7 @@ function isTodoTidyRecord(value: unknown): value is TodoTidyRecord {
 
 export const TODO_ID_MAX = 64;
 export const TODO_MEMO_TEXT_MAX = 100_000;
-export const isTodoTime = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value >= 0;
+export const isTodoTime = (value: unknown): value is number => isNonNegativeNumber(value);
 export const isTodoId = (value: unknown): value is string => typeof value === "string" && value.length > 0 && value.length <= TODO_ID_MAX;
 export const isTodoSessionId = (value: unknown): value is string => typeof value === "string" && /^[0-9A-Za-z_-]{1,100}$/.test(value);
 export const isTodoDate = (value: unknown): value is string => typeof value === "string" && TODO_DUE_PATTERN.test(value);
@@ -1800,11 +1818,15 @@ function isTodoGuesses(value: unknown): value is TodoGuesses {
   return isRecord(value) && guess(value.due) && guess(value.priority);
 }
 
+export function isTodoStartFields(value: Readonly<Record<string, unknown>>): boolean {
+  return isTodoTime(value.at) && (TODO_START_KINDS as readonly unknown[]).includes(value.kind) && isTodoBriefText(value.brief)
+    && (value.current === undefined || isTodoMemoText(value.current)) && (value.next === undefined || isTodoMemoText(value.next))
+    && (value.stale === undefined || value.stale === true);
+}
+
 function isTodoStart(value: unknown): value is TodoStart {
   const text = (entry: unknown) => entry === undefined || typeof entry === "string";
-  return isRecord(value) && isTodoTime(value.at) && (TODO_START_KINDS as readonly unknown[]).includes(value.kind) && isTodoBriefText(value.brief)
-    && text(value.sessionId) && text(value.tab) && (value.current === undefined || isTodoMemoText(value.current)) && (value.next === undefined || isTodoMemoText(value.next))
-    && (value.stale === undefined || value.stale === true);
+  return isRecord(value) && isTodoStartFields(value) && text(value.sessionId) && text(value.tab);
 }
 
 function isTodoPlace(value: unknown): value is TodoPlace {
@@ -1815,6 +1837,8 @@ function isTodoPlace(value: unknown): value is TodoPlace {
 type TodoFieldShape = (value: unknown, item?: Readonly<Record<string, unknown>>) => boolean;
 type TodoListShape = TodoFieldShape & { readonly entry: TodoFieldShape };
 const eachOf = (entry: TodoFieldShape): TodoListShape => Object.assign((value: unknown, item?: Readonly<Record<string, unknown>>) => Array.isArray(value) && value.every(each => entry(each, item)), { entry });
+
+const isDismissedAskRef: TodoFieldShape = (value, item) => typeof value === "string" && Array.isArray(item?.dismissedAsks) && item.dismissedAsks.includes(value);
 
 const TODO_ITEM_SHAPE_TABLE = {
   id: isTodoId,
@@ -1848,8 +1872,8 @@ const TODO_ITEM_SHAPE_TABLE = {
   conversations: eachOf(isTodoConversationLink),
   starts: eachOf(isTodoStart),
   dismissedAsks: eachOf(isTodoAskIdentity),
-  asksTicked: eachOf((value, item) => typeof value === "string" && Array.isArray(item?.dismissedAsks) && item.dismissedAsks.includes(value)),
-  asksClosedInTodo: eachOf((value, item) => typeof value === "string" && Array.isArray(item?.dismissedAsks) && item.dismissedAsks.includes(value)),
+  asksTicked: eachOf(isDismissedAskRef),
+  asksClosedInTodo: eachOf(isDismissedAskRef),
   decisionLog: eachOf(isTodoDecision),
 } satisfies Partial<Record<keyof TodoItem, TodoFieldShape>>;
 export const TODO_ITEM_SHAPES: { readonly [Field in keyof typeof TODO_ITEM_SHAPE_TABLE]: TodoFieldShape } = TODO_ITEM_SHAPE_TABLE;
@@ -2109,7 +2133,7 @@ export function isTodoDocFields(value: Record<string, unknown>): boolean {
 }
 
 export function isTodoDoc(value: unknown): value is TodoDoc {
-  return isRecord(value) && isTodoDocFields(value) && (value.kind !== "image" || (typeof value.mediaType === "string" && value.mediaType in TODO_IMAGE_EXTENSIONS));
+  return isRecord(value) && isTodoDocFields(value) && (value.kind !== "image" || (typeof value.mediaType === "string" && value.mediaType in IMAGE_EXTENSIONS));
 }
 
 export interface TodoImageRef {
@@ -2366,12 +2390,16 @@ export function todoAskDismissals(items: readonly TodoItem[]): string[] {
   });
 }
 
+function liveItemAsks(items: readonly TodoItem[], key: "asksTicked" | "asksClosedInTodo"): string[] {
+  return items.flatMap(item => item.deletedAt === undefined ? item[key] ?? [] : []);
+}
+
 export function todoAsksTicked(items: readonly TodoItem[]): string[] {
-  return items.flatMap(item => item.deletedAt === undefined ? item.asksTicked ?? [] : []);
+  return liveItemAsks(items, "asksTicked");
 }
 
 export function todoAsksClosedInTodo(items: readonly TodoItem[]): string[] {
-  return items.flatMap(item => item.deletedAt === undefined ? item.asksClosedInTodo ?? [] : []);
+  return liveItemAsks(items, "asksClosedInTodo");
 }
 
 export function todoScopeIds(items: readonly Pick<TodoItem, "id" | "parentId">[], rootId: string): Set<string> {
@@ -2698,7 +2726,7 @@ export function applyTodoOperation(document: TodoDocument, operation: TodoOperat
       return { ...change, acknowledged: true as const };
     });
     if (!marked) return { ok: true, document, itemId: "", changed: false };
-    return { ok: true, itemId: "", changed: true, document: { ...document, version: TODO_DOCUMENT_VERSION, revision: document.revision + 1, items, groups: meta.groups, changes: acknowledged } };
+    return revisedResult(document, "", { items, groups: meta.groups, changes: acknowledged });
   }
 
   if (operation.kind === "recordDecisions" || operation.kind === "migrateDecisions") return applyDecisionOperation(document, items, operation);
@@ -2897,7 +2925,11 @@ function applyDecisionOperation(document: TodoDocument, items: readonly TodoItem
   const recorded = next !== seeded;
   const migrated = seeded.some((entry, index) => entry !== items[index]);
   if (!recorded && !migrated) return { ok: true, document, itemId, changed: false };
-  return { ok: true, itemId, changed: true, document: { ...document, version: TODO_DOCUMENT_VERSION, revision: document.revision + 1, items: next, decisionsMigrated: true } };
+  return revisedResult(document, itemId, { items: next, decisionsMigrated: true });
+}
+
+function revisedResult(document: TodoDocument, itemId: string, updates: Partial<TodoDocument>): TodoOperationResult {
+  return { ok: true, itemId, changed: true, document: { ...document, ...updates, version: TODO_DOCUMENT_VERSION, revision: document.revision + 1 } };
 }
 
 function changeLogWith(document: TodoDocument, previous: readonly TodoChange[], logged: readonly TodoChange[], before: readonly TodoItem[], after: readonly TodoItem[]): Pick<TodoDocument, "changes" | typeof TODO_HELD> {

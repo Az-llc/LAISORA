@@ -9,6 +9,7 @@ import { HUMAN_REJECTED_TOOL_RESULT_RE, isHumanRejectedToolResult, taskNotificat
 import type { SteeringSignalSummary } from "./steering-envelope";
 import { conductorStopTarget } from "./tool-intent";
 import { capOldest } from "./evict-oldest";
+import { toNumberOrNaN } from "./number-guards";
 
 export const MAX_RECENT_FINISHED = 200;
 export const MAX_SIGNALS = 200;
@@ -154,7 +155,7 @@ export interface GuardrailExecutor {
 export const MAX_AUTO_LEVEL: GuardrailLevel = 3;
 
 export function normalizeAutoMaxLevel(value: unknown, fallback: GuardrailLevel = 1): GuardrailLevel {
-  const n = typeof value === "number" ? value : typeof value === "string" ? Number(value) : NaN;
+  const n = toNumberOrNaN(value);
   if (!Number.isFinite(n)) return fallback;
   const clamped = Math.min(MAX_AUTO_LEVEL, Math.max(0, Math.trunc(n)));
   return clamped as GuardrailLevel;
@@ -305,6 +306,10 @@ export function computeErrorFingerprintHash(toolName: string, rawResultText?: st
   return createHash("sha256").update(fp).digest("hex");
 }
 
+function signalIdFor(rootKey: string): string {
+  return createHash("sha256").update(rootKey).digest("hex").slice(0, 16);
+}
+
 function getOrCreateSubject(state: GuardrailState, subjectId: GuardrailSubjectId): GuardrailSubjectState {
   let sub = state.subjects[subjectId];
   if (!sub) {
@@ -316,6 +321,13 @@ function getOrCreateSubject(state: GuardrailState, subjectId: GuardrailSubjectId
     state.subjects[subjectId] = sub;
   }
   return sub;
+}
+
+function addEvidenceToolUse(evidence: GuardrailSignal["evidence"], toolUseId: string): void {
+  const ids = (evidence.toolUseIds ??= []);
+  if (ids.includes(toolUseId)) return;
+  ids.push(toolUseId);
+  evidence.toolUseIds = capOldest(ids, MAX_EVIDENCE_TOOL_USES).items;
 }
 
 function foldEvent(state: GuardrailState, ev: NormalizedEvent): GuardrailState {
@@ -442,7 +454,7 @@ function foldEvent(state: GuardrailState, ev: NormalizedEvent): GuardrailState {
 
     if (rFl1Hit) {
       const rootKey = `${targetSubjectId}|${rFl1ToolName}|${rFl1FingerprintHash ?? "unfingerprinted"}`;
-      const signalId = createHash("sha256").update(rootKey).digest("hex").slice(0, 16);
+      const signalId = signalIdFor(rootKey);
       const existing = state.signals.find((s) => s.signalId === signalId);
       if (existing) {
         existing.count += 1;
@@ -454,13 +466,7 @@ function foldEvent(state: GuardrailState, ev: NormalizedEvent): GuardrailState {
           existing.evidence.fingerprintHash = rFl1FingerprintHash;
         }
         Object.assign(existing.evidence, lostEvidence(rFl1FingerprintHash));
-        if (!existing.evidence.toolUseIds) {
-          existing.evidence.toolUseIds = [];
-        }
-        if (!existing.evidence.toolUseIds.includes(ev.toolUseId)) {
-          existing.evidence.toolUseIds.push(ev.toolUseId);
-          existing.evidence.toolUseIds = capOldest(existing.evidence.toolUseIds, MAX_EVIDENCE_TOOL_USES).items;
-        }
+        addEvidenceToolUse(existing.evidence, ev.toolUseId);
       } else {
         if (state.signals.length >= MAX_SIGNALS) {
           state.droppedSignalCount += 1;
@@ -484,20 +490,14 @@ function foldEvent(state: GuardrailState, ev: NormalizedEvent): GuardrailState {
       }
     } else if (rFl2Hit) {
       const rootKey = `${targetSubjectId}|${toolName}|${fingerprintHash}`;
-      const signalId = createHash("sha256").update(rootKey).digest("hex").slice(0, 16);
+      const signalId = signalIdFor(rootKey);
       const existing = state.signals.find((s) => s.signalId === signalId);
       if (existing) {
         existing.count += 1;
         existing.lastAt = ev.timestamp;
         existing.confidence = "signature";
         Object.assign(existing.evidence, lostEvidence(fingerprintHash));
-        if (!existing.evidence.toolUseIds) {
-          existing.evidence.toolUseIds = [];
-        }
-        if (!existing.evidence.toolUseIds.includes(ev.toolUseId)) {
-          existing.evidence.toolUseIds.push(ev.toolUseId);
-          existing.evidence.toolUseIds = capOldest(existing.evidence.toolUseIds, MAX_EVIDENCE_TOOL_USES).items;
-        }
+        addEvidenceToolUse(existing.evidence, ev.toolUseId);
       } else {
         if (state.signals.length >= MAX_SIGNALS) {
           state.droppedSignalCount += 1;
@@ -607,7 +607,7 @@ function upsertObservedSignal(
   count: number | undefined,
   evidence: GuardrailSignal["evidence"]
 ): void {
-  const signalId = createHash("sha256").update(rootKey).digest("hex").slice(0, 16);
+  const signalId = signalIdFor(rootKey);
   const existing = state.signals.find((s) => s.signalId === signalId);
   if (existing) {
     existing.lastAt = lastAt;
@@ -704,7 +704,7 @@ function foldDivergence(
                 : 0;
 
       const rootKey = `divergence|${record.divergenceId}`;
-      const signalId = createHash("sha256").update(rootKey).digest("hex").slice(0, 16);
+      const signalId = signalIdFor(rootKey);
 
       const existingSignal = state.signals.some((s) => s.signalId === signalId);
       if (existingSignal) {
@@ -777,7 +777,7 @@ export function foldGuardrail(state: GuardrailState, input: GuardrailInput): Gua
   return next;
 }
 
-const TURN_END_KINDS: ReadonlySet<NormalizedEvent["kind"]> = new Set<NormalizedEvent["kind"]>(["turn_completed", "turn_interrupted", "turn_failed", "conversation_closed"]);
+export const TURN_END_KINDS: ReadonlySet<NormalizedEvent["kind"]> = new Set<NormalizedEvent["kind"]>(["turn_completed", "turn_interrupted", "turn_failed", "conversation_closed"]);
 
 export function isDelegationFoldEvent(event: NormalizedEvent): boolean {
   return event.kind === "tool_call_started" || event.kind === "tool_call_finished" || event.kind === "turn_started" || TURN_END_KINDS.has(event.kind);

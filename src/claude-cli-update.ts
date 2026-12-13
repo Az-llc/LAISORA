@@ -34,6 +34,7 @@ import { output, store } from "./host-context";
 import { launchingOrTurnRunning } from "./session";
 import { EXECUTORS, type ExecutorId, type ExternalExecutorId } from "./orchestration-executors";
 import { detectExternalExecutor, externalRunActive, externalRunActiveAnywhere, holdExternalRunsDuring, markExternalExecutorUpdating, resolveExternalExecutable, setExternalRunMarkerDirectory } from "./orchestration-external";
+import { windowsProgramFilesDir } from "./path-containment";
 import type { ApiKeyPolicy } from "./protocol";
 import { postSettingsState } from "./settings-panel";
 
@@ -67,7 +68,7 @@ const lastLogged = new Map<ExecutorId | "all", string>();
 const latestLookups = new Map<ExecutorId, { version: string; at: number }>();
 
 function managedSettingsFile(): string {
-  if (process.platform === "win32") return join(process.env.ProgramFiles ?? "C:\\Program Files", "ClaudeCode", "managed-settings.json");
+  if (process.platform === "win32") return join(windowsProgramFilesDir(), "ClaudeCode", "managed-settings.json");
   if (process.platform === "darwin") return "/Library/Application Support/ClaudeCode/managed-settings.json";
   return "/etc/claude-code/managed-settings.json";
 }
@@ -207,6 +208,15 @@ function apiKeyPolicy(): ApiKeyPolicy {
   return configuredApiKeyPolicy();
 }
 
+function updateTarget(id: ExecutorId, executable: string, childEnv: NodeJS.ProcessEnv, readVersion: UpdateTarget["readVersion"]): UpdateTarget {
+  return {
+    executable,
+    env: windowsStandardEnv(childEnv, process.platform),
+    knownVersion: knownExecutorVersion(id),
+    readVersion,
+  };
+}
+
 async function claudeUpdateTarget(): Promise<UpdateTarget | CliUpdateSkip> {
   const resolved = await resolveClaudeCodeExecutable(configuredClaudeExecutablePath(getLaisoraConfiguration()));
   const executable = await nativeClaudeUpdateTarget(resolved.path);
@@ -222,12 +232,7 @@ async function claudeUpdateTarget(): Promise<UpdateTarget | CliUpdateSkip> {
   let decision = decideClaudeCliUpdate(inputs);
   if (decision.run) decision = decideClaudeCliUpdate({ ...inputs, globalConfig: await readJson(claudeGlobalConfigFile()) });
   if (!decision.run || executable === undefined) return decision.run ? "notNative" : decision.reason;
-  return {
-    executable,
-    env: windowsStandardEnv(childEnv, process.platform),
-    knownVersion: knownExecutorVersion("claude"),
-    readVersion: () => checkClaudeCodeVersion(executable, policy),
-  };
+  return updateTarget("claude", executable, childEnv, () => checkClaudeCodeVersion(executable, policy));
 }
 
 function externalUpdateTarget(id: ExternalExecutorId): UpdateTarget | CliUpdateSkip {
@@ -235,15 +240,10 @@ function externalUpdateTarget(id: ExternalExecutorId): UpdateTarget | CliUpdateS
   if (!executable) return "notInstalled";
   if (!isStandaloneExternalInstall(id, executable, process.env.LOCALAPPDATA, process.platform)) return "notStandalone";
   const policy = apiKeyPolicy();
-  return {
-    executable,
-    env: windowsStandardEnv(buildClaudeEnv(process.env, "externalCli", policy).env, process.platform),
-    knownVersion: knownExecutorVersion(id),
-    readVersion: async () => {
-      const detected = await detectExternalExecutor(id, policy, { resolve: () => executable });
-      return detected.state === "found" ? detected.version : undefined;
-    },
-  };
+  return updateTarget(id, executable, buildClaudeEnv(process.env, "externalCli", policy).env, async () => {
+    const detected = await detectExternalExecutor(id, policy, { resolve: () => executable });
+    return detected.state === "found" ? detected.version : undefined;
+  });
 }
 
 async function latestReleaseVersion(id: ExecutorId, sources: readonly string[]): Promise<string | undefined> {

@@ -184,13 +184,27 @@ function hasFactMarker(why: string): boolean {
   return ASK_FACT_MARKERS.some((marker) => marker.test(why)) || (NON_LATIN_LETTER.test(why) && ASK_EMBEDDED_LATIN_WORD.test(why));
 }
 
-function restates(text: string, subject: string): boolean {
-  const a = askTextFeatures(text);
-  const b = askTextFeatures(subject);
-  if (a.normalized === "" || b.normalized === "") return false;
+export interface AskTextMatchLimits {
+  readonly containmentMinChars: number;
+  readonly containmentMinRatio: number;
+  readonly similarityMin: number;
+}
+
+export function nearlySameAskText(a: AskTextFeatures, b: AskTextFeatures, limits: AskTextMatchLimits): boolean {
   const [shorter, longer] = a.normalized.length <= b.normalized.length ? [a, b] : [b, a];
-  return (longer.normalized.includes(shorter.normalized) && shorter.normalized.length >= ASK_RESTATEMENT_CONTAINMENT_MIN_RATIO * longer.normalized.length)
-    || bigramSimilarity(a, b) >= ASK_RESTATEMENT_SIMILARITY_MIN;
+  if (shorter.normalized === "") return false;
+  const contained = shorter.normalized.length >= limits.containmentMinChars
+    && shorter.normalized.length >= limits.containmentMinRatio * longer.normalized.length
+    && longer.normalized.includes(shorter.normalized);
+  return contained || bigramSimilarity(a, b) >= limits.similarityMin;
+}
+
+function restates(text: string, subject: string): boolean {
+  return nearlySameAskText(askTextFeatures(text), askTextFeatures(subject), {
+    containmentMinChars: 0,
+    containmentMinRatio: ASK_RESTATEMENT_CONTAINMENT_MIN_RATIO,
+    similarityMin: ASK_RESTATEMENT_SIMILARITY_MIN,
+  });
 }
 
 export type AskQualityIssue =
@@ -217,13 +231,12 @@ export function parsePlanBlock(source: string): PlanBlock | null {
 
 export const ASK_BLOCK_LINE = /^( *)(- )?([a-z]+):(?: (.*))?$/;
 const PLAN_KEYS = ["goal"] as const;
-const ASK_LIST_KEYS = ["options", "steps"] as const;
 const ASK_SCALAR_KEYS = ["kind", "title", "why", "details", "default"] as const;
-const ASK_ROOT_KEYS = [...ASK_SCALAR_KEYS, ...ASK_LIST_KEYS] as const;
 const OPTION_KEYS = ["label", "effect", "pros", "cons", "recommended"] as const;
 const STEP_KEYS = ["do", "look"] as const;
+const ASK_LISTS = { options: OPTION_KEYS, steps: STEP_KEYS } as const;
 const KEY_TYPO_MIN_LENGTH = 3;
-const ASK_KEYS: readonly string[] = [...ASK_ROOT_KEYS, ...OPTION_KEYS, ...STEP_KEYS];
+const ASK_KEYS: readonly string[] = [...ASK_SCALAR_KEYS, ...Object.keys(ASK_LISTS), ...Object.values(ASK_LISTS).flat()];
 
 export function isPartialAskLine(line: string): boolean {
   const match = /^ *(?:-(?: ([a-z]*))?|([a-z]+))$/.exec(line) ?? /^ {0,3}[`~]{1,2}$/.exec(line);
@@ -269,7 +282,7 @@ const SCALAR_LIST_ITEM = /^  - (.*)$/;
 const PLAN_SCHEMA: BlockSchema = { root: PLAN_KEYS, lists: {} };
 const ASK_SCHEMA: BlockSchema = {
   root: ASK_SCALAR_KEYS,
-  lists: { options: OPTION_KEYS, steps: STEP_KEYS },
+  lists: ASK_LISTS,
   oneList: true,
   multiline: "details",
   skipEntry: (key, value) => key === "recommended" && value !== "true",

@@ -2,11 +2,9 @@ import { holdsAskAnswerLine } from "./ask-parser";
 import { askBlocksIn } from "./markdown-ast";
 import type { ImageRefInfo, RestoredApprovalCard } from "./protocol";
 import { surrogateSafeEnd } from "./text-clip";
-import { createScopedCursors } from "./scoped-cursors";
+import { createScopedCursors, CURSOR_ENTRY_BYTES, olderPage } from "./scoped-cursors";
 
 export const CONVERSATION_CURSOR_MAX = 512;
-
-const CURSOR_ENTRY_BYTES = 160;
 
 export type ConversationHistoryErrorReason =
   | "invalid-cursor"
@@ -130,28 +128,10 @@ export function conversationMessageByUuid(scopeKey: string, uuid: string): Conve
 
 export function nextConversationChunk(request: ConversationChunkRequest): ConversationChunkPage {
   const { scopeKey, cursor, maxItems } = request;
-  if (!Number.isInteger(maxItems) || maxItems < 1) {
-    throw new ConversationHistoryError("invalid-request");
-  }
-  const reg = store.touch(scopeKey);
-  const state = store.cursorAt(cursor);
-  if (state === undefined || state.scopeKey !== scopeKey) {
-    throw new ConversationHistoryError("invalid-cursor");
-  }
-  const end = Math.min(state.position, reg.messages.length);
+  const { registration: reg, position } = store.resume(scopeKey, cursor, maxItems, (reason) => new ConversationHistoryError(reason));
+  const end = Math.min(position, reg.messages.length);
   const start = Math.max(0, end - maxItems);
-  const items = reg.messages.slice(start, end);
-  const hasMore = start > 0;
-  return {
-    items,
-    nextCursor: hasMore ? store.cursorFor(scopeKey, start) : undefined,
-    hasMore,
-    coverage: {
-      returnedCount: items.length,
-      remainingOlderCount: start,
-      oldestReached: !hasMore,
-    },
-  };
+  return olderPage(reg.messages, start, end, () => store.cursorFor(scopeKey, start));
 }
 
 export function conversationHistoryStats(): ConversationHistoryStats {

@@ -1,10 +1,9 @@
-import { isComposingKey } from "./composing";
+import { isComposingKey, onCommitCancelKeys } from "./composing";
 import * as l10n from "@vscode/l10n";
 import { base64LengthOfBytes, decodedMegabytesText } from "../image-limits";
 import {
   TODO_DETAIL_SECTIONS,
   TODO_IMAGE_MAX_BASE64_LEN,
-  TODO_USER_MEMO_MAX,
   type TodoDetailItem,
   type TodoDetailMessage,
   type TodoWorkMessage,
@@ -16,13 +15,15 @@ import {
   type TodoListItem,
   type WebviewToHost,
 } from "../protocol";
-import { TODO_LAISORA, TODO_DOC_LABEL_MAX, TODO_DOC_TARGET_MAX, TODO_ESTIMATE_PATTERN, TODO_IMAGE_EXTENSIONS, TODO_TAGS_MAX, TODO_TIME_UNKNOWN, TODO_TITLE_MAX, TODO_WAITING_MAX, todoDecisionGroups, todoFinishedIds, type TodoDecision, type TodoImageMediaType, type TodoState, type WorkMemoSection } from "../todo-model";
+import { TODO_LAISORA, TODO_DOC_LABEL_MAX, TODO_DOC_TARGET_MAX, TODO_ESTIMATE_PATTERN, TODO_TIME_UNKNOWN, TODO_TITLE_MAX, todoDecisionGroups, todoFinishedIds, type TodoDecision, type TodoImageMediaType, type TodoState, type WorkMemoSection } from "../todo-model";
 import { askAnswerPrefix } from "../ask-parser";
+import { IMAGE_EXTENSIONS } from "../image-extensions";
 import { formatDateTime } from "./l10n";
 import {
   formatTodoDay,
   isTextEntryTarget,
   openTodoMenu,
+  todoMemoArea,
   readImageAsBase64,
   TODO_MEMO_LABELS,
   TODO_PRIORITY_LABELS,
@@ -30,10 +31,11 @@ import {
   TODO_STATE_LABELS,
   todoButton,
   todoChangeRow, todoRevertUnit,
-  todoClearNotice,
+  todoHistoryRow,
+  TODO_LAISORA_NAME,
+  todoSetNotice,
   todoCloseButton,
   TodoTypingGuard,
-  todoFillNotice,
   todoDateInput,
   todoDateEl,
   todoGroupSelect,
@@ -42,10 +44,13 @@ import {
   todoParentSelect,
   todoPriorityOptions,
   todoRepeatLabel,
-  todoRepeatOptions,
+  todoDot,
+  todoEstimateField,
+  todoRepeatSelect,
+  todoTagsField,
+  todoWaitingField,
   TODO_REPLY_WAIT_MS,
   todoSegment,
-  todoSelect,
   todoSpan,
   todoStateIcon,
   todoStateMenu,
@@ -62,7 +67,7 @@ import {
 import { todoMoveSteps } from "./todo-organize";
 import { localDateKey, todoRootGroup } from "./todo-rows";
 import { MARKS } from "./marks";
-import { element as todoEl, labelledElement, textInput } from "./element";
+import { element as todoEl, focusAtEnd, labelledElement, markDropSide, menuTrigger, textInput, togglePressed } from "./element";
 import { todoGroupLabel } from "../todo-labels";
 
 export interface TodoGroupPlaces {
@@ -99,7 +104,7 @@ const SECTION_LABELS: Record<TodoDetailSection, () => string> = {
 };
 
 const FOLDABLE: ReadonlySet<TodoDetailSection> = new Set(["note", "memo", "docs", "kids", "fields", "info", "hist"]);
-const isImageType = (type: string): type is TodoImageMediaType => type in TODO_IMAGE_EXTENSIONS;
+const isImageType = (type: string): type is TodoImageMediaType => type in IMAGE_EXTENSIONS;
 const MEMO_REST: readonly WorkMemoSection[] = ["decisions", "open", "files"];
 const firstLine = (text: string) => text.split("\n").find(line => line.trim()) ?? "";
 const IMAGE_CACHE_MAX = 50;
@@ -171,8 +176,7 @@ export class TodoDetail {
   }
 
   setNotice(notice: string | null): void {
-    if (notice === null) todoClearNotice(this.noticeEl, this.dialog);
-    else todoFillNotice(this.noticeEl, [notice], () => this.setNotice(null));
+    todoSetNotice(this.noticeEl, this.dialog, notice);
   }
 
   get openId(): string | null {
@@ -229,14 +233,18 @@ export class TodoDetail {
     this.refresh();
   }
 
+  private isStale(message: { readonly id: string; readonly revision: number }): boolean {
+    return message.id !== this.id || message.revision < this.revision;
+  }
+
   applyWork(message: TodoWorkMessage): void {
-    if (message.id !== this.id || message.revision < this.revision) return;
+    if (this.isStale(message)) return;
     this.work = message.work;
     if (this.item) this.typing.update();
   }
 
   apply(message: TodoDetailMessage): void {
-    if (message.id !== this.id || message.revision < this.revision) return;
+    if (this.isStale(message)) return;
     if (message.item === null) this.work = undefined;
     this.revision = message.revision;
     this.item = message.item;
@@ -348,12 +356,7 @@ export class TodoDetail {
     const text = todoEl("div", "todo-dlg-ht");
     const crumb = todoEl("div", "todo-dlg-crumb");
     const color = this.host.colorOf(item.id);
-    if (color) {
-      const dot = todoEl("span", "todo-dot");
-      dot.setAttribute("aria-hidden", "true");
-      dot.style.setProperty("--todo-gc", color);
-      crumb.append(dot);
-    }
+    if (color) crumb.append(todoDot(color));
     crumb.append(todoEl("span", "", todoGroupLabel(todoRootGroup(this.host.items(), item.id) ?? item.group)));
     const parent = item.parentId !== null ? this.host.items().find(entry => entry.id === item.parentId) : undefined;
     if (parent) {
@@ -425,16 +428,14 @@ export class TodoDetail {
 
   private toggleMaximized(): void {
     this.maximized = !this.maximized;
-    this.dialog.classList.toggle("max", this.maximized);
-    this.dialog.querySelector(".todo-dlg-max")?.setAttribute("aria-pressed", this.maximized ? "true" : "false");
+    togglePressed(this.dialog, "max", this.dialog.querySelector(".todo-dlg-max"), this.maximized);
   }
 
   private stateButton(id: string, state: TodoState): HTMLButtonElement {
     const button = todoButton("todo-state todo-state-btn", "", () => todoStateMenu(button, state, next => this.edit({ kind: "setState", id, state: next })));
     button.title = todoStatePressLabel(state);
     button.setAttribute("aria-label", button.title);
-    button.setAttribute("aria-haspopup", "menu");
-    button.setAttribute("aria-expanded", "false");
+    menuTrigger(button);
     button.append(todoStateIcon(state));
     return button;
   }
@@ -470,17 +471,7 @@ export class TodoDetail {
       this.render();
       (this.dialog.querySelector(".todo-dlg-title") as HTMLElement | null)?.focus();
     };
-    input.addEventListener("keydown", (e) => {
-      if (isComposingKey(e)) return;
-      if (e.key === "Enter") {
-        e.preventDefault();
-        finish(true);
-      } else if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        finish(false);
-      }
-    });
+    onCommitCancelKeys(input, finish, "escape");
     input.addEventListener("blur", () => finish(true));
     queueMicrotask(() => {
       input.focus();
@@ -512,16 +503,14 @@ export class TodoDetail {
     row.addEventListener("dragend", () => {
       this.dragging = null;
       section.classList.remove("dragging");
-      for (const node of Array.from(this.dialog.querySelectorAll(".drop-before, .drop-after"))) node.classList.remove("drop-before", "drop-after");
+      for (const node of Array.from(this.dialog.querySelectorAll(".drop-before, .drop-after"))) markDropSide(node);
     });
     section.addEventListener("dragover", (e) => {
       if (!this.dragging || this.dragging === key) return;
       e.preventDefault();
-      const after = e.offsetY > section.offsetHeight / 2;
-      section.classList.toggle("drop-after", after);
-      section.classList.toggle("drop-before", !after);
+      markDropSide(section, e.offsetY > section.offsetHeight / 2);
     });
-    section.addEventListener("dragleave", () => section.classList.remove("drop-before", "drop-after"));
+    section.addEventListener("dragleave", () => markDropSide(section));
     section.addEventListener("drop", (e) => {
       if (!this.dragging || this.dragging === key) return;
       e.preventDefault();
@@ -666,17 +655,13 @@ export class TodoDetail {
     }
     for (const talk of item.conversations) {
       entries.push({ at: talk.at, kinds: talk.handoffs > 0 ? ["talk", "handoff"] : ["talk"], node: () => {
-        const row = todoEl("li", "todo-change todo-hist-talk");
-        row.append(todoEl("span", "todo-change-at", formatDateTime(talk.at)), todoEl("span", "todo-change-who", l10n.t("Conversation")),
-          todoEl("span", "todo-change-what", talk.handoffs > 0 ? l10n.t("Linked a conversation · handed off {0} times", talk.handoffs) : l10n.t("Linked a conversation")));
-        return row;
+        return todoHistoryRow("todo-hist-talk", talk.at, l10n.t("Conversation"),
+          talk.handoffs > 0 ? l10n.t("Linked a conversation · handed off {0} times", talk.handoffs) : l10n.t("Linked a conversation")).row;
       } });
     }
     item.briefs.forEach((brief, index) => {
       entries.push({ at: brief.at, kinds: ["split"], node: () => {
-        const row = todoEl("li", "todo-change todo-hist-split");
-        row.append(todoEl("span", "todo-change-at", formatDateTime(brief.at)), todoEl("span", "todo-change-who", "LAISORA"),
-          todoEl("span", "todo-change-what", l10n.t("Split into a child conversation")));
+        const { row } = todoHistoryRow("todo-hist-split", brief.at, TODO_LAISORA_NAME, l10n.t("Split into a child conversation"));
         this.appendText(row, `b:${index}:${brief.at}`, l10n.t("Open the brief"), l10n.t("Close the brief"), brief.text);
         return row;
       } });
@@ -684,15 +669,19 @@ export class TodoDetail {
     return entries.sort((a, b) => b.at - a.at);
   }
 
-  private appendText(row: HTMLElement, key: string, show: string, hide: string, text: string): void {
+  private textToggle(key: string, show: string, hide: string): HTMLButtonElement {
     const open = this.openTexts.has(key);
     const toggle = todoButton("todo-link todo-change-revert", open ? hide : show, () => {
       if (!this.openTexts.delete(key)) this.openTexts.add(key);
       this.render();
     });
     toggle.setAttribute("aria-expanded", open ? "true" : "false");
-    row.append(toggle);
-    if (open) row.append(todoEl("pre", "todo-hist-text", text));
+    return toggle;
+  }
+
+  private appendText(row: HTMLElement, key: string, show: string, hide: string, text: string): void {
+    row.append(this.textToggle(key, show, hide));
+    if (this.openTexts.has(key)) row.append(todoEl("pre", "todo-hist-text", text));
   }
 
   private historyBody(item: TodoDetailItem): HTMLElement {
@@ -723,14 +712,9 @@ export class TodoDetail {
         continue;
       }
       const key = `d:${group.key}`;
-      const open = this.openTexts.has(key);
-      const toggle = todoButton("todo-link todo-change-revert", open ? l10n.t("Hide earlier decisions") : l10n.t("Earlier decisions ({0})", group.earlier.length), () => {
-        if (!this.openTexts.delete(key)) this.openTexts.add(key);
-        this.render();
-      });
-      toggle.setAttribute("aria-expanded", open ? "true" : "false");
+      const toggle = this.textToggle(key, l10n.t("Earlier decisions ({0})", group.earlier.length), l10n.t("Hide earlier decisions"));
       list.append(this.decisionRow(group.latest, toggle));
-      if (open) for (const entry of group.earlier) list.append(this.decisionRow(entry));
+      if (this.openTexts.has(key)) for (const entry of group.earlier) list.append(this.decisionRow(entry));
     }
     return list;
   }
@@ -748,6 +732,17 @@ export class TodoDetail {
     return todoEl("p", "todo-stale", l10n.t("Its conversation worked after this memo was written ({0}), so it may be out of date until Claude updates it.", formatDateTime(since)));
   }
 
+  private imageEl(doc: TodoDocView): HTMLElement {
+    const cached = this.images.get(doc.target);
+    if (cached === null) return todoEl("span", "todo-doc-missing", l10n.t("Image not found"));
+    const img = document.createElement("img");
+    img.alt = doc.label ?? "";
+    img.dataset.image = doc.target;
+    if (cached) img.src = cached;
+    else this.host.post({ type: "todoImageRequest", name: doc.target });
+    return img;
+  }
+
   private docsBody(item: TodoDetailItem): HTMLElement {
     const wrap = todoEl("div", "todo-docs");
     const remove = (doc: TodoDocView) => todoButton("todo-link todo-doc-rm", l10n.t("Remove"), () => this.edit({ kind: "removeDoc", id: item.id, docId: doc.id }));
@@ -759,16 +754,7 @@ export class TodoDetail {
         const figure = todoEl("figure", "todo-doc-image");
         const thumb = todoButton("todo-doc-thumb", "", () => { this.viewer = images.indexOf(doc); this.render(); }, l10n.t("Open the image"));
         thumb.setAttribute("aria-label", doc.label ?? l10n.t("Open the image"));
-        const cached = this.images.get(doc.target);
-        if (cached === null) thumb.append(todoEl("span", "todo-doc-missing", l10n.t("Image not found")));
-        else {
-          const img = document.createElement("img");
-          img.alt = doc.label ?? "";
-          img.dataset.image = doc.target;
-          if (cached) img.src = cached;
-          else this.host.post({ type: "todoImageRequest", name: doc.target });
-          thumb.append(img);
-        }
+        thumb.append(this.imageEl(doc));
         const caption = todoEl("figcaption", "todo-mb");
         caption.append(this.labelEl(item.id, doc, l10n.t("Add a caption")), document.createTextNode(` · ${formatDateTime(doc.at)} `), remove(doc));
         figure.append(thumb, caption);
@@ -805,24 +791,14 @@ export class TodoDetail {
         if (save && target) this.edit({ kind: "addLink", id: item.id, target });
         this.render();
       };
-      input.addEventListener("keydown", (e) => {
-        if (isComposingKey(e)) return;
-        if (e.key === "Enter") {
-          e.preventDefault();
-          finish(true);
-        } else if (e.key === "Escape") {
-          e.preventDefault();
-          e.stopPropagation();
-          finish(false);
-        }
-      });
+      onCommitCancelKeys(input, finish, "escape");
       input.addEventListener("blur", () => finish(false));
       queueMicrotask(() => input.focus());
       actions.append(input);
     } else {
       const picker = todoEl("input", "todo-doc-file");
       picker.type = "file";
-      picker.accept = Object.keys(TODO_IMAGE_EXTENSIONS).join(",");
+      picker.accept = Object.keys(IMAGE_EXTENSIONS).join(",");
       picker.multiple = true;
       picker.hidden = true;
       picker.addEventListener("change", () => {
@@ -854,12 +830,7 @@ export class TodoDetail {
       this.render();
     };
     input.addEventListener("click", (e) => e.stopPropagation());
-    input.addEventListener("keydown", (e) => {
-      e.stopPropagation();
-      if (isComposingKey(e)) return;
-      if (e.key === "Enter") { e.preventDefault(); finish(true); }
-      else if (e.key === "Escape") { e.preventDefault(); finish(false); }
-    });
+    onCommitCancelKeys(input, finish);
     input.addEventListener("blur", () => finish(true));
     queueMicrotask(() => { input.focus(); input.select(); });
     return input;
@@ -888,17 +859,8 @@ export class TodoDetail {
       else if (e.key === "ArrowRight") { e.preventDefault(); e.stopPropagation(); go(1); }
       else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); }
     });
-    const cached = this.images.get(doc.target);
     const stage = todoEl("div", "todo-viewer-stage");
-    if (cached === null) stage.append(todoEl("span", "todo-doc-missing", l10n.t("Image not found")));
-    else {
-      const img = document.createElement("img");
-      img.alt = doc.label ?? "";
-      img.dataset.image = doc.target;
-      if (cached) img.src = cached;
-      else this.host.post({ type: "todoImageRequest", name: doc.target });
-      stage.append(img);
-    }
+    stage.append(this.imageEl(doc));
     const bar = todoEl("div", "todo-viewer-bar");
     const where = todoEl("div", "todo-viewer-where");
     where.append(this.labelEl(item.id, doc, l10n.t("Add a caption"), true), todoEl("span", "todo-viewer-count", `${index + 1} / ${images.length}`));
@@ -942,12 +904,7 @@ export class TodoDetail {
       return view;
     }
     const wrap = todoEl("div", "todo-note-edit");
-    const area = todoEl("textarea", "todo-note-in");
-    area.value = this.memoDraft;
-    area.rows = 4;
-    area.maxLength = TODO_USER_MEMO_MAX;
-    area.spellcheck = false;
-    area.setAttribute("aria-label", l10n.t("Your memo"));
+    const area = todoMemoArea("todo-note-in", 4, this.memoDraft);
     let done = false;
     const finish = (save: boolean) => {
       if (done) return;
@@ -971,10 +928,7 @@ export class TodoDetail {
     });
     area.addEventListener("blur", () => finish(true));
     wrap.append(area);
-    queueMicrotask(() => {
-      area.focus();
-      area.setSelectionRange(area.value.length, area.value.length);
-    });
+    queueMicrotask(() => focusAtEnd(area));
     return wrap;
   }
 
@@ -1013,15 +967,15 @@ export class TodoDetail {
       const trimmed = next.trim();
       if (trimmed !== (value ?? "")) save(trimmed || null);
     };
-    field(l10n.t("Waiting on"), todoTextField(l10n.t("Waiting on"), item.waiting ?? "", TODO_WAITING_MAX, l10n.t("Whose reply it waits for"), () => {},
+    field(l10n.t("Waiting on"), todoWaitingField(item.waiting ?? "", () => {},
       text(item.waiting, waiting => this.edit({ kind: "update", id: item.id, waiting }))));
-    field(l10n.t("Repeat"), todoSelect(l10n.t("Repeat"), todoRepeatOptions(), item.repeat ?? "", repeat => this.edit({ kind: "update", id: item.id, repeat: repeat || null })),
+    field(l10n.t("Repeat"), todoRepeatSelect(item.repeat ?? "", repeat => this.edit({ kind: "update", id: item.id, repeat: repeat || null })),
       todoEl("span", "todo-mb", l10n.t("A mark only; completing it does not create the next item")));
-    field(l10n.t("Estimate (hours)"), todoTextField(l10n.t("Estimate (hours)"), item.estimate ?? "", 7, "", () => {}, text(item.estimate, estimate => {
+    field(l10n.t("Estimate (hours)"), todoEstimateField(item.estimate ?? "", () => {}, text(item.estimate, estimate => {
       if (estimate === null || TODO_ESTIMATE_PATTERN.test(estimate)) this.edit({ kind: "update", id: item.id, estimate });
       else this.host.notify(l10n.t("Enter the estimate as a number of hours, such as 1.5."));
     })));
-    field(l10n.t("Tags"), todoTextField(l10n.t("Tags"), item.tags ?? "", TODO_TAGS_MAX, "", () => {},
+    field(l10n.t("Tags"), todoTagsField(item.tags ?? "", () => {},
       text(item.tags, tags => this.edit({ kind: "update", id: item.id, tags }))));
     field(l10n.t("Source"), todoEl("span", "todo-ro", item.by === TODO_LAISORA ? l10n.t("Added by LAISORA") : item.by !== "claude" ? l10n.t("Added by you")
       : item.source?.title !== undefined ? l10n.t("Added by Claude in the conversation “{0}”", item.source.title)

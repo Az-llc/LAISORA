@@ -9,3 +9,8 @@ export function handleSegmentedArrow(event: KeyboardEvent, radios: HTMLButtonEle
   target.focus();
   activate(target);
 }
+
+export function setRovingState(node: HTMLElement, attribute: "aria-checked" | "aria-selected", on: boolean, tabbable = on): void {
+  node.setAttribute(attribute, String(on));
+  node.tabIndex = tabbable ? 0 : -1;
+}

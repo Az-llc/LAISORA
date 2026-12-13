@@ -1,4 +1,5 @@
 import * as l10n from "@vscode/l10n";
+import type { ShownTimePartKey } from "../plan-steps";
 
 export const TERM_NOTES = {
   "Subagent only": {
@@ -48,6 +49,14 @@ export const TERM_NOTES = {
 } satisfies Record<string, { label: string; note: string }>;
 
 export type TermKey = keyof typeof TERM_NOTES;
+
+export const TIME_PART_TERMS = {
+  generate: "LLM generation",
+  tool: "Tool execution",
+  delegation: "Waiting for subagent",
+  subagentOnly: "Subagent only",
+  backgroundOnly: "Background only",
+} satisfies Record<ShownTimePartKey, TermKey>;
 
 export function termSpan(term: TermKey): Node {
   const entry = TERM_NOTES[term];

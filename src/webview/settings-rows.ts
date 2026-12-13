@@ -1,14 +1,18 @@
 import * as l10n from "@vscode/l10n";
 import { DISPLAY_NAME_MAX, displayNameLength, normalizeDisplayName } from "../display-name";
-import { buttonElement, element, labellingElement } from "./element";
+import { buttonElement, element, labellingElement, switchTrack } from "./element";
 
 let rowSerial = 0;
 
-export function section(root: HTMLElement, title: string): HTMLElement {
-  const id = `settings-section-${++rowSerial}`;
-  const wrap = element("section", "settings-section");
-  const heading = labellingElement(wrap, "h2", "settings-section-title", title, id);
+export function sectionParts(title: string, headingId: string, className = "settings-section"): { wrap: HTMLElement; heading: HTMLHeadingElement; card: HTMLDivElement } {
+  const wrap = element("section", className);
+  const heading = labellingElement(wrap, "h2", "settings-section-title", title, headingId);
   const card = element("div", "settings-card");
+  return { wrap, heading, card };
+}
+
+export function section(root: HTMLElement, title: string): HTMLElement {
+  const { wrap, heading, card } = sectionParts(title, `settings-section-${++rowSerial}`);
   wrap.append(heading, card);
   root.appendChild(wrap);
   return card;
@@ -55,12 +59,16 @@ export function settingsButton(className: string, text: string, id: string, disa
 }
 
 export function switchButton(id: string): HTMLButtonElement {
-  const button = buttonElement("l-switch");
+  const button = switchTrack(buttonElement(""));
   button.id = id;
   button.setAttribute("role", "switch");
   button.disabled = true;
-  button.appendChild(element("span", "l-switch-thumb"));
   return button;
+}
+
+export function renderSwitch(button: HTMLButtonElement, checked: boolean, disabled: boolean): void {
+  button.setAttribute("aria-checked", String(checked));
+  button.disabled = disabled;
 }
 
 export function select<V extends string>(options: Array<[V, string]>): HTMLSelectElement {

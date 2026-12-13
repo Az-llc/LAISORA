@@ -1,4 +1,4 @@
-import { redactAbsolutePaths } from "./path-redaction";
+import { basenameOf, redactAbsolutePaths } from "./path-redaction";
 import { isExternalRunTool } from "./orchestration-executors";
 import { isDelegationTool } from "./claude-tool-names";
 import { isShellTool } from "./shell-tools";
@@ -10,23 +10,10 @@ export type ToolIntentInput = Partial<Record<typeof INTENT_FIELDS[number], strin
 export function isToolIntentInput(value: unknown): value is ToolIntentInput {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
   const input = value as Record<string, unknown>;
-  return (
-    (!Object.prototype.propertyIsEnumerable.call(input, "description") || typeof input.description === "string") &&
-    (!Object.prototype.propertyIsEnumerable.call(input, "subagent_type") || typeof input.subagent_type === "string") &&
-    (!Object.prototype.propertyIsEnumerable.call(input, "agent_key") || typeof input.agent_key === "string") &&
-    (!Object.prototype.propertyIsEnumerable.call(input, "effort") || typeof input.effort === "string") &&
-    (!Object.prototype.propertyIsEnumerable.call(input, "target") || typeof input.target === "string") &&
-    (!Object.prototype.propertyIsEnumerable.call(input, "prompt") || typeof input.prompt === "string") &&
-    (!Object.prototype.propertyIsEnumerable.call(input, "file_path") || typeof input.file_path === "string") &&
-    (!Object.prototype.propertyIsEnumerable.call(input, "pattern") || typeof input.pattern === "string") &&
-    (!Object.prototype.propertyIsEnumerable.call(input, "url") || typeof input.url === "string") &&
-    (!Object.prototype.propertyIsEnumerable.call(input, "query") || typeof input.query === "string") &&
-    (!Object.prototype.propertyIsEnumerable.call(input, "summary") || typeof input.summary === "string") &&
-    Object.keys(input).every(key => (INTENT_FIELDS as readonly string[]).includes(key))
-  );
+  return Object.keys(input).every(key => (INTENT_FIELDS as readonly string[]).includes(key) && typeof input[key] === "string");
 }
 
-export const basename = (value: string): string => value.split(/[\\/]/).filter(Boolean).at(-1) ?? value;
+export const basename = (value: string): string => basenameOf(value) || value;
 export const firstLine = (value: string): string => value.split(/\r?\n/).map(line => line.trim()).find(Boolean) ?? "";
 
 export function capturesFilePath(name: string): boolean {

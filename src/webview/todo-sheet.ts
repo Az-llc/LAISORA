@@ -1,6 +1,6 @@
 import { isComposingKey } from "./composing";
 import * as l10n from "@vscode/l10n";
-import { TODO_USER_MEMO_MAX, type TodoEdit, type TodoListItem } from "../protocol";
+import { type TodoEdit, type TodoListItem } from "../protocol";
 import { TODO_ESTIMATE_PATTERN, TODO_TAGS_MAX, TODO_TITLE_MAX, TODO_WAITING_MAX, type TodoPriority, type TodoState } from "../todo-model";
 import {
   todoButton,
@@ -11,15 +11,17 @@ import {
   todoOverlayTop,
   todoParentSelect,
   todoPriorityOptions,
-  todoRepeatOptions,
+  todoEstimateField,
+  todoRepeatSelect,
+  todoTagsField,
+  todoWaitingField,
+  todoWhereParts,
   todoSegment,
-  todoSelect,
   todoStateOptions,
-  todoTextField,
+  todoMemoArea,
 } from "./todo-edit";
 import { todoInsertPosition, type TodoInsertSlot } from "./todo-rows";
-import { MARKS } from "./marks";
-import { element as el, labelledElement, textInput } from "./element";
+import { element as el, focusAtEnd, labelledElement, textInput } from "./element";
 
 export interface TodoSheetDraft {
   title: string;
@@ -110,8 +112,7 @@ export class TodoAddSheet {
   private focusTitle(): void {
     const input = this.root.querySelector<HTMLInputElement>(".todo-sheet-title");
     if (!input) return;
-    input.focus();
-    input.setSelectionRange(input.value.length, input.value.length);
+    focusAtEnd(input);
   }
 
   private onKey(e: KeyboardEvent): void {
@@ -155,7 +156,7 @@ export class TodoAddSheet {
     const scroll = el("div", "todo-sheet-scroll");
     const head = el("header", "todo-sheet-head");
     const heading = el("h2", "todo-where todo-sheet-heading");
-    heading.append(el("span", "todo-where-up", `${l10n.t("Add")} ${MARKS.pathSeparator}`), ` ${l10n.t("New item")}`);
+    heading.append(...todoWhereParts(l10n.t("Add"), l10n.t("New item")));
     head.append(heading, todoCloseButton(() => this.close(true)));
 
     const titleLabel = el("label", "todo-sheet-field");
@@ -216,17 +217,12 @@ export class TodoAddSheet {
       draft.before = null;
       rerender();
     }));
-    const memo = el("textarea", "todo-sheet-memo");
-    memo.rows = 3;
-    memo.maxLength = TODO_USER_MEMO_MAX;
-    memo.value = draft.userMemo;
-    memo.spellcheck = false;
-    memo.setAttribute("aria-label", l10n.t("Your memo"));
+    const memo = todoMemoArea("todo-sheet-memo", 3, draft.userMemo);
     memo.addEventListener("input", () => { draft.userMemo = memo.value; });
-    field(l10n.t("Waiting on"), "waiting", todoTextField(l10n.t("Waiting on"), draft.waiting, TODO_WAITING_MAX, l10n.t("Whose reply it waits for"), value => { draft.waiting = value; }));
-    field(l10n.t("Repeat"), "repeat", todoSelect(l10n.t("Repeat"), todoRepeatOptions(), draft.repeat, value => { draft.repeat = value; }));
-    field(l10n.t("Estimate (hours)"), "estimate", todoTextField(l10n.t("Estimate (hours)"), draft.estimate, 7, "", value => { draft.estimate = value; }));
-    field(l10n.t("Tags"), "tags", todoTextField(l10n.t("Tags"), draft.tags, TODO_TAGS_MAX, "", value => { draft.tags = value; }));
+    field(l10n.t("Waiting on"), "waiting", todoWaitingField(draft.waiting, value => { draft.waiting = value; }));
+    field(l10n.t("Repeat"), "repeat", todoRepeatSelect(draft.repeat, value => { draft.repeat = value; }));
+    field(l10n.t("Estimate (hours)"), "estimate", todoEstimateField(draft.estimate, value => { draft.estimate = value; }));
+    field(l10n.t("Tags"), "tags", todoTagsField(draft.tags, value => { draft.tags = value; }));
     field(l10n.t("Your memo"), "memo", memo);
     return grid;
   }

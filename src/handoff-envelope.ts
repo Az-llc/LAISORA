@@ -1,7 +1,9 @@
 import { ENVELOPE_PREAMBLE, WORK_MEMO_PREAMBLE } from "./handoff-accept";
-import { isImageRefInfo, isIsoTimestamp, type ImageRefInfo } from "./protocol";
+import { hasHandoffUtteranceContent, isImageRefInfo, isIsoTimestamp, type ImageRefInfo } from "./protocol";
 import { memoUpdatedAt, WORK_MEMO_SECTIONS, type TodoItem, type WorkMemoSection } from "./todo-model";
 import { isObjectRecord } from "./object-record";
+import { isNonNegativeNumber, isRetainedResponseCount } from "./number-guards";
+import { ENVELOPE_VERSION_RE, envelopeTagPatterns } from "./envelope-tag";
 export { isHandoffContextUsage } from "./protocol";
 
 export const HANDOFF_TAG = "laisora-handoff";
@@ -77,20 +79,14 @@ export type HandoffParseResult =
   | { ok: true; version: "2"; envelope: HandoffEnvelopeV2; raw: string; imageRefsDropped?: true; workMemoDropped?: true; singleGeneration?: true }
   | { ok: false; reason: HandoffRejectReason };
 
-const OPEN_RE = new RegExp(`^<${HANDOFF_TAG}(\\s[^>]*)?>`, "i");
-const VERSION_RE = /version\s*=\s*"([^"]*)"/i;
-const CLOSE_TAG = `</${HANDOFF_TAG}>`;
+const { openRe: OPEN_RE, closeTag: CLOSE_TAG } = envelopeTagPatterns(HANDOFF_TAG);
 
-function nonNegativeFinite(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0;
-}
 
 export function parseCompactMetadata(value: unknown): HandoffCompactStats | undefined {
   if (!isObjectRecord(value)) return undefined;
-  const tokens = nonNegativeFinite(value.preTokens) && nonNegativeFinite(value.postTokens)
+  const tokens = isNonNegativeNumber(value.preTokens) && isNonNegativeNumber(value.postTokens)
     ? { preTokens: value.preTokens, postTokens: value.postTokens } : {};
-  const retained = typeof value.retainedResponseCount === "number" &&
-    Number.isSafeInteger(value.retainedResponseCount) && value.retainedResponseCount >= 2
+  const retained = isRetainedResponseCount(value.retainedResponseCount)
     ? { retainedResponseCount: value.retainedResponseCount } : {};
   const compact: HandoffCompactStats = { ...tokens, ...retained };
   return Object.keys(compact).length > 0 ? compact : undefined;
@@ -121,11 +117,8 @@ function parseV2(parsed: Record<string, unknown>, raw: string): HandoffParseResu
     if (
       !isObjectRecord(value) ||
       (value.n !== undefined && value.n !== i + 1) ||
-      typeof value.at !== "string" ||
       (value.kind !== undefined && value.kind !== "typed" && value.kind !== "answer") ||
-      typeof value.text !== "string" ||
-      (value.questions !== undefined &&
-        (!Array.isArray(value.questions) || !value.questions.every((question) => typeof question === "string")))
+      !hasHandoffUtteranceContent(value)
     ) {
       return { ok: false, reason: "schema_mismatch" };
     }
@@ -140,7 +133,7 @@ function parseV2(parsed: Record<string, unknown>, raw: string): HandoffParseResu
       at: value.at,
       kind: value.kind === "answer" ? "answer" : "typed",
       text: value.text,
-      ...(value.questions !== undefined ? { questions: value.questions as string[] } : {}),
+      ...(value.questions !== undefined ? { questions: value.questions } : {}),
       ...(validImageRefs !== undefined && (validImageRefs.length > 0 || rawImageRefsArray?.length === 0)
         ? { imageRefs: validImageRefs } : {}),
     });
@@ -178,7 +171,7 @@ export function parseHandoffEnvelope(text: string): HandoffParseResult {
   const closeAt = trimmed.indexOf(CLOSE_TAG, open[0].length);
   if (closeAt < 0) return { ok: false, reason: "unterminated" };
 
-  const version = VERSION_RE.exec(open[1] ?? "")?.[1];
+  const version = ENVELOPE_VERSION_RE.exec(open[1] ?? "")?.[1];
   if (version === undefined) return { ok: false, reason: "missing_version" };
   if (!HANDOFF_SUPPORTED_VERSIONS.includes(version)) return { ok: false, reason: "unsupported_version" };
 

@@ -1,4 +1,6 @@
 import { pathIsInside, lexicalPathIsInsideForEarlyRejectOnly, realPathOrNearestSync } from "./path-containment";
+import { isAbsentPathError } from "./transient-fs";
+import { parsedTimestamp } from "./parsed-timestamp";
 import { execFile, spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { extensionNodeLaunch } from "./extension-runtime";
 import { accessSync, constants, existsSync, readFileSync } from "node:fs";
@@ -7,8 +9,8 @@ import { EXTERNAL_RUN_MARKER_HEARTBEAT_MS, externalRunMarkerFresh } from "./cli-
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { buildClaudeEnv, claudeConfigDir, envValueOf } from "./claude-env";
-import { CONTROL_FILE_NAMES, gitInertEnv, isControlPath } from "./placement-guard";
+import { buildClaudeEnv, claudeConfigDir, claudeUserSettingsFile, envValueOf } from "./claude-env";
+import { CONTROL_FILE_NAMES, GIT_COMMON_DIR_ARGS, gitInertEnv, isControlPath } from "./placement-guard";
 import { EXTERNAL_CAPABILITIES, externalExecutorName, isExternalRows, isRoleName, isExternalTimeout, type ExternalRow, type ExternalDetection, type ExternalModel, type ExternalModelList } from "./orchestration-roster";
 import type { ApiKeyPolicy } from "./protocol";
 
@@ -16,6 +18,7 @@ export { isExternalRows, isExternalTimeout } from "./orchestration-roster";
 export type { ExternalRow } from "./orchestration-roster";
 import { EXECUTORS, EXTERNAL_EXECUTORS, EXTERNAL_MODEL_LIST_MAX, EXTERNAL_STDERR_TAIL_MAX, externalTimeoutHint, isExternalExecutorId, isExternalModel, isExternalRunOutcome, isRunMetadata, tokenUsage, type ExternalRunOutcome, type TokenUsage, type ExecutorProbe } from "./orchestration-executors";
 import { isObjectRecord } from "./object-record";
+import { trackSettled } from "./track-settled";
 export { tokenUsage, parseAgyModels, parseCodexModels } from "./orchestration-executors";
 export type { TokenUsage } from "./orchestration-executors";
 export const WINDOWS_COMMAND_LINE_UTF16_LIMIT = 32767;
@@ -112,12 +115,14 @@ export function orchestrationRunsDirectoryOf(globalStoragePath: string | undefin
   return globalStoragePath ? join(globalStoragePath, "orchestration") : undefined;
 }
 
+const runRecordsFile = (directory: string) => join(directory, "runs.jsonl");
+
 export async function appendRunRecord(directory: string, record: OrchestrationRunRecord): Promise<void> {
   await mkdir(directory, { recursive: true });
-  await appendFile(join(directory, "runs.jsonl"), `${JSON.stringify(record)}\n`, "utf8");
+  await appendFile(runRecordsFile(directory), `${JSON.stringify(record)}\n`, "utf8");
 }
 
-const timestamp = (value: unknown): value is string => typeof value === "string" && Number.isFinite(Date.parse(value));
+const timestamp = (value: unknown): value is string => parsedTimestamp(value) !== undefined;
 
 export function decodeExternalRunRecord(raw: unknown): ExternalRunRecord | undefined {
   if (!isObjectRecord(raw)) return undefined;
@@ -176,7 +181,7 @@ export function decodeAgentRunRecord(raw: unknown): AgentRunRecord | undefined {
 export async function readRunRecords(directory: string, select: (raw: Record<string, unknown>) => boolean = () => true,
   countsUnreadable: (raw: Record<string, unknown>) => boolean = select) {
   let text: string;
-  try { text = await readFile(join(directory, "runs.jsonl"), "utf8"); }
+  try { text = await readFile(runRecordsFile(directory), "utf8"); }
   catch (error) { return { runs: [] as OrchestrationRunRecord[], unreadableLines: 0, readError: (error as NodeJS.ErrnoException).code !== "ENOENT" }; }
   const runs: OrchestrationRunRecord[] = [];
   let unreadableLines = 0;
@@ -297,6 +302,12 @@ export async function observeCodexSession(output: string, started: number, ended
   return observed;
 }
 
+function spawnExternalChild(executable: string, args: string[], env: NodeJS.ProcessEnv, deps: ExternalDependencies, stdin: "ignore" | "pipe", cwd?: string): ChildProcess {
+  const launch = externalLaunch(executable, args, env);
+  return (deps.spawn ?? spawn)(launch.executable, launch.args, { cwd, env: launch.env, shell: false, windowsHide: true,
+    detached: process.platform !== "win32", stdio: [stdin, "pipe", "pipe"] });
+}
+
 async function capture(executable: string, args: string[], cwd: string | undefined, env: NodeJS.ProcessEnv, limit: number, deps: ExternalDependencies, maxOutput = Infinity) {
   return new Promise<{ output: string; code: number | null; timeout: boolean; status: "exited" | "timeout" | "stopped" | "failed"; reason?: string; spawnCode?: string; stderr: string }>((resolve) => {
     let output = "", stderr = "", settled = false, terminating = false, exited = false;
@@ -336,9 +347,7 @@ async function capture(executable: string, args: string[], cwd: string | undefin
     const onAbort = () => terminate("stopped");
     if (deps.signal?.aborted) { finish(null, "stopped", EXTERNAL_STOPPED); return; }
     try {
-      const launch = externalLaunch(executable, args, env);
-      child = (deps.spawn ?? spawn)(launch.executable, launch.args, { cwd, env: launch.env, shell: false, windowsHide: true,
-        detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"] });
+      child = spawnExternalChild(executable, args, env, deps, "ignore", cwd);
     } catch (error) { captureSpawnCode(error); finish(null, "failed", runFailureReason("R-ORC-13: external executor launch failed", error)); return; }
     child.stdout?.setEncoding("utf8");
     child.stdout?.on("data", (data) => { output = (output + data.toString()).slice(0, maxOutput); });
@@ -412,9 +421,7 @@ async function captureModelRpc(executable: string, env: NodeJS.ProcessEnv, limit
         child.stdin.write(`${JSON.stringify(message)}\n`, (error) => { if (error) failedList("model-list-write-failed"); });
       };
       try {
-        const launch = externalLaunch(executable, args, env);
-        child = (deps.spawn ?? spawn)(launch.executable, launch.args, { env: launch.env, shell: false, windowsHide: true,
-          detached: process.platform !== "win32", stdio: ["pipe", "pipe", "pipe"] });
+        child = spawnExternalChild(executable, args, env, deps, "pipe");
         timer = setTimeout(() => failedList("timeout"), limit);
         child.once("error", error => failedList((error as NodeJS.ErrnoException).code === "ENOENT" ? "not-installed" : "model-list-process-failed"));
         child.once("close", () => failedList("model-list-closed"));
@@ -474,7 +481,7 @@ export async function gitCommonDir(dir: string): Promise<string | undefined> {
   let existing = dir;
   while (!existsSync(existing) && dirname(existing) !== existing) existing = dirname(existing);
   return new Promise((done) => {
-    execFile("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    execFile("git", [...GIT_COMMON_DIR_ARGS],
       { cwd: existing, shell: false, windowsHide: true, encoding: "utf8", timeout: 5000 }, (error, stdout) => {
         done(error ? undefined : stdout.trim() || undefined);
       });
@@ -545,6 +552,7 @@ const CONTROL_WALK_CAP = 20_000;
 const CONTROL_FILE_BYTE_LIMIT = 8 * 1024 * 1024;
 const CONTROL_TIMEOUT_MS = 3000;
 const controlKey = (path: string) => process.platform === "win32" ? path.toLowerCase() : path;
+const controlSkipped = (name: string) => CONTROL_SKIP.has(controlKey(name));
 
 type ControlType = "file" | "directory" | "other" | "missing";
 interface ControlIdentity { linked: boolean; canonical?: string; exists?: boolean; link?: string; directory?: boolean; type?: ControlType }
@@ -592,7 +600,7 @@ async function controlIdentity(path: string, cache: Map<string, ControlIdentity>
     const link = linked ? JSON.stringify([canonical ?? (ownLink ? await controlAwait(() => readlink(path), budget) : undefined), type]) : undefined;
     identity = { linked, link, canonical, exists: !!status, directory: type === "directory", type };
   } catch (error) {
-    identity = ["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")
+    identity = isAbsentPathError(error)
       ? { linked: false, exists: false, type: "missing" } : { linked: false };
   }
   cache.set(path, identity);
@@ -620,7 +628,7 @@ async function controlFiles(cwd: string, configDir: string, tree: string | undef
         if (controlExpired(budget)) break;
         const staged = listing === 0 ? CONTROL_STAGED_ENTRY.exec(entry) : null;
         const file = staged ? staged[2] : entry;
-        if (file.replace(/\\/g, "/").split("/").some(part => CONTROL_SKIP.has(process.platform === "win32" ? part.toLowerCase() : part))) continue;
+        if (file.replace(/\\/g, "/").split("/").some(controlSkipped)) continue;
         const path = resolve(tree, file);
         if (!classify(path)) {
           if (staged ? staged[1] !== CONTROL_GIT_LINK_MODE : listing !== 0) continue;
@@ -657,12 +665,12 @@ async function controlFiles(cwd: string, configDir: string, tree: string | undef
     let entries;
     try { entries = await controlAwait(() => readdir(directory, { withFileTypes: true }), budget); }
     catch (error) {
-      if (["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) return;
+      if (isAbsentPathError(error)) return;
       incomplete = true; return;
     }
     for (const entry of entries) {
       if (++visited > CONTROL_WALK_CAP || !controlBudget(budget)) { incomplete = true; return; }
-      if (CONTROL_SKIP.has(process.platform === "win32" ? entry.name.toLowerCase() : entry.name)) continue;
+      if (controlSkipped(entry.name)) continue;
       const path = join(directory, entry.name);
       const child = entry.isSymbolicLink() ? await controlIdentity(path, linkCache, budget) : undefined;
       if (entry.isDirectory() || child?.directory) await walk(path, nextAncestors);
@@ -678,7 +686,7 @@ async function controlFiles(cwd: string, configDir: string, tree: string | undef
     await walk(join(directory, ".claude"));
   }
   files.add(join(configDir, "CLAUDE.md"));
-  files.add(join(configDir, "settings.json"));
+  files.add(claudeUserSettingsFile(configDir));
   await walk(join(configDir, "rules"));
   await walk(join(configDir, "hooks"));
   if (controlBudget(budget)) {
@@ -688,7 +696,7 @@ async function controlFiles(cwd: string, configDir: string, tree: string | undef
         await walk(join(configDir, "projects", project, "memory"));
       }
     } catch (error) {
-      if (!["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) incomplete = true;
+      if (!isAbsentPathError(error)) incomplete = true;
     }
   }
   if (untracked.length > CONTROL_UNTRACKED_PROBE_CAP) incomplete = true;
@@ -698,7 +706,7 @@ async function controlFiles(cwd: string, configDir: string, tree: string | undef
       if (!(await controlAwait(() => lstat(path), budget)).isSymbolicLink()) continue;
       const identity = await controlIdentity(path, linkCache, budget);
       if (identity.linked && identity.directory) await walk(path);
-    } catch (error) { if (!["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) incomplete = true; }
+    } catch (error) { if (!isAbsentPathError(error)) incomplete = true; }
   }
   return { files, incomplete: incomplete || budget.incomplete };
 }
@@ -731,7 +739,7 @@ async function controlHash(path: string, budget: ControlBudget): Promise<Control
     if (after.size !== status.size || after.mtimeMs !== status.mtimeMs || position !== status.size) budget.incomplete = true;
     return { ...identity, hash: hash.digest("hex") };
   } catch (error) {
-    if (["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) return { type: "missing", exists: false };
+    if (isAbsentPathError(error)) return { type: "missing", exists: false };
     throw error;
   } finally {
     if (handle) {
@@ -760,33 +768,43 @@ async function controlStates(paths: Iterable<string>, cache: Map<string, Control
   return states;
 }
 
-async function snapshotControlFiles(cwd: string, configDir: string) {
-  const budget: ControlBudget = { remaining: CONTROL_WALK_CAP, incomplete: false, deadline: performance.now() + CONTROL_TIMEOUT_MS };
+function newControlBudget(): ControlBudget {
+  return { remaining: CONTROL_WALK_CAP, incomplete: false, deadline: performance.now() + CONTROL_TIMEOUT_MS };
+}
+
+async function scanControlFiles(cwd: string, configDir: string, tree: string | undefined, budget: ControlBudget, knownPaths: Iterable<string> = []) {
   const cache = new Map<string, ControlIdentity>();
+  const paths = new Set(knownPaths);
+  let incomplete = false;
+  try {
+    const enumeration = await controlFiles(cwd, configDir, tree, budget, cache);
+    incomplete = enumeration.incomplete;
+    for (const path of enumeration.files) paths.add(path);
+  } catch { incomplete = true; }
+  const states = await controlStates(paths, cache, budget);
+  return { states, incomplete };
+}
+
+async function snapshotControlFiles(cwd: string, configDir: string) {
+  const budget = newControlBudget();
   let tree: string | undefined;
   let states: Awaited<ReturnType<typeof controlStates>> = new Map();
   try {
     tree = (await controlAwait(() => controlGit(["rev-parse", "--show-toplevel"], cwd), budget))?.replace(/\r?\n$/, "");
-    const enumeration = await controlFiles(cwd, configDir, tree, budget, cache);
-    states = await controlStates(enumeration.files, cache, budget);
-    budget.incomplete ||= enumeration.incomplete;
+    const scan = await scanControlFiles(cwd, configDir, tree, budget);
+    states = scan.states;
+    budget.incomplete ||= scan.incomplete;
   } catch { budget.incomplete = true; }
   return { cwd, configDir, tree, states, incomplete: budget.incomplete };
 }
 
 async function compareControlFiles(snapshot: Awaited<ReturnType<typeof snapshotControlFiles>>): Promise<string | undefined> {
   const changes: string[] = [];
-  const budget: ControlBudget = { remaining: CONTROL_WALK_CAP, incomplete: false, deadline: performance.now() + CONTROL_TIMEOUT_MS };
-  const cache = new Map<string, ControlIdentity>();
-  const paths = new Set(snapshot.states.keys());
-  let incomplete = snapshot.incomplete;
+  const budget = newControlBudget();
   const label = (path: string) => lexicalPathIsInsideForEarlyRejectOnly(snapshot.tree ?? snapshot.cwd, path) ? relative(snapshot.cwd, path).replace(/\\/g, "/") : path;
-  try {
-    const enumeration = await controlFiles(snapshot.cwd, snapshot.configDir, snapshot.tree, budget, cache);
-    incomplete ||= enumeration.incomplete;
-    for (const path of enumeration.files) paths.add(path);
-  } catch { incomplete = true; }
-  const states = await controlStates(paths, cache, budget);
+  const scan = await scanControlFiles(snapshot.cwd, snapshot.configDir, snapshot.tree, budget, snapshot.states.keys());
+  const states = scan.states;
+  let incomplete = snapshot.incomplete || scan.incomplete;
   let unverified = 0;
   for (const [path, current] of states) {
     if (controlExpired(budget)) break;
@@ -913,11 +931,7 @@ export function markExternalExecutorUpdating(executor: ExternalRow["executor"]):
 
 export function holdExternalRunsDuring<T>(executor: ExternalRow["executor"], work: () => Promise<T>): Promise<T> {
   const result = work();
-  const settled = result.then(() => undefined, () => undefined);
-  externalExecutorUpdates.set(executor, settled);
-  void settled.then(() => {
-    if (externalExecutorUpdates.get(executor) === settled) externalExecutorUpdates.delete(executor);
-  });
+  trackSettled(externalExecutorUpdates, executor, result);
   return result;
 }
 
@@ -980,7 +994,7 @@ async function runExternalUntracked(row: ExternalRow, input: ExternalInput, opti
   let executable: string | undefined;
   let snapshot: Awaited<ReturnType<typeof snapshotControlFiles>> | undefined;
   let controlWarning: string | undefined;
-  if (deps.signal?.aborted) { parsed = { outcome: "stopped", answer: EXTERNAL_STOPPED }; return completedRun(); }
+  if (deps.signal?.aborted) return stoppedRun();
   try {
     cwd = await resolveExternalCwd(options.cwd, input.cwd, deps.worktrees, deps.commonDir);
   } catch (error) {
@@ -988,7 +1002,7 @@ async function runExternalUntracked(row: ExternalRow, input: ExternalInput, opti
       ? error.message : "R-ORC-35: registered git worktrees could not be read." };
     return completedRun();
   }
-  if (deps.signal?.aborted) { parsed = { outcome: "stopped", answer: EXTERNAL_STOPPED }; return completedRun(); }
+  if (deps.signal?.aborted) return stoppedRun();
   try {
     executable = (deps.resolve ?? resolveExternalExecutable)(row.executor);
     if (!executable) return completedRun();
@@ -1006,7 +1020,7 @@ async function runExternalUntracked(row: ExternalRow, input: ExternalInput, opti
       ].includes(error.message) ? error.message : runFailureReason("R-ORC-12: invalid external executor input or settings.", error) };
     return completedRun();
   }
-  if (deps.signal?.aborted) { parsed = { outcome: "stopped", answer: EXTERNAL_STOPPED }; return completedRun(); }
+  if (deps.signal?.aborted) return stoppedRun();
   try {
     if (executable) {
       snapshot = await snapshotControlFiles(cwd, resolve(options.configDir ?? claudeConfigDir()));
@@ -1025,6 +1039,10 @@ async function runExternalUntracked(row: ExternalRow, input: ExternalInput, opti
     }
   }
   return completedRun();
+  function stoppedRun() {
+    parsed = { outcome: "stopped", answer: EXTERNAL_STOPPED };
+    return completedRun();
+  }
   function completedRun() {
     return externalRunOutcome(row, started, parsed, { cwd, attestation, controlWarning });
   }

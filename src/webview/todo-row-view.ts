@@ -1,4 +1,4 @@
-import { isComposingKey } from "./composing";
+import { onCommitCancelKeys } from "./composing";
 import * as l10n from "@vscode/l10n";
 import type { TodoEdit } from "../protocol";
 import { TODO_GROUP_MAX, TODO_TITLE_MAX, type TodoState } from "../todo-model";
@@ -6,8 +6,9 @@ import { formatTodoDay, openTodoMenu, todoGenerationField, todoStatePressLabel, 
 import { todoAskNoteEl, todoAskRowEl, type TodoAskActions, type TodoAskRow } from "./todo-asks";
 import { TODO_GRIP_CLASS, todoRowPressDrags } from "./todo-drag";
 import { localDateKey, type TodoFamilyView, type TodoRowView, type TodoSectionView } from "./todo-rows";
-import { element as el, buttonElement, labelledElement, textInput } from "./element";
+import { element as el, buttonElement, labelledElement, setTitleAndAriaLabel, textInput } from "./element";
 import { todoGroupLabel } from "../todo-labels";
+import { deleteMissing } from "./collections";
 
 export const TODO_ROW_FLASH_MS = 2400;
 
@@ -15,6 +16,8 @@ export function todoFlashList(list: HTMLElement): HTMLElement {
   list.style.setProperty("--todo-flash-duration", `${TODO_ROW_FLASH_MS}ms`);
   return list;
 }
+
+export const todoFocusKey = (kind: string, id: string): string => `${kind}:${id}`;
 
 export const todoGroupColor = (color: number | null) => color === null ? "" : `var(--l-todo-group-${color})`;
 
@@ -82,9 +85,7 @@ export class TodoRowRenderer {
   }
 
   prune(live: ReadonlySet<string>): void {
-    let changed = false;
-    for (const id of this.selected) if (!live.has(id)) { this.selected.delete(id); changed = true; }
-    if (changed) this.syncSelection();
+    if (deleteMissing(this.selected, live)) this.syncSelection();
   }
 
   private visibleRows(): HTMLElement[] {
@@ -267,12 +268,7 @@ export class TodoRowRenderer {
         groups.commitRename(group, save ? input.value : null, refocus);
       };
       input.addEventListener("click", (e) => e.stopPropagation());
-      input.addEventListener("keydown", (e) => {
-        e.stopPropagation();
-        if (isComposingKey(e)) return;
-        if (e.key === "Enter") { e.preventDefault(); finish(true, true); }
-        else if (e.key === "Escape") { e.preventDefault(); finish(false, true); }
-      });
+      onCommitCancelKeys(input, (save) => finish(save, true));
       input.addEventListener("blur", () => setTimeout(() => { if (input.isConnected) finish(true, false); }, 0));
       head.append(input);
     } else if (group !== null) {
@@ -322,7 +318,7 @@ export class TodoRowRenderer {
   }
 
   private key(kind: string, id: string): string {
-    return `${this.focusPrefix}${kind}:${id}`;
+    return this.focusPrefix + todoFocusKey(kind, id);
   }
 
   private titleEl(row: TodoRowView): HTMLElement {
@@ -345,17 +341,7 @@ export class TodoRowRenderer {
       (this.container().querySelector(`[data-id="${CSS.escape(row.id)}"]`) as HTMLElement | null)?.focus();
     };
     input.addEventListener("click", (e) => e.stopPropagation());
-    input.addEventListener("keydown", (e) => {
-      e.stopPropagation();
-      if (isComposingKey(e)) return;
-      if (e.key === "Enter") {
-        e.preventDefault();
-        finish(true);
-      } else if (e.key === "Escape") {
-        e.preventDefault();
-        finish(false);
-      }
-    });
+    onCommitCancelKeys(input, finish);
     input.addEventListener("blur", () => finish(true));
     queueMicrotask(() => {
       input.focus();
@@ -467,8 +453,7 @@ export class TodoRowRenderer {
     twisty.dataset.focusKey = this.key("twisty", row.id);
     twisty.setAttribute("aria-expanded", row.collapsed ? "false" : "true");
     const label = row.collapsed ? l10n.t("Show sub-items") : l10n.t("Hide sub-items");
-    twisty.setAttribute("aria-label", label);
-    twisty.title = label;
+    setTitleAndAriaLabel(twisty, label);
     twisty.addEventListener("click", () => this.host.toggleCollapsed(row.id));
     return twisty;
   }

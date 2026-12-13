@@ -5,6 +5,12 @@ import { bindUserLabel } from "./user-label";
 import { foldGlyph } from "./marks";
 import { textElement as node } from "./element";
 
+export function youSquare(): HTMLSpanElement {
+  const square = node("span", "you-square");
+  square.setAttribute("aria-hidden", "true");
+  return square;
+}
+
 export function askStaleLabel(): string {
   return l10n.t("Probably not needed");
 }
@@ -50,8 +56,7 @@ export class YouList {
       const appendRows = (entries: readonly YouItem[]): void => { for (const item of entries) {
         const row = node("div", `you-item${item.resolvedAt === undefined ? "" : " you-resolved"}`);
         row.dataset.youId = item.id;
-        const square = node("span", "you-square");
-        square.setAttribute("aria-hidden", "true");
+        const square = youSquare();
         const body = node("div", "you-body");
         const kind = youKindLabel(item);
         if (stale.has(item)) {

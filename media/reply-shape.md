@@ -39,7 +39,7 @@ Keep a reply within about 20 lines. When more is needed, cut {{details}} first. 
 - One sentence, one claim.
 - Name what you mean. Do not point to earlier or later text (`{{earlierOption}}`, `{{above}}`, `{{asMentioned}}`, `{{thatMatter}}`): restate the part needed, briefly.
 - Numbers and names, not `{{some}}` or `{{aLot}}`.
-- A term the user has not used in this conversation gets a short gloss at its first use, in everyday words. Internal labels of your own (step names, file-local names, abbreviations) are not used toward the user. File paths, commit ids, links and labels the user's screen already shows are not internal labels.
+- Internal labels of your own (step names, file-local names, abbreviations) are not used toward the user. File paths, commit ids, links and labels the user's screen already shows are not internal labels.
 - Do not restate the conclusion in other words later.
 
 ## Options and decisions

@@ -5,6 +5,10 @@ import type { AssistantUsage } from "./protocol";
 export const CACHE_HIT_TERM = "cache hit";
 export const CACHE_TTL_MS: Readonly<Record<CacheTtl, number>> = { "5m": 5 * 60_000, "1h": 60 * 60_000 };
 
+// No context means no hit ratio, not a 0% hit.
+export const cacheHitPercent = (readTokens: number, contextTokens: number): number | null =>
+  contextTokens > 0 ? readTokens / contextTokens * 100 : null;
+
 export interface CacheTtlRequest { readonly at: number; readonly usage: AssistantUsage }
 export interface CacheTtlScenario { costUsd: number; readTokens: number; contextTokens: number }
 export type RunCacheTtlCost = Record<CacheTtl, CacheTtlScenario>;
@@ -68,9 +72,9 @@ export function roleCacheTtl(runs: readonly (RunCacheTtlCost | null)[], setting:
     claudeRunCount: measured.length,
     partial: measured.length < runs.length,
     options: ROLE_CACHE_TTL_ORDER.map((ttl) => {
-      const context = sum(ttl, "contextTokens");
+      const hit = cacheHitPercent(sum(ttl, "readTokens"), sum(ttl, "contextTokens"));
       return { ttl, label: `${ttl} ${CACHE_HIT_TERM}`, setting: ttl === setting, cheaper: cents(ttl) < cents(otherTtl(ttl)), costLabel: `$${(cents(ttl) / 100).toFixed(2)}`,
-        hitPercent: context > 0 ? Math.round(sum(ttl, "readTokens") / context * 100) : null };
+        hitPercent: hit === null ? null : Math.round(hit) };
     }),
   };
 }

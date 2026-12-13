@@ -8,8 +8,8 @@ import { approx, formatDuration } from "./format";
 import { goalLabel } from "./ask-view";
 import { todoAgentLabel, todoAgentText } from "./todo-links";
 import { measuredSumNote } from "./term";
-import { MARKS, foldGlyph } from "./marks";
-import { buttonElement, textElement as node } from "./element";
+import { FAILURE_GLYPH, MARKS, foldGlyph } from "./marks";
+import { buttonElement, setDisclosure, textElement as node } from "./element";
 
 type PlanLaneLabel = (lane: PlanLane) => HTMLElement | null;
 
@@ -30,7 +30,7 @@ function status(value: string): string {
   switch (value) {
     case "in_progress": case "running": return workEndStatusWord("running");
     case "completed": return "✓";
-    case "failed": return `✗ ${workEndStatusWord("failed")}`;
+    case "failed": return `${FAILURE_GLYPH} ${workEndStatusWord("failed")}`;
     case "pending": case "stopped": case "stale": return workEndStatusWord(value);
     default: return "—";
   }
@@ -242,9 +242,8 @@ function laneFold(lanes: readonly PlanLane[], openLanes: Set<string>, key: strin
   const label = [l10n.t("Agents {0}", lanes.length), running ? l10n.t("Working {0}", running) : ""].filter(Boolean).join(" · ");
   const paint = () => {
     const open = openLanes.has(key);
-    list.hidden = !open;
     toggle.replaceChildren(label, ...failed ? [" · ", node("span", "plan-lane-failed", `${status("failed")} ${failed}`)] : [], ` ${foldGlyph(open)}`);
-    toggle.setAttribute("aria-expanded", String(open));
+    setDisclosure(list, toggle, open);
   };
   toggle.onclick = () => {
     if (!openLanes.delete(key)) openLanes.add(key);

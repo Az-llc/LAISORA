@@ -2,8 +2,13 @@ import { basename, dirname, join, resolve, sep } from "node:path";
 import { realpathSync } from "node:fs";
 import { realpath } from "node:fs/promises";
 import { homedir } from "node:os";
+import { isAbsentPathError } from "./transient-fs";
+
+export const GIT_BASH_DRIVE_RE = /^\/([A-Za-z])(?=\/|$)/;
 
 export function expandHomePath(value: string): string { return value.replace(/^~(?=[\\/])|^\$HOME(?=[\\/])/i, homedir()); }
+
+export function windowsProgramFilesDir(): string { return process.env.ProgramFiles ?? "C:\\Program Files"; }
 
 declare const realPathBrand: unique symbol;
 export type RealPath = string & { readonly [realPathBrand]: true };
@@ -32,8 +37,7 @@ export function resolveNearestRealPathSync(target: string): NearestRealPath {
       const real = realpathSync.native(current);
       return { path: (missing.length === 0 ? real : join(real, ...missing.reverse())) as RealPath };
     } catch (err) {
-      const code = (err as { code?: unknown }).code;
-      if (code !== "ENOENT" && code !== "ENOTDIR") return { unresolved: "error" };
+      if (!isAbsentPathError(err)) return { unresolved: "error" };
       const parent = dirname(current);
       if (parent === current) return { unresolved: "missing" };
       missing.push(basename(current));

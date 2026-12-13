@@ -1,4 +1,4 @@
-import { getLaisoraConfiguration } from "./claude-settings";
+import { laisoraSettingOr } from "./laisora-setting";
 import { HOST_FILE_LINK_PLATFORM } from "./host-platform";
 import { configuredSystemAppExtensions, openWelcome } from "./gateway-host-actions";
 import * as vscode from "vscode";
@@ -49,6 +49,10 @@ interface WebviewSurface {
   hostActiveTabId?: string;
   fillQueue?: string[];
   fillTimer?: ReturnType<typeof setTimeout>;
+}
+
+export function sessionOpenInStore(st: Pick<SessionStore, "sessions">, session: Session): boolean {
+  return !session.closed && st.sessions.get(session.tabId) === session;
 }
 
 export class SessionStore {
@@ -148,15 +152,7 @@ export class SessionStore {
     try {
       const hostChosen = this.hostChosenTab(surface);
       const plan = surface.restoredInitPosted === true || hostChosen !== undefined ? this.restoreInitPlan(surface) : undefined;
-      const delivered = await this.postTo(webview, {
-        type: "init",
-        protocolVersion: PROTOCOL_VERSION,
-        hostWindows: HOST_FILE_LINK_PLATFORM.windows,
-        systemAppExtensions: configuredSystemAppExtensions(),
-        askMarks: savedAskMarks(),
-        tabs: plan?.tabs ?? this.snapshotAll(),
-        ...(hostChosen !== undefined ? { activeTabId: hostChosen } : {}),
-      });
+      const delivered = await this.postTo(webview, this.initMessage(plan?.tabs ?? this.snapshotAll(), hostChosen));
       if (delivered) surface.readyInitAt = Date.now();
       output.appendLine(
         `[webview] ${sinceActivation()} ${delivered ? "init sent" : "init not delivered"} (cause=ready, ` +
@@ -168,6 +164,18 @@ export class SessionStore {
     } finally {
       surface.initInFlight = false;
     }
+  }
+
+  initMessage(tabs: TabSnapshot[], activeTabId: string | undefined): HostToWebview {
+    return {
+      type: "init",
+      protocolVersion: PROTOCOL_VERSION,
+      hostWindows: HOST_FILE_LINK_PLATFORM.windows,
+      systemAppExtensions: configuredSystemAppExtensions(),
+      askMarks: savedAskMarks(),
+      tabs,
+      ...(activeTabId !== undefined ? { activeTabId } : {}),
+    };
   }
 
   setVisible(webview: vscode.Webview, visible: boolean): void {
@@ -194,15 +202,7 @@ export class SessionStore {
     this.cancelRestoreFill(webview);
     const postedAt = Date.now();
     if (armSuppression && surface) surface.restoreInitAt = postedAt;
-    void this.postTo(webview, {
-      type: "init",
-      protocolVersion: PROTOCOL_VERSION,
-      hostWindows: HOST_FILE_LINK_PLATFORM.windows,
-      systemAppExtensions: configuredSystemAppExtensions(),
-      askMarks: savedAskMarks(),
-      tabs: plan.tabs,
-      ...(hostChosen !== undefined ? { activeTabId: hostChosen } : {}),
-    }).then((delivered) => {
+    void this.postTo(webview, this.initMessage(plan.tabs, hostChosen)).then((delivered) => {
       if (!delivered && surface && surface.restoreInitAt === postedAt) surface.restoreInitAt = undefined;
       output.appendLine(
         `[webview] ${sinceActivation()} init posted (cause=restore, delivered=${delivered}, ` +
@@ -386,25 +386,24 @@ export function warnTabLimit(): void {
 }
 
 export function tabLimit(): number {
-  let raw: unknown = TAB_LIMIT_DEFAULT;
-  try {
-    raw = getLaisoraConfiguration().get<unknown>("tabLimit");
-  } catch {
-    raw = TAB_LIMIT_DEFAULT;
-  }
-  return resolveTabLimit(raw);
+  return resolveTabLimit(laisoraSettingOr("tabLimit", TAB_LIMIT_DEFAULT));
 }
 
 export function currentScopeMax(): number {
   return scopeMaxForTabs(tabLimit(), store?.sessions.size ?? 0);
 }
 
-export function openNewConversationTab(st: SessionStore, initialize?: (session: Session) => void, activateIn?: vscode.Webview | null): Session | undefined {
+export function createSessionWithinTabLimit(st: SessionStore): Session | undefined {
   if (st.sessions.size >= tabLimit()) {
     warnTabLimit();
     return undefined;
   }
-  const session = st.createSession();
+  return st.createSession();
+}
+
+export function openNewConversationTab(st: SessionStore, initialize?: (session: Session) => void, activateIn?: vscode.Webview | null): Session | undefined {
+  const session = createSessionWithinTabLimit(st);
+  if (session === undefined) return undefined;
   if (initialize) initialize(session);
   else session.welcome = openWelcome();
   const tab = session.snapshot();

@@ -36,7 +36,9 @@ import { claudeProjectsDir } from "./claude-env";
 import type { OrchestrationEffort } from "./orchestration-executors";
 import { foldLegacyEntries, isStateFileId, type HandoffContextStore, type HandoffRegistry, type HandoffRegistryName, type LegacyMemento } from "./state-files";
 import { errorCode } from "./transient-fs";
+import { errorText } from "./error-text";
 import { asObjectRecord, isObjectRecord } from "./object-record";
+import { sdkClaudeCodeVersion } from "./sdk-cli-version";
 
 export { handoffRegistryFiles } from "./state-files";
 
@@ -189,10 +191,6 @@ export function handoffForkTitle(sourceTitle: string): string {
 
 const OWNER_ID = randomUUID();
 
-declare const __LAISORA_SDK_CLAUDE_CODE_VERSION__: string | undefined;
-function expectedCliVersion(): string | undefined {
-  return typeof __LAISORA_SDK_CLAUDE_CODE_VERSION__ === "string" ? __LAISORA_SDK_CLAUDE_CODE_VERSION__ : undefined;
-}
 
 class InputQueue implements AsyncIterable<SDKUserMessage> {
   private readonly values: SDKUserMessage[] = [];
@@ -228,10 +226,6 @@ class InputQueue implements AsyncIterable<SDKUserMessage> {
   }
 }
 
-function errorDetail(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
 
 function persistedEntries(value: unknown): PersistedHandoff[] {
   if (!Array.isArray(value)) return [];
@@ -246,6 +240,10 @@ function persistedEntries(value: unknown): PersistedHandoff[] {
       typeof record.phase === "string"
     );
   });
+}
+
+function hasLiveLease(entry: PersistedHandoff, now: number): boolean {
+  return typeof entry.leaseUntil === "number" && entry.leaseUntil > now;
 }
 
 const localRunningForks = new Map<string, string>();
@@ -264,7 +262,7 @@ export function handoffForkState(
 ): HandoffForkState | undefined {
   if ([...ownRunning.values()].includes(sessionId)) return "handing_off";
   const flight = persistedEntries(inFlight).filter((entry) => entry.forkSessionId === sessionId && !(entry.owner === ownOwner && settledOwn.has(sessionId)));
-  if (flight.some((entry) => typeof entry.leaseUntil === "number" && entry.leaseUntil > now)) return "handing_off";
+  if (flight.some((entry) => hasLiveLease(entry, now))) return "handing_off";
   if (persistedEntries(orphans).some((entry) => entry.forkSessionId === sessionId)) return "cleanup_failed";
   return flight.length > 0 ? "stale" : undefined;
 }
@@ -284,7 +282,7 @@ export function handoffSweepPlan(inFlight: unknown, orphans: unknown, now: numbe
   const abandonedPaths = new Set(abandoned.map((entry) => entry.filePath));
   const active = new Map<string, PersistedHandoff>();
   for (const entry of flight) {
-    if (!abandonedPaths.has(entry.filePath) && entry.leaseUntil > now) active.set(entry.filePath, entry);
+    if (!abandonedPaths.has(entry.filePath) && hasLiveLease(entry, now)) active.set(entry.filePath, entry);
   }
   const candidates = [...new Map([...flight, ...abandoned].map((entry) => [entry.filePath, entry])).values()]
     .filter((entry) => !active.has(entry.filePath));
@@ -340,7 +338,7 @@ export async function foldLegacyHandoffRegistries(
       return current === undefined || entry.leaseUntil > current.leaseUntil;
     });
     await foldLegacyEntries(legacy, key, moving, (entry) => registry.put(name, entry), (entry, error) =>
-      log(`handoff registry ${key}: an entry could not be moved to its file: ${entry.forkSessionId}: ${errorDetail(error)}`));
+      log(`handoff registry ${key}: an entry could not be moved to its file: ${entry.forkSessionId}: ${errorText(error)}`));
   }
 }
 
@@ -350,7 +348,7 @@ export function heldForkTabAction(
   state: HandoffForkState | undefined,
   forkFile: "present" | "missing" | "unknown"
 ): HeldForkTabAction {
-  if (state === "handing_off" || state === "stale") return "keep";
+  if (isHandoffForkHidden(state)) return "keep";
   if (state === "cleanup_failed") return "drop";
   if (forkFile === "present") return "reopen";
   return forkFile === "missing" ? "drop" : "keep";
@@ -621,8 +619,51 @@ export class HandoffRunner {
     try {
       this.query?.close?.();
     } catch (error) {
-      this.deps.log(`handoff query close failed: ${errorDetail(error)}`);
+      this.deps.log(`handoff query close failed: ${errorText(error)}`);
     }
+  }
+
+  private openForkQuery(
+    queue: InputQueue,
+    forkSessionId: string,
+    abortController: AbortController,
+    denyMessage: string,
+    hooks?: NonNullable<Parameters<QueryFn>[0]["options"]>["hooks"]
+  ): ReturnType<QueryFn> {
+    const query = this.deps.sdk.query({
+      prompt: queue,
+      options: {
+        cwd: this.deps.cwd,
+        resume: forkSessionId,
+        ...(this.deps.model ? { model: this.deps.model } : {}),
+        ...(this.deps.effort ? { effort: this.deps.effort } : {}),
+        settingSources: this.deps.settingSources,
+        ...(this.deps.transcriptRetention ? { settings: this.deps.transcriptRetention } : {}),
+        permissionMode: "default",
+        pathToClaudeCodeExecutable: this.deps.claudeExecutablePath,
+        env: this.deps.env,
+        abortController,
+        canUseTool: async () => ({ behavior: "deny", message: denyMessage }),
+        ...(hooks ? { hooks } : {}),
+      },
+    });
+    this.query = query as unknown as { close?: () => void };
+    return query;
+  }
+
+  private claimForkChannel(): { queue: InputQueue; abortController: AbortController } {
+    const queue = new InputQueue();
+    const abortController = new AbortController();
+    this.inputQueue = queue;
+    this.abortController = abortController;
+    return { queue, abortController };
+  }
+
+  private releaseForkQuery(queue: InputQueue, abortController: AbortController): void {
+    queue.close();
+    if (this.inputQueue === queue) this.inputQueue = undefined;
+    if (this.abortController === abortController) this.abortController = undefined;
+    this.query = undefined;
   }
 
   private async compactRound(
@@ -631,10 +672,7 @@ export class HandoffRunner {
     registryEntry: PersistedHandoff
   ): Promise<{ streamCompact?: HandoffCompactStats }> {
     if (this.terminal !== undefined) return {};
-    const queue = new InputQueue();
-    const abortController = new AbortController();
-    this.inputQueue = queue;
-    this.abortController = abortController;
+    const { queue, abortController } = this.claimForkChannel();
     queue.push({
       type: "user",
       message: { role: "user", content: `/compact ${COMPACT_INSTRUCTION.text}` },
@@ -663,7 +701,7 @@ export class HandoffRunner {
     const waitDetail = (): string => l10n.t(
       "{0} since last response, {1} since summary started, {2} responses, {3}",
       seconds(lastHeartbeatAt), seconds(resultAt), compactingHeartbeats,
-      l10n.t("CLI {0} / SDK expected {1}", cliVersion ?? l10n.t("unknown"), expectedCliVersion() ?? l10n.t("unknown"))
+      l10n.t("CLI {0} / SDK expected {1}", cliVersion ?? l10n.t("unknown"), sdkClaudeCodeVersion() ?? l10n.t("unknown"))
     );
     const complete = (by: "hook" | "status" | "boundary"): void => {
       if (completedBy !== undefined) return;
@@ -691,7 +729,7 @@ export class HandoffRunner {
         this.deps.log(`handoff compact rejected: headings=${accepted.headings.length} body=${accepted.body.length} chars`);
         void this.deps.writeDiagnostic?.(`${runId}-compact-rejected.txt`, hookInput.compact_summary)
           .then((p) => this.deps.log(`handoff compact raw saved: ${p}`))
-          .catch((e) => this.deps.log(`handoff compact raw save failed: ${errorDetail(e)}`));
+          .catch((e) => this.deps.log(`handoff compact raw save failed: ${errorText(e)}`));
         if (this.commitTerminal(accepted.reason)) abortRun();
         return {};
       }
@@ -707,24 +745,8 @@ export class HandoffRunner {
     };
     armTimeout();
     try {
-      const query = this.deps.sdk.query({
-        prompt: queue,
-        options: {
-          cwd: this.deps.cwd,
-          resume: forkSessionId,
-          ...(this.deps.model ? { model: this.deps.model } : {}),
-          ...(this.deps.effort ? { effort: this.deps.effort } : {}),
-          settingSources: this.deps.settingSources,
-          ...(this.deps.transcriptRetention ? { settings: this.deps.transcriptRetention } : {}),
-          permissionMode: "default",
-          pathToClaudeCodeExecutable: this.deps.claudeExecutablePath,
-          env: this.deps.env,
-          abortController,
-          canUseTool: async () => ({ behavior: "deny", message: "Handoff compaction does not allow tools" }),
-          hooks: { PostCompact: [{ hooks: [onPostCompact] }] },
-        },
-      });
-      this.query = query as unknown as { close?: () => void };
+      const query = this.openForkQuery(queue, forkSessionId, abortController,
+        "Handoff compaction does not allow tools", { PostCompact: [{ hooks: [onPostCompact] }] });
       for await (const message of query as AsyncIterable<SDKMessage>) {
         armTimeout();
         this.renewLeaseIfDue(registryEntry);
@@ -774,14 +796,11 @@ export class HandoffRunner {
         }
       }
     } catch (error) {
-      if (this.terminal === undefined) this.commitTerminal("compact_failed", errorDetail(error));
-      else this.deps.log(`handoff late iterator error ignored: ${errorDetail(error)}`);
+      if (this.terminal === undefined) this.commitTerminal("compact_failed", errorText(error));
+      else this.deps.log(`handoff late iterator error ignored: ${errorText(error)}`);
     } finally {
       clearTimeout(timer);
-      queue.close();
-      if (this.inputQueue === queue) this.inputQueue = undefined;
-      if (this.abortController === abortController) this.abortController = undefined;
-      this.query = undefined;
+      this.releaseForkQuery(queue, abortController);
     }
     if (this.terminal === undefined && completedBy === undefined) {
       this.commitTerminal("hook_not_fired", l10n.t("No compact signal until stream end (result={0}), {1}",
@@ -797,10 +816,7 @@ export class HandoffRunner {
     registryEntry: PersistedHandoff
   ): Promise<void> {
     if (this.terminal !== undefined) return;
-    const queue = new InputQueue();
-    const abortController = new AbortController();
-    this.inputQueue = queue;
-    this.abortController = abortController;
+    const { queue, abortController } = this.claimForkChannel();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const armTimeout = (): void => {
       if (timer !== undefined) clearTimeout(timer);
@@ -821,23 +837,8 @@ export class HandoffRunner {
       });
       queue.close();
       this.transition("finishing");
-      const query = this.deps.sdk.query({
-        prompt: queue,
-        options: {
-          cwd: this.deps.cwd,
-          resume: forkSessionId,
-          ...(this.deps.model ? { model: this.deps.model } : {}),
-          ...(this.deps.effort ? { effort: this.deps.effort } : {}),
-          settingSources: this.deps.settingSources,
-          ...(this.deps.transcriptRetention ? { settings: this.deps.transcriptRetention } : {}),
-          permissionMode: "default",
-          pathToClaudeCodeExecutable: this.deps.claudeExecutablePath,
-          env: this.deps.env,
-          abortController,
-          canUseTool: async () => ({ behavior: "deny", message: "Handoff envelope append does not allow tools" }),
-        },
-      });
-      this.query = query as unknown as { close?: () => void };
+      const query = this.openForkQuery(queue, forkSessionId, abortController,
+        "Handoff envelope append does not allow tools");
       let resultSuccess = false;
       armTimeout();
       for await (const message of query as AsyncIterable<SDKMessage>) {
@@ -853,13 +854,10 @@ export class HandoffRunner {
       }
       if (this.terminal === undefined && !resultSuccess) this.commitTerminal("envelope_append_failed", "result=none");
     } catch (error) {
-      if (this.terminal === undefined) this.commitTerminal("envelope_append_failed", errorDetail(error));
+      if (this.terminal === undefined) this.commitTerminal("envelope_append_failed", errorText(error));
     } finally {
       clearTimeout(timer);
-      queue.close();
-      if (this.inputQueue === queue) this.inputQueue = undefined;
-      if (this.abortController === abortController) this.abortController = undefined;
-      this.query = undefined;
+      this.releaseForkQuery(queue, abortController);
     }
   }
 
@@ -903,13 +901,13 @@ export class HandoffRunner {
         });
         forkSessionId = fork.sessionId;
       } catch (error) {
-        this.commitTerminal("fork_failed", errorDetail(error));
+        this.commitTerminal("fork_failed", errorText(error));
       }
       if (forkSessionId !== undefined) {
         try {
           this.deps.onForkCreated?.(forkSessionId);
         } catch (error) {
-          this.deps.log(`handoff fork callback failed: ${errorDetail(error)}`);
+          this.deps.log(`handoff fork callback failed: ${errorText(error)}`);
         }
       }
 
@@ -918,8 +916,8 @@ export class HandoffRunner {
         try {
           lookup = await this.deps.lookupSessionFileById(forkSessionId);
         } catch (error) {
-          if (this.terminal === undefined) this.commitTerminal("fork_path_unresolved", errorDetail(error));
-          else this.deps.log(`handoff cancelled fork path lookup failed: ${errorDetail(error)}`);
+          if (this.terminal === undefined) this.commitTerminal("fork_path_unresolved", errorText(error));
+          else this.deps.log(`handoff cancelled fork path lookup failed: ${errorText(error)}`);
         }
         if (lookup?.path != null) forkFilePath = lookup.path;
         else if (lookup !== undefined && this.terminal === undefined) {
@@ -976,7 +974,7 @@ export class HandoffRunner {
                   if (!accepted.ok) {
                     void this.deps.writeDiagnostic?.(`${input.runId}-compact-rejected.txt`, persistedSummary)
                       .then((p) => this.deps.log(`handoff compact raw saved: ${p}`))
-                      .catch((e) => this.deps.log(`handoff compact raw save failed: ${errorDetail(e)}`));
+                      .catch((e) => this.deps.log(`handoff compact raw save failed: ${errorText(e)}`));
                     this.commitTerminal(accepted.reason);
                   } else {
                     const boundaryMetadata = asObjectRecord(currentRecords[boundaryIndex].compactMetadata);
@@ -1025,7 +1023,7 @@ export class HandoffRunner {
             if (this.terminal === undefined) {
               this.commitTerminal(
                 this.phase === "extracting" ? "verbatim_extract_failed" : "commit_failed",
-                errorDetail(error)
+                errorText(error)
               );
             }
           }
@@ -1039,7 +1037,7 @@ export class HandoffRunner {
             : this.phase === "extracting"
               ? "verbatim_extract_failed"
               : "commit_failed";
-        this.commitTerminal(reason, errorDetail(error));
+        this.commitTerminal(reason, errorText(error));
       }
     } finally {
       if (this.terminal !== "done") this.abortController?.abort();
@@ -1059,7 +1057,7 @@ export class HandoffRunner {
             try {
               await this.deps.registry.remove("inFlight", registryEntry.runId);
             } catch (error) {
-              this.deps.log(`handoff in-flight entry could not be removed: ${registryEntry.forkSessionId}: ${errorDetail(error)}`);
+              this.deps.log(`handoff in-flight entry could not be removed: ${registryEntry.forkSessionId}: ${errorText(error)}`);
             }
           }
         } finally {
@@ -1123,7 +1121,7 @@ export class HandoffRunner {
       await this.deps.registry.put("inFlight", renewed);
       this.leaseStampedAt = now;
     } catch (error) {
-      this.deps.log(`handoff lease renewal failed: ${entry.forkSessionId}: ${errorDetail(error)}`);
+      this.deps.log(`handoff lease renewal failed: ${entry.forkSessionId}: ${errorText(error)}`);
     }
   }
 
@@ -1134,7 +1132,7 @@ export class HandoffRunner {
         const lookup = await this.deps.lookupSessionFileById(forkSessionId);
         if (lookup.path != null) return lookup.path;
       } catch (error) {
-        this.deps.log(`handoff fork path lookup retry failed: ${forkSessionId}: ${errorDetail(error)}`);
+        this.deps.log(`handoff fork path lookup retry failed: ${forkSessionId}: ${errorText(error)}`);
       }
     }
     this.deps.log(`handoff fork left without a path: ${forkSessionId}`);
@@ -1154,7 +1152,7 @@ export class HandoffRunner {
         return true;
       } catch (error) {
         if (errorCode(error) === "ENOENT") return true;
-        this.deps.log(`handoff unlink failed: ${entry.forkSessionId}: ${errorDetail(error)}`);
+        this.deps.log(`handoff unlink failed: ${entry.forkSessionId}: ${errorText(error)}`);
       }
     }
     return await this.recordOrphan(entry);
@@ -1165,7 +1163,7 @@ export class HandoffRunner {
       await this.addRegistryEntry("orphans", entry);
       return true;
     } catch (error) {
-      this.deps.log(`handoff orphan could not be recorded; the in-flight entry stays for the startup sweep: ${entry.forkSessionId}: ${errorDetail(error)}`);
+      this.deps.log(`handoff orphan could not be recorded; the in-flight entry stays for the startup sweep: ${entry.forkSessionId}: ${errorText(error)}`);
       return false;
     }
   }
@@ -1200,7 +1198,7 @@ export class HandoffRunner {
       try {
         await deps.contextUsage.remove(entry.forkSessionId);
       } catch (error) {
-        deps.log(`handoff orphan context snapshot removal failed: ${entry.forkSessionId}: ${errorDetail(error)}`);
+        deps.log(`handoff orphan context snapshot removal failed: ${entry.forkSessionId}: ${errorText(error)}`);
       }
     };
 
@@ -1214,7 +1212,7 @@ export class HandoffRunner {
           continue;
         }
         failed.push(entry.filePath);
-        deps.log(`handoff orphan read failed: ${entry.forkSessionId}: ${errorDetail(error)}`);
+        deps.log(`handoff orphan read failed: ${entry.forkSessionId}: ${errorText(error)}`);
         continue;
       }
 
@@ -1222,7 +1220,7 @@ export class HandoffRunner {
       try {
         records = (await deps.readRecords(entry.filePath)).records;
       } catch (error) {
-        deps.log(`handoff orphan parse failed: ${entry.forkSessionId}: ${errorDetail(error)}`);
+        deps.log(`handoff orphan parse failed: ${entry.forkSessionId}: ${errorText(error)}`);
       }
       if (records !== undefined && forkIncompleteReason(records, entry.forkSessionId) === undefined) {
         kept.push(entry.filePath);
@@ -1244,7 +1242,7 @@ export class HandoffRunner {
         await removeContextSnapshot(entry);
       } catch (error) {
         failed.push(entry.filePath);
-        deps.log(`handoff orphan unlink failed: ${entry.forkSessionId}: ${errorDetail(error)}`);
+        deps.log(`handoff orphan unlink failed: ${entry.forkSessionId}: ${errorText(error)}`);
       }
     }
 
@@ -1255,14 +1253,14 @@ export class HandoffRunner {
         await deps.registry.put("orphans", entry);
       } catch (error) {
         unmoved.add(entry.filePath);
-        deps.log(`handoff orphan could not be recorded; the in-flight entry stays: ${entry.forkSessionId}: ${errorDetail(error)}`);
+        deps.log(`handoff orphan could not be recorded; the in-flight entry stays: ${entry.forkSessionId}: ${errorText(error)}`);
       }
     }
     const removeEntry = async (name: HandoffRegistryName, entry: PersistedHandoff): Promise<void> => {
       try {
         await deps.registry.remove(name, entry.runId);
       } catch (error) {
-        deps.log(`handoff ${name} entry could not be removed: ${entry.forkSessionId}: ${errorDetail(error)}`);
+        deps.log(`handoff ${name} entry could not be removed: ${entry.forkSessionId}: ${errorText(error)}`);
       }
     };
     for (const entry of settlement.removeInFlight) if (!unmoved.has(entry.filePath)) await removeEntry("inFlight", entry);

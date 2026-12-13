@@ -13,6 +13,7 @@ import { createEvidenceIndex, evidenceIndexHash } from "./evidence-index";
 import {
   adoptFallbackModel,
   foldEventState,
+  replayJournalEntries,
   type EventFoldDraft,
   type EventMeta,
   type FoldEffect,
@@ -56,6 +57,7 @@ import { currentGenerationRecords, markTimeBucketsUnconfirmed, seedUnknownLaunch
 import {
   captureResumeReadSet,
   claimParentParseTurn,
+  createParseYielder,
   parentRecordSource,
   readConversationMessages,
   readResumePreviewTail,
@@ -85,9 +87,9 @@ import {
 import {
   SessionStore,
   type ActivationRequest,
+  createSessionWithinTabLimit,
   currentScopeMax,
-  tabLimit,
-  warnTabLimit,
+  sessionOpenInStore,
 } from "./store-surfaces";
 import {
   createWorkModelState,
@@ -195,6 +197,11 @@ function hydrationCommitted(h: ResumeHydration): boolean {
   return h.phase === "complete";
 }
 
+function failUncommittedHydration(st: SessionStore, s: Session, h: ResumeHydration, error: unknown): void {
+  if (s.hydration !== h || hydrationCommitted(h)) return;
+  s.finalizeHydrationFailure(h, String(error), sessionOpenInStore(st, s));
+}
+
 export interface ResumeHydration {
   attemptId: string;
   logicalGeneration: number;
@@ -254,6 +261,14 @@ export async function openSessionById(
   return opened.tabPosted ? "opened" : "not_opened";
 }
 
+function sessionSuperseded(st: SessionStore, s: Session, logicalGeneration: number): boolean {
+  return !sessionOpenInStore(st, s) || s.logicalGeneration !== logicalGeneration;
+}
+
+function hydrationInvalidated(st: SessionStore, s: Session, h: ResumeHydration): boolean {
+  return sessionSuperseded(st, s, h.logicalGeneration) || s.hydration !== h;
+}
+
 export async function openResumedSession(
   st: SessionStore,
   req: {
@@ -293,11 +308,8 @@ export async function openResumedSession(
   }
   const reuse = req.intoTabId ? st.sessions.get(req.intoTabId) : undefined;
   const canReuse = !!reuse && !reuse.awaitingLaisoraInput && isUnusedSession(reuse);
-  if (!canReuse && st.sessions.size >= tabLimit()) {
-    warnTabLimit();
-    return { tabPosted, session: undefined };
-  }
-  const s = canReuse ? reuse! : st.createSession();
+  const s = canReuse ? reuse! : createSessionWithinTabLimit(st);
+  if (s === undefined) return { tabPosted, session: undefined };
   const resumeT0 = Date.now();
   s.resuming = true;
   const parseClaim = claimParentParseTurn(req.activate ? RESUME_FOREGROUND_PARSE_RESERVE_MS : 0);
@@ -369,7 +381,7 @@ export async function openResumedSession(
     }
     captureDoneT = Date.now();
     captureDoneCpu = hostCpuMs();
-    if (s.closed || st.sessions.get(s.tabId) !== s || s.logicalGeneration !== resumeGeneration || s.resumePreparation !== preparation) {
+    if (sessionSuperseded(st, s, resumeGeneration) || s.resumePreparation !== preparation) {
       s.resuming = false;
       return { tabPosted, session: undefined };
     }
@@ -417,7 +429,7 @@ export async function openResumedSession(
     }
     const previewDoneT = Date.now();
     const previewCpuMs = hostCpuMs() - previewCpu0;
-    if (s.closed || st.sessions.get(s.tabId) !== s || s.logicalGeneration !== resumeGeneration || s.resumePreparation !== preparation) {
+    if (sessionSuperseded(st, s, resumeGeneration) || s.resumePreparation !== preparation) {
       if (s.hydration === hydration) s.hydration = null;
       s.resuming = false;
       return { tabPosted, session: undefined };
@@ -432,7 +444,7 @@ export async function openResumedSession(
       transcript = await readSessionTranscript(req.filePath, isInSessionStore, readSet, req.sessionId);
       transcriptMs = Date.now() - transcriptT0;
       transcriptCpuMs = hostCpuMs() - transcriptCpu0;
-      if (s.closed || st.sessions.get(s.tabId) !== s || s.hydration !== hydration || s.logicalGeneration !== hydration.logicalGeneration) {
+      if (hydrationInvalidated(st, s, hydration)) {
         output.appendLine(`[${s.title}] resume aborted: the session changed while reading the recorded model`);
         if (s.hydration === hydration) s.finalizeHydrationFailure(hydration, "cancelled", false);
         else if (s.hydration === null) s.resuming = false;
@@ -470,12 +482,8 @@ export async function openResumedSession(
     output.appendLine(`[${s.title}] resume 失敗: ${String(e)}`);
     if (hydration === null || s.hydration === null) {
       s.resuming = false;
-    } else if (s.hydration === hydration && !hydrationCommitted(hydration)) {
-      s.finalizeHydrationFailure(
-        hydration,
-        String(e),
-        !s.closed && st.sessions.get(s.tabId) === s
-      );
+    } else {
+      failUncommittedHydration(st, s, hydration, e);
     }
   } finally {
     parseClaim.drop();
@@ -521,9 +529,7 @@ export async function handleResumeMessage(
         await runResumeHydration(st, s, h);
       } catch (e) {
         output.appendLine(`[${s.title}] resume retry 失敗: ${String(e)}`);
-        if (s.hydration === h && !hydrationCommitted(h)) {
-          s.finalizeHydrationFailure(h, String(e), !s.closed && st.sessions.get(s.tabId) === s);
-        }
+        failUncommittedHydration(st, s, h, e);
       }
       break;
     }
@@ -634,27 +640,6 @@ function commitHydrationDraft(s: Session, draft: EventFoldDraft, commandsTouched
   s.events = draft.events;
 }
 
-const HYDRATION_YIELD_RECORDS = 500;
-const HYDRATION_YIELD_MS = 8;
-
-function createHydrationYielder(): () => Promise<void> | undefined {
-  let count = 0;
-  let startedAt = Date.now();
-  return () => {
-    count++;
-    if (count < HYDRATION_YIELD_RECORDS && Date.now() - startedAt < HYDRATION_YIELD_MS) {
-      return undefined;
-    }
-    return new Promise<void>((resolve) =>
-      setImmediate(() => {
-        count = 0;
-        startedAt = Date.now();
-        resolve();
-      })
-    );
-  };
-}
-
 function restoredRecordUuid(body: NormalizedEventBody): string | undefined {
   if (body.kind === "assistant_message_uuid") return body.uuid;
   if (body.kind === "user_message") return body.uuid;
@@ -706,22 +691,14 @@ function replayedMessageEvent(m: TranscriptMessage): NormalizedEventBody {
   };
 }
 
-export async function foldHistoryEvents(
-  draft: EventFoldDraft,
-  history: { events: readonly HistoryEvent[] },
-  visit: (step: FoldEventResult, ev: HistoryEvent) => "continue" | "stop",
-  invalidated: () => boolean,
-  untimedAt?: number
+async function visitYielding<T>(
+  items: readonly T[],
+  visit: (item: T) => "continue" | "stop",
+  invalidated: () => boolean
 ): Promise<"complete" | "stopped" | "invalidated"> {
-  const maybeYield = createHydrationYielder();
-  for (const ev of currentGenerationRecords(history.events)) {
-    const step = foldEventState(draft, ev.body, undefined, {
-      timestamp: isObservedTime(ev.timestamp) || draft.lastEventTimestamp !== undefined ? ev.timestamp : untimedAt ?? ev.timestamp,
-      hostArtifacts: ev.hostArtifacts,
-      gapBoundaries: ev.gapBoundaries,
-      suppressPost: true,
-    });
-    if (visit(step, ev) === "stop") return "stopped";
+  const maybeYield = createParseYielder();
+  for (const item of items) {
+    if (visit(item) === "stop") return "stopped";
     const pending = maybeYield();
     if (pending) {
       await pending;
@@ -729,6 +706,24 @@ export async function foldHistoryEvents(
     }
   }
   return "complete";
+}
+
+export async function foldHistoryEvents(
+  draft: EventFoldDraft,
+  history: { events: readonly HistoryEvent[] },
+  visit: (step: FoldEventResult, ev: HistoryEvent) => "continue" | "stop",
+  invalidated: () => boolean,
+  untimedAt?: number
+): Promise<"complete" | "stopped" | "invalidated"> {
+  return visitYielding(currentGenerationRecords(history.events), (ev) => {
+    const step = foldEventState(draft, ev.body, undefined, {
+      timestamp: isObservedTime(ev.timestamp) || draft.lastEventTimestamp !== undefined ? ev.timestamp : untimedAt ?? ev.timestamp,
+      hostArtifacts: ev.hostArtifacts,
+      gapBoundaries: ev.gapBoundaries,
+      suppressPost: true,
+    });
+    return visit(step, ev);
+  }, invalidated);
 }
 
 export function hydrationLastActivity(draft: Pick<EventFoldDraft, "evidenceIndex" | "lastEventTimestamp">): number {
@@ -850,15 +845,8 @@ export async function foldRestoredRecords(
   );
   if (folded !== "complete") return folded;
   for (const notice of restoredReadNotices(transcript, history)) if (foldBody(notice) === "stop") return "stopped";
-  const maybeYield = createHydrationYielder();
-  for (const m of [...[...plan.after.values()].flat(), ...plan.tail]) {
-    if (foldMessages([m]) === "stop") return "stopped";
-    const pending = maybeYield();
-    if (pending) {
-      await pending;
-      if (invalidated()) return "invalidated";
-    }
-  }
+  const rest = await visitYielding([...[...plan.after.values()].flat(), ...plan.tail], (m) => foldMessages([m]), invalidated);
+  if (rest !== "complete") return rest;
   if (writesLost !== undefined && foldBody({ kind: "session_writes_lost", ...writesLost }) === "stop") return "stopped";
   return "complete";
 }
@@ -874,27 +862,10 @@ function replayJournalInto(
   to: number,
   sink: DraftEffectSink
 ): number {
-  let dropped = 0;
-  for (let i = from; i < to; i++) {
-    const entry = journal[i];
-    if (entry.partial.provenance?.path === "live" && entry.partial.kind === "turn_completed") {
-      sink.liveTurnCompleted = true;
-    }
-    if (entry.verdict !== "accepted") {
-      if (entry.meta?.gapBoundaries !== undefined && entry.meta.gapBoundaries.length > 0) {
-        draft.carriedGapBoundaries.push(...entry.meta.gapBoundaries);
-      }
-      if (entry.verdict === "dropped-timestamp") dropped += 1;
-      continue;
-    }
-    const { effects } = foldEventState(draft, entry.partial, entry.conversationId, {
-      ...(entry.meta ?? {}),
-      suppressPost: true,
-      arrivalJudged: true,
-    });
-    applyDraftEffects(effects, sink);
+  if (journal.slice(from, to).some((e) => e.partial.provenance?.path === "live" && e.partial.kind === "turn_completed")) {
+    sink.liveTurnCompleted = true;
   }
-  return dropped;
+  return replayJournalEntries(draft, journal, from, to, (_entry, fold) => applyDraftEffects(fold().effects, sink));
 }
 
 interface CliFirst {
@@ -979,8 +950,7 @@ function trackResumeTitle(st: SessionStore, s: Session, h: ResumeHydration, requ
     if (h.summary !== pending || issuedWhileHeld || s.title !== issued.title || s.autoTitled !== issued.autoTitled) return;
     h.titleAtResolve = issued;
     try {
-      if (summary === undefined || s.closed || st.sessions.get(s.tabId) !== s || s.hydration !== h) return;
-      if (s.logicalGeneration !== h.logicalGeneration || holdsChosenTitle(s)) return;
+      if (summary === undefined || hydrationInvalidated(st, s, h) || holdsChosenTitle(s)) return;
       adoptResumeTitle(s, summary, h.sessionId);
       h.titleAtResolve = titleStateOf(s);
       st.post({ type: "tabRenamed", tabId: s.tabId, title: s.title });
@@ -1027,18 +997,14 @@ async function runResumeHydrationStages(
     stageT0 = now;
     stageCpu0 = cpu;
   };
-  const invalidated = (): boolean =>
-    s.closed ||
-    st.sessions.get(s.tabId) !== s ||
-    s.hydration !== h ||
-    s.logicalGeneration !== h.logicalGeneration;
+  const invalidated = (): boolean => hydrationInvalidated(st, s, h);
   const abort = (why: string): void => {
     output.appendLine(`[${s.title}] resume 中止: ${why}`);
     if (s.hydration !== h) {
       if (s.hydration === null) s.resuming = false;
       return;
     }
-    s.finalizeHydrationFailure(h, "cancelled", !s.closed && st.sessions.get(s.tabId) === s);
+    s.finalizeHydrationFailure(h, "cancelled", sessionOpenInStore(st, s));
   };
   const yieldToCli = async (started: Promise<void>): Promise<boolean> => {
     stage(`cli(${await afterResumeCliStarts(started)})`);

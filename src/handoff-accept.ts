@@ -124,32 +124,20 @@ export function createCompactAcceptor(opts: {
   const doStripAnalysis = opts.stripAnalysis ?? true;
 
   return (raw: string): CompactAcceptResult => {
-    let body: string;
-    if (doStripAnalysis) {
-      const stripped = stripAnalysis(raw);
-      body = stripped.body;
-      const headings = countCompactHeadings(body);
-      if (stripped.unclosed) {
-        return { ok: false, reason: "compact_rejected_analysis", body, headings };
-      }
-      if (headings.length < minHeadings) {
-        return { ok: false, reason: "compact_rejected_structure", body, headings };
-      }
-      if (body.length < minBodyChars) {
-        return { ok: false, reason: "compact_rejected_length", body, headings };
-      }
-      return { ok: true, body, headings };
-    } else {
-      body = raw.trim();
-      const headings = countCompactHeadings(body);
-      if (headings.length < minHeadings) {
-        return { ok: false, reason: "compact_rejected_structure", body, headings };
-      }
-      if (body.length < minBodyChars) {
-        return { ok: false, reason: "compact_rejected_length", body, headings };
-      }
-      return { ok: true, body, headings };
+    const { body, unclosed } = doStripAnalysis
+      ? stripAnalysis(raw)
+      : { body: raw.trim(), unclosed: false };
+    const headings = countCompactHeadings(body);
+    if (unclosed) {
+      return { ok: false, reason: "compact_rejected_analysis", body, headings };
     }
+    if (headings.length < minHeadings) {
+      return { ok: false, reason: "compact_rejected_structure", body, headings };
+    }
+    if (body.length < minBodyChars) {
+      return { ok: false, reason: "compact_rejected_length", body, headings };
+    }
+    return { ok: true, body, headings };
   };
 }
 

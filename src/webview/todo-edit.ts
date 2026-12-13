@@ -1,15 +1,15 @@
 import * as l10n from "@vscode/l10n";
-import { TODO_GROUP_MAX, type TodoBatchRevert, type TodoChangeView, type TodoMarkInfo, type TodoDeletedView, type TodoEdit, type TodoEditError, type TodoEditResultMessage, type TodoListItem, type WebviewToHost } from "../protocol";
-import { isTodoDate, parseTodoChangeId, TODO_LAISORA, type TodoCaptured, type TodoPlacementBasis, TODO_CLAUDE_DEPTH_MAX, TODO_RECENT_CLAUDE_MS, TODO_DELETED_RETENTION_MS, TODO_DOC_TARGET_MAX, TODO_PRIORITIES, TODO_STATES, TODO_TITLE_MAX, WORK_MEMO_SECTIONS, type TodoPriority, type TodoRevertBlock, type TodoState, type WorkMemoSection } from "../todo-model";
+import { TODO_GROUP_MAX, TODO_USER_MEMO_MAX, type TodoBatchRevert, type TodoChangeView, type TodoMarkInfo, type TodoDeletedView, type TodoEdit, type TodoEditError, type TodoEditResultMessage, type TodoListItem, type WebviewToHost } from "../protocol";
+import { isTodoDate, parseTodoChangeId, TODO_LAISORA, type TodoCaptured, type TodoPlacementBasis, TODO_CLAUDE_DEPTH_MAX, TODO_RECENT_CLAUDE_MS, TODO_DELETED_RETENTION_MS, TODO_DOC_TARGET_MAX, TODO_PRIORITIES, TODO_STATES, TODO_TAGS_MAX, TODO_TITLE_MAX, TODO_WAITING_MAX, WORK_MEMO_SECTIONS, type TodoPriority, type TodoRevertBlock, type TodoState, type WorkMemoSection } from "../todo-model";
 import { closeGlyphButton } from "./close-button";
-import { isComposingKey } from "./composing";
+import { isComposingKey, onCommitCancelKeys } from "./composing";
 import { formatDateTime, uiLocale } from "./l10n";
 import { addDaysKey, dateOfKey, localDateKey } from "./todo-rows";
 import { MARKS } from "./marks";
-import { element as todoEl, buttonElement, labelledElement, textInput } from "./element";
+import { element as todoEl, buttonElement, labelledElement, menuTrigger, roundStroke, setTitleAndAriaLabel, svgElement, textInput } from "./element";
 import { todoGroupLabel } from "../todo-labels";
+import { clampToViewport } from "./clamp";
 
-const SVG_NS = "http://www.w3.org/2000/svg";
 const TODO_UNDO_DEPTH = 100;
 
 export const TODO_STATE_LABELS: Record<TodoState, () => string> = {
@@ -62,12 +62,16 @@ export function todoTitleEdit(item: { readonly id: string; readonly title: strin
 
 export const ACTIONS_MENU_GLYPH = "☰";
 
+export function todoDot(color: string, className = "todo-dot"): HTMLSpanElement {
+  const dot = todoEl("span", className);
+  dot.setAttribute("aria-hidden", "true");
+  dot.style.setProperty("--todo-gc", color);
+  return dot;
+}
+
 export function todoMenuToggle(className: string, label: string, open: (button: HTMLButtonElement) => void, glyph = ACTIONS_MENU_GLYPH): HTMLButtonElement {
-  const button = todoButton(`todo-menu-toggle ${className}`, glyph, () => open(button), label);
-  button.setAttribute("aria-label", label);
-  button.setAttribute("aria-haspopup", "menu");
-  button.setAttribute("aria-expanded", "false");
-  return button;
+  const button = setTitleAndAriaLabel(todoButton(`todo-menu-toggle ${className}`, glyph, () => open(button)), label);
+  return menuTrigger(button);
 }
 
 export function todoButton(className: string, text: string, onPress: () => void, title?: string): HTMLButtonElement {
@@ -84,6 +88,10 @@ export function todoCloseButton(onPress: () => void, title = l10n.t("Close (Esc)
   const button = closeGlyphButton(todoButton("todo-close", "", onPress), title);
   button.setAttribute("aria-keyshortcuts", "Escape");
   return button;
+}
+
+export function todoWhereParts(up: string, here: string): (HTMLElement | string)[] {
+  return [todoEl("span", "todo-where-up", `${up} ${MARKS.pathSeparator}`), ` ${here}`];
 }
 
 export const TODO_NOTICE_MS = 10_000;
@@ -103,40 +111,43 @@ export function todoClearNotice(band: HTMLElement, focusOwner: HTMLElement): voi
   band.hidden = true;
 }
 
+export function todoSetNotice(band: HTMLElement, focusOwner: HTMLElement, notice: string | null): void {
+  if (notice === null) todoClearNotice(band, focusOwner);
+  else todoFillNotice(band, [notice], () => todoSetNotice(band, focusOwner, null));
+}
+
+function outlineCircle(circle: SVGCircleElement, r: string, strokeWidth: string): void {
+  circle.setAttribute("r", r);
+  circle.setAttribute("fill", "none");
+  circle.setAttribute("stroke", "currentColor");
+  circle.setAttribute("stroke-width", strokeWidth);
+}
+
 export function todoStateIcon(state: TodoState): SVGSVGElement {
-  const svg = document.createElementNS(SVG_NS, "svg");
+  const svg = svgElement("svg");
   svg.setAttribute("viewBox", "0 0 14 14");
   svg.setAttribute("width", "14");
   svg.setAttribute("height", "14");
   svg.setAttribute("aria-hidden", "true");
-  const circle = document.createElementNS(SVG_NS, "circle");
+  const circle = svgElement("circle");
   circle.setAttribute("cx", "7");
   circle.setAttribute("cy", "7");
   if (state === "todo") {
-    circle.setAttribute("r", "5.6");
-    circle.setAttribute("fill", "none");
-    circle.setAttribute("stroke", "currentColor");
-    circle.setAttribute("stroke-width", "1.2");
+    outlineCircle(circle, "5.6", "1.2");
     svg.append(circle);
   } else if (state === "doing") {
-    circle.setAttribute("r", "5.25");
-    circle.setAttribute("fill", "none");
-    circle.setAttribute("stroke", "currentColor");
-    circle.setAttribute("stroke-width", "1.5");
-    const half = document.createElementNS(SVG_NS, "path");
+    outlineCircle(circle, "5.25", "1.5");
+    const half = svgElement("path");
     half.setAttribute("d", "M7 1.75a5.25 5.25 0 0 1 0 10.5z");
     half.setAttribute("fill", "currentColor");
     svg.append(circle, half);
   } else {
     circle.setAttribute("r", "6.25");
     circle.setAttribute("fill", "currentColor");
-    const check = document.createElementNS(SVG_NS, "path");
+    const check = svgElement("path");
     check.setAttribute("class", "todo-check");
     check.setAttribute("d", "M4.2 7.2l2 2 3.6-4");
-    check.setAttribute("fill", "none");
-    check.setAttribute("stroke-width", "1.6");
-    check.setAttribute("stroke-linecap", "round");
-    check.setAttribute("stroke-linejoin", "round");
+    roundStroke(check, "1.6");
     svg.append(circle, check);
   }
   return svg;
@@ -255,6 +266,12 @@ export function todoMenuMatches(entries: readonly TodoMenuEntry[], query: string
   return needle ? menuLeaves(entries, "").filter(leaf => leaf.label.toLowerCase().includes(needle)) : [];
 }
 
+export function releaseMenuTrigger(trigger: HTMLElement, outside: (e: PointerEvent) => void, refocus: boolean): void {
+  document.removeEventListener("pointerdown", outside, true);
+  trigger.setAttribute("aria-expanded", "false");
+  if (refocus && trigger.isConnected) trigger.focus();
+}
+
 export function openTodoMenu(anchor: HTMLElement, entries: readonly TodoMenuEntry[], label: string, options: TodoMenuOptions = {}): TodoMenuHandle {
   closeOpenMenu?.();
   const dismissOf = new WeakMap<HTMLButtonElement, NonNullable<TodoMenuEntry["dismiss"]>>();
@@ -271,10 +288,8 @@ export function openTodoMenu(anchor: HTMLElement, entries: readonly TodoMenuEntr
   menu.append(body);
   const close = (refocus: boolean) => {
     menu.remove();
-    document.removeEventListener("pointerdown", outside, true);
-    anchor.setAttribute("aria-expanded", "false");
     if (closeOpenMenu === closeThis) closeOpenMenu = null;
-    if (refocus && anchor.isConnected) anchor.focus();
+    releaseMenuTrigger(anchor, outside, refocus);
     options.onClose?.();
   };
   const closeThis = () => close(false);
@@ -309,12 +324,7 @@ export function openTodoMenu(anchor: HTMLElement, entries: readonly TodoMenuEntr
       name.append(entry.render());
       button.setAttribute("aria-label", text);
     }
-    if (entry.swatch) {
-      const dot = todoEl("span", "todo-dot");
-      dot.setAttribute("aria-hidden", "true");
-      dot.style.setProperty("--todo-gc", entry.swatch);
-      name.prepend(dot);
-    }
+    if (entry.swatch) name.prepend(todoDot(entry.swatch));
     button.append(name);
     if (entry.value) button.append(todoEl("span", "todo-popmenu-value", entry.value));
     if (entry.keys) {
@@ -352,8 +362,8 @@ export function openTodoMenu(anchor: HTMLElement, entries: readonly TodoMenuEntr
   };
   const place = () => {
     const rect = options.point ? { left: options.point.x, bottom: options.point.y } : anchor.getBoundingClientRect();
-    menu.style.top = `${Math.max(4, Math.min(rect.bottom + 2, window.innerHeight - menu.offsetHeight - 4))}px`;
-    menu.style.left = `${Math.max(4, Math.min(rect.left, window.innerWidth - menu.offsetWidth - 4))}px`;
+    menu.style.top = `${clampToViewport(rect.bottom + 2, menu.offsetHeight, window.innerHeight, 4)}px`;
+    menu.style.left = `${clampToViewport(rect.left, menu.offsetWidth, window.innerWidth, 4)}px`;
   };
   const render = (focusFirst: boolean) => {
     body.replaceChildren();
@@ -462,11 +472,15 @@ export function todoSegment<T extends string>(label: string, options: ReadonlyAr
   const group = labelledElement("span", "todo-seg", "radiogroup", label);
   for (const [value, text, title] of options) {
     const button = todoButton(value === current ? "on" : "", text, () => { if (value !== current) choose(value); }, title);
-    button.setAttribute("role", "radio");
-    button.setAttribute("aria-checked", value === current ? "true" : "false");
+    markRadio(button, value === current);
     group.append(button);
   }
   return group;
+}
+
+export function markRadio(button: HTMLElement, checked: boolean): void {
+  button.setAttribute("role", "radio");
+  button.setAttribute("aria-checked", checked ? "true" : "false");
 }
 
 export const todoStateOptions = (): ReadonlyArray<readonly [TodoState, string]> => TODO_STATES.map(state => [state, TODO_STATE_LABELS[state]()] as const);
@@ -480,13 +494,17 @@ export function todoDateInput(label: string, value: string | undefined, save: (n
   input.value = value ?? "";
   input.setAttribute("aria-label", label);
   input.addEventListener("change", () => {
-    const next = input.value || null;
-    if (next !== (value ?? null)) save(next);
+    saveIfChanged(input.value, value, save);
   });
   return input;
 }
 
-export function todoSelect(label: string, options: ReadonlyArray<readonly [string, string]>, value: string, choose: (value: string) => void): HTMLSelectElement {
+function saveIfChanged(raw: string, previous: string | undefined, save: (next: string | null) => void): void {
+  const next = raw || null;
+  if (next !== (previous ?? null)) save(next);
+}
+
+function todoSelect(label: string, options: ReadonlyArray<readonly [string, string]>, value: string, choose: (value: string) => void): HTMLSelectElement {
   const select = todoEl("select", "todo-parent-in");
   select.setAttribute("aria-label", label);
   for (const [key, text] of options) {
@@ -512,6 +530,24 @@ export function todoTextField(label: string, value: string, maxLength: number, p
     });
   }
   return input;
+}
+
+const TODO_ESTIMATE_INPUT_MAX = 7;
+
+export function todoWaitingField(value: string, change: (value: string) => void, commit?: (value: string) => void): HTMLInputElement {
+  return todoTextField(l10n.t("Waiting on"), value, TODO_WAITING_MAX, l10n.t("Whose reply it waits for"), change, commit);
+}
+
+export function todoRepeatSelect(value: string, choose: (value: string) => void): HTMLSelectElement {
+  return todoSelect(l10n.t("Repeat"), todoRepeatOptions(), value, choose);
+}
+
+export function todoEstimateField(value: string, change: (value: string) => void, commit?: (value: string) => void): HTMLInputElement {
+  return todoTextField(l10n.t("Estimate (hours)"), value, TODO_ESTIMATE_INPUT_MAX, "", change, commit);
+}
+
+export function todoTagsField(value: string, change: (value: string) => void, commit?: (value: string) => void): HTMLInputElement {
+  return todoTextField(l10n.t("Tags"), value, TODO_TAGS_MAX, "", change, commit);
 }
 
 const NEW_GROUP = "\u0000new";
@@ -542,20 +578,14 @@ export function todoGroupSelect(value: string | undefined, groups: readonly stri
       if (save && name && name !== value) commit(name);
       else select.focus();
     };
-    input.addEventListener("keydown", (e) => {
-      e.stopPropagation();
-      if (isComposingKey(e)) return;
-      if (e.key === "Enter") { e.preventDefault(); finish(true); }
-      else if (e.key === "Escape") { e.preventDefault(); finish(false); }
-    });
+    onCommitCancelKeys(input, finish);
     input.addEventListener("blur", () => finish(true));
     select.replaceWith(input);
     queueMicrotask(() => input.focus());
   };
   select.addEventListener("change", () => {
     if (select.value === NEW_GROUP) { ask(); return; }
-    const next = select.value || null;
-    if (next !== (value ?? null)) commit(next);
+    saveIfChanged(select.value, value, commit);
   });
   wrap.append(select);
   return wrap;
@@ -575,7 +605,7 @@ export function todoRepeatLabel(value: string): string {
   return weekly ? l10n.t("Every week on {0}", weekdayName(Number(weekly[1]))) : value;
 }
 
-export const todoRepeatOptions = (): ReadonlyArray<readonly [string, string]> =>
+const todoRepeatOptions = (): ReadonlyArray<readonly [string, string]> =>
   [["", l10n.t("None")], ["daily", todoRepeatLabel("daily")], ...REPEAT_WEEKDAYS.map(day => [`weekly-${day}`, todoRepeatLabel(`weekly-${day}`)] as const),
     ["monthly-first", todoRepeatLabel("monthly-first")], ["monthly-last", todoRepeatLabel("monthly-last")]];
 
@@ -662,30 +692,20 @@ export function todoParentSelect(items: readonly Pick<TodoListItem, "id" | "pare
   current: string | null, exclude: string | null, choose: (parentId: string | null) => void): HTMLSelectElement {
   const children = new Map<string | null, Array<Pick<TodoListItem, "id" | "parentId" | "title">>>();
   for (const entry of items) children.set(entry.parentId, [...(children.get(entry.parentId) ?? []), entry]);
-  const select = todoEl("select", "todo-parent-in");
-  select.setAttribute("aria-label", l10n.t("Parent"));
-  const top = document.createElement("option");
-  top.value = "";
-  top.textContent = l10n.t("None (top level)");
-  select.append(top);
+  const options: Array<readonly [string, string]> = [["", l10n.t("None (top level)")]];
   const visit = (parentId: string | null, depth: number, seen: Set<string>) => {
     for (const entry of children.get(parentId) ?? []) {
       if (entry.id === exclude || seen.has(entry.id)) continue;
       seen.add(entry.id);
-      const option = document.createElement("option");
-      option.value = entry.id;
-      option.textContent = `${"　".repeat(depth)}${numberOf(entry.id)} ${entry.title}`;
-      select.append(option);
+      options.push([entry.id, `${"　".repeat(depth)}${numberOf(entry.id)} ${entry.title}`]);
       visit(entry.id, depth + 1, seen);
     }
   };
   visit(null, 0, new Set());
-  select.value = current ?? "";
-  select.addEventListener("change", () => {
-    const parentId = select.value || null;
+  return todoSelect(l10n.t("Parent"), options, current ?? "", (value) => {
+    const parentId = value || null;
     if (parentId !== current) choose(parentId);
   });
-  return select;
 }
 
 export function todoStateMenu(anchor: HTMLElement, current: TodoState, choose: (state: TodoState) => void): void {
@@ -827,7 +847,7 @@ export const TODO_BASIS_LABELS: Record<TodoPlacementBasis, () => string> = {
   requested: () => l10n.t("on your request"),
 };
 
-const TODO_LAISORA_NAME = "LAISORA";
+export const TODO_LAISORA_NAME = "LAISORA";
 
 const TODO_CAPTURE_LABELS: Record<TodoCaptured["via"], () => string> = {
   user: () => l10n.t("by you"),
@@ -909,14 +929,17 @@ export function todoRevertUnit(changes: readonly TodoChangeView[], change: TodoC
   return changes.filter(entry => entry.author === "claude" && !entry.cascade && entry.itemId === change.itemId && parseTodoChangeId(entry.id).revision === revision);
 }
 
+export function todoHistoryRow(modifier: string, at: number, who: string, text?: string): { row: HTMLLIElement; what: HTMLSpanElement } {
+  const row = todoEl("li", modifier ? `todo-change ${modifier}` : "todo-change");
+  const what = todoEl("span", "todo-change-what", text);
+  row.append(todoEl("span", "todo-change-at", formatDateTime(at)), todoEl("span", "todo-change-who", who), what);
+  return { row, what };
+}
+
 export function todoChangeRow(change: TodoChangeView, actions: TodoChangeRowActions, showItem: boolean, unit: readonly TodoChangeView[] = [change]): HTMLLIElement {
-  const row = todoEl("li", `todo-change${change.author === "claude" ? " by-claude" : ""}`);
+  const { row, what } = todoHistoryRow(change.author === "claude" ? "by-claude" : "", change.at,
+    change.author === "claude" ? "Claude" : change.by === TODO_LAISORA ? TODO_LAISORA_NAME : l10n.t("By you"));
   const ids = unit.map(entry => entry.id);
-  row.append(
-    todoEl("span", "todo-change-at", formatDateTime(change.at)),
-    todoEl("span", "todo-change-who", change.author === "claude" ? "Claude" : change.by === TODO_LAISORA ? TODO_LAISORA_NAME : l10n.t("By you")),
-  );
-  const what = todoEl("span", "todo-change-what");
   if (showItem) {
     const open = actions.open;
     what.append(open
@@ -927,7 +950,6 @@ export function todoChangeRow(change: TodoChangeView, actions: TodoChangeRowActi
   what.append(document.createTextNode(todoChangesText(unit)));
   const basis = unit.find(entry => entry.basis)?.basis;
   if (basis) what.append(todoEl("span", "todo-change-basis", TODO_BASIS_LABELS[basis]()));
-  row.append(what);
   if (change.revert === "ok") {
     row.append(todoButton("todo-link todo-change-revert", l10n.t("Revert this change"), () => actions.revert(ids, change.generation),
       l10n.t("Change back only this change by Claude")));
@@ -941,14 +963,30 @@ export function todoChangeRow(change: TodoChangeView, actions: TodoChangeRowActi
   return row;
 }
 
-export function todoClaudeChangesView(changes: readonly TodoChangeView[], batches: readonly TodoBatchRevert[], actions: TodoChangeRowActions): HTMLElement {
+export function todoMemoArea(className: string, rows: number, value: string): HTMLTextAreaElement {
+  const area = todoEl("textarea", className);
+  area.rows = rows;
+  area.maxLength = TODO_USER_MEMO_MAX;
+  area.value = value;
+  area.spellcheck = false;
+  area.setAttribute("aria-label", l10n.t("Your memo"));
+  return area;
+}
+
+function todoLogView(lead: string, empty: string | undefined): { wrap: HTMLElement; list: HTMLElement | undefined } {
   const wrap = todoEl("div", "todo-log-view");
-  wrap.append(todoEl("p", "todo-log-lead", l10n.t("Changes Claude made with the ToDo tool. Revert one change at a time; your own undo does not touch them.")));
-  if (changes.length === 0) {
-    wrap.append(todoEl("p", "todo-note", l10n.t("Claude has not changed the ToDo list yet.")));
-    return wrap;
+  wrap.append(todoEl("p", "todo-log-lead", lead));
+  if (empty !== undefined) {
+    wrap.append(todoEl("p", "todo-note", empty));
+    return { wrap, list: undefined };
   }
-  const list = todoEl("ol", "todo-change-list");
+  return { wrap, list: todoEl("ol", "todo-change-list") };
+}
+
+export function todoClaudeChangesView(changes: readonly TodoChangeView[], batches: readonly TodoBatchRevert[], actions: TodoChangeRowActions): HTMLElement {
+  const { wrap, list } = todoLogView(l10n.t("Changes Claude made with the ToDo tool. Revert one change at a time; your own undo does not touch them."),
+    changes.length === 0 ? l10n.t("Claude has not changed the ToDo list yet.") : undefined);
+  if (list === undefined) return wrap;
   const revisions = new Map<number, TodoChangeView[]>();
   for (const change of changes) {
     const revision = parseTodoChangeId(change.id).revision;
@@ -978,13 +1016,9 @@ export function todoClaudeChangesView(changes: readonly TodoChangeView[], batche
 }
 
 export function todoDeletedView(items: readonly TodoDeletedView[], restore: (id: string) => void): HTMLElement {
-  const wrap = todoEl("div", "todo-log-view");
-  wrap.append(todoEl("p", "todo-log-lead", l10n.t("Deleted items are kept for {0} days and can be restored until then.", Math.round(TODO_DELETED_RETENTION_MS / 86_400_000))));
-  if (items.length === 0) {
-    wrap.append(todoEl("p", "todo-note", l10n.t("No recently deleted items.")));
-    return wrap;
-  }
-  const list = todoEl("ol", "todo-change-list");
+  const { wrap, list } = todoLogView(l10n.t("Deleted items are kept for {0} days and can be restored until then.", Math.round(TODO_DELETED_RETENTION_MS / 86_400_000)),
+    items.length === 0 ? l10n.t("No recently deleted items.") : undefined);
+  if (list === undefined) return wrap;
   for (const item of items) {
     const row = todoEl("li", "todo-change todo-deleted");
     const what = todoEl("span", "todo-change-what", item.title);

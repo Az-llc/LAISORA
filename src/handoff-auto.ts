@@ -72,6 +72,16 @@ export function cacheExpiryDeadline(response: { at: number; usage: AssistantUsag
   return { at: expiresAt - CACHE_EXPIRY_LEAD_MS, expiresAt };
 }
 
+export function cacheExpiryWindow(
+  settings: HandoffAutoSettings,
+  response: { at: number; usage: AssistantUsage } | undefined,
+  totalTokens: number | undefined,
+): { at: number; expiresAt: number; totalTokens: number } | undefined {
+  const deadline = cacheExpiryDeadline(response);
+  if (!settings.cacheExpiryEnabled || deadline === undefined || !measured(totalTokens) || totalTokens < CACHE_EXPIRY_MIN_TOTAL_TOKENS) return undefined;
+  return { ...deadline, totalTokens };
+}
+
 export function cacheExpiryAutoStart(input: {
   settings: HandoffAutoSettings;
   totalTokens: number | undefined;
@@ -80,12 +90,11 @@ export function cacheExpiryAutoStart(input: {
   unfinishedWork: boolean;
   now: number;
 }): Extract<HandoffAutoStart, { trigger: "cache_expiry" }> | undefined {
-  const deadline = cacheExpiryDeadline(input.response);
-  if (!input.settings.cacheExpiryEnabled || deadline === undefined || !measured(input.totalTokens)) return undefined;
-  if (input.totalTokens < CACHE_EXPIRY_MIN_TOTAL_TOKENS || !input.unfinishedWork) return undefined;
+  const window = cacheExpiryWindow(input.settings, input.response, input.totalTokens);
+  if (window === undefined || !input.unfinishedWork) return undefined;
   if (input.lastUserSendAt !== undefined && input.lastUserSendAt >= input.response!.at) return undefined;
-  if (input.now < deadline.at || input.now >= deadline.expiresAt) return undefined;
-  return { trigger: "cache_expiry", totalTokens: input.totalTokens, expiresAt: deadline.expiresAt };
+  if (input.now < window.at || input.now >= window.expiresAt) return undefined;
+  return { trigger: "cache_expiry", totalTokens: window.totalTokens, expiresAt: window.expiresAt };
 }
 
 export interface CurrentAutoStartInput {

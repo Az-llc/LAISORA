@@ -4,6 +4,7 @@ import { isObjectRecord } from "./object-record";
 
 export const DELEGATION_TOOL_NAMES: ReadonlySet<string> = new Set(["Agent", "Task"]);
 export const TASK_TOOL_NAMES: ReadonlySet<string> = new Set(["TodoWrite", "TaskCreate", "TaskUpdate"]);
+export const TOOL_SEARCH_TOOL = "ToolSearch";
 
 export function isDelegationTool(toolName: string): boolean {
   return DELEGATION_TOOL_NAMES.has(toolName);

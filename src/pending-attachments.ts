@@ -20,7 +20,7 @@ export class PendingAttachmentStore {
       this.totals(tabId),
     );
     if (reason !== undefined) return { ok: false, reason };
-    const item = { id: `att-${++this.seq}`, mediaType: mediaType as ImageAttachment["mediaType"], data };
+    const item = this.newSlot(mediaType as ImageAttachment["mediaType"], data);
     const slots = this.byTab.get(tabId) ?? [];
     slots.push(item);
     this.byTab.set(tabId, slots);
@@ -69,7 +69,7 @@ export class PendingAttachmentStore {
 
   restore(tabId: string, images: readonly ImageAttachment[]): void {
     if (!this.settle(tabId, images)) return;
-    const restored = images.map((im) => ({ id: `att-${++this.seq}`, mediaType: im.mediaType, data: im.data }));
+    const restored = images.map((im) => this.newSlot(im.mediaType, im.data));
     this.byTab.set(tabId, [...restored, ...(this.byTab.get(tabId) ?? [])]);
   }
 
@@ -91,6 +91,10 @@ export class PendingAttachmentStore {
 
   tabIdsWithAttachments(): string[] {
     return [...this.byTab.keys()];
+  }
+
+  private newSlot(mediaType: Slot["mediaType"], data: string): Slot {
+    return { id: `att-${++this.seq}`, mediaType, data };
   }
 }
 

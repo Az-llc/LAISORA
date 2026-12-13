@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { isDelegationTool, TASK_TOOL_NAMES } from "./claude-tool-names";
+import { isDelegationTool, TASK_TOOL_NAMES, TOOL_SEARCH_TOOL } from "./claude-tool-names";
 
 export type ArtifactMode = "read" | "write" | "exec" | "unknown";
 
@@ -110,7 +110,7 @@ export const PROGRESS_WIRE_TOOL_NAME = "mcp__laisora_progress__progress";
 
 const KNOWN_NO_EFFECT_TOOLS = new Set([
   ...TASK_TOOL_NAMES,
-  "ToolSearch",
+  TOOL_SEARCH_TOOL,
   "ExitPlanMode",
   "AskUserQuestion",
   PROGRESS_WIRE_TOOL_NAME,

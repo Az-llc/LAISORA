@@ -1,12 +1,11 @@
-import type { NormalizedEvent } from "./protocol";
+import type { HistoryChunkCoveragePayload, HistoryChunkPagePayload, NormalizedEvent } from "./protocol";
 import { windowEvents } from "./event-window";
-import { createScopedCursors } from "./scoped-cursors";
+import { createScopedCursors, CURSOR_ENTRY_BYTES, olderPage } from "./scoped-cursors";
 
 export const HISTORY_CURSOR_MAX = 1024;
 
 const IDENTITY_CHAR_BYTES = 2;
 const INDEX_ENTRY_BYTES = 64;
-const CURSOR_ENTRY_BYTES = 160;
 const EVENT_REF_BYTES = 8;
 
 export type HistoryWindowErrorReason =
@@ -38,19 +37,9 @@ export interface HistoryChunkRequest {
   minItems: number;
 }
 
-export interface HistoryChunkCoverage {
-  returnedCount: number;
-  remainingOlderCount: number;
-  oldestReached: boolean;
-  snapExtendedBy: number;
-}
+export type HistoryChunkCoverage = HistoryChunkCoveragePayload;
 
-export interface HistoryChunkPage {
-  items: NormalizedEvent[];
-  nextCursor?: string;
-  hasMore: boolean;
-  coverage: HistoryChunkCoverage;
-}
+export type HistoryChunkPage = HistoryChunkPagePayload;
 
 export interface HistoryWindowStats {
   scopes: number;
@@ -112,11 +101,8 @@ export function cursorForAnchor(scopeKey: string, anchor: HistoryAnchor): Histor
 
 export function nextHistoryChunk(request: HistoryChunkRequest): HistoryChunkPage {
   const { scopeKey, cursor, minItems } = request;
-  if (!Number.isInteger(minItems) || minItems < 1) throw new HistoryWindowError("invalid-request");
-  const reg = store.touch(scopeKey);
-  const state = store.cursorAt(cursor);
-  if (state === undefined || state.scopeKey !== scopeKey) throw new HistoryWindowError("invalid-cursor");
-  const anchorIndex = reg.index.get(state.position);
+  const { registration: reg, position } = store.resume(scopeKey, cursor, minItems, (reason) => new HistoryWindowError(reason));
+  const anchorIndex = reg.index.get(position);
   if (anchorIndex === undefined) throw new HistoryWindowError("invalid-cursor");
   if (anchorIndex === 0) {
     return {
@@ -127,20 +113,8 @@ export function nextHistoryChunk(request: HistoryChunkRequest): HistoryChunkPage
   }
   const minIndex = Math.max(0, anchorIndex - minItems);
   const start = snapChunkStart(reg, minIndex);
-  const items = reg.events.slice(start, anchorIndex);
-  const hasMore = start > 0;
-  const nextCursor = hasMore ? store.cursorFor(scopeKey, eventIdentity(reg.events[start])) : undefined;
-  return {
-    items,
-    nextCursor,
-    hasMore,
-    coverage: {
-      returnedCount: items.length,
-      remainingOlderCount: start,
-      oldestReached: !hasMore,
-      snapExtendedBy: minIndex - start,
-    },
-  };
+  const page = olderPage(reg.events, start, anchorIndex, () => store.cursorFor(scopeKey, eventIdentity(reg.events[start])));
+  return { ...page, coverage: { ...page.coverage, snapExtendedBy: minIndex - start } };
 }
 
 export function historyWindowStats(): HistoryWindowStats {

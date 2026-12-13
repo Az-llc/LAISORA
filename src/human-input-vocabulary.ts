@@ -187,13 +187,19 @@ function isLaisoraInputRecord(record: Record<string, unknown>): boolean {
   return text !== null && isLaisoraInputText(text);
 }
 
-export function extractQueuedPromptRecord(obj: Record<string, unknown>): Record<string, unknown> | null {
+export function readInputSource(obj: Record<string, unknown>): { queued: Record<string, any> | null; origin: Record<string, any> | null; human: boolean } {
   const attachment = asRecord(obj.attachment);
-  if (obj.type !== "attachment" || attachment?.type !== QUEUED_COMMAND_TYPE || attachment.commandMode !== "prompt") return null;
-  if (obj.isSidechain === true || obj.isMeta === true || attachment.isMeta === true) return null;
-  const origin = asRecord(attachment.origin) ?? asRecord(obj.origin);
-  if (origin && origin.kind !== "human") return null;
-  return { ...obj, type: "user", origin, message: { content: attachment.prompt } };
+  const queued = obj.type === "attachment" && attachment?.type === QUEUED_COMMAND_TYPE ? attachment : null;
+  const origin = asRecord(attachment?.origin) ?? asRecord(obj.origin);
+  return { queued, origin, human: !origin || origin.kind === "human" };
+}
+
+export function extractQueuedPromptRecord(obj: Record<string, unknown>): Record<string, unknown> | null {
+  const { queued, origin, human } = readInputSource(obj);
+  if (!queued || queued.commandMode !== "prompt") return null;
+  if (obj.isSidechain === true || obj.isMeta === true || queued.isMeta === true) return null;
+  if (!human) return null;
+  return { ...obj, type: "user", origin, message: { content: queued.prompt } };
 }
 
 export function extractCliInsertedUserText(obj: Record<string, unknown>): string | null {

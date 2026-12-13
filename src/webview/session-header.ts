@@ -1,11 +1,12 @@
 import * as l10n from "@vscode/l10n";
 import { RENAME_TITLE_MAX, type HostToWebview, type RemoteControlView, type WebviewToHost } from "../protocol";
-import { isComposingKey } from "./composing";
+import { isComposingKey, trackComposition } from "./composing";
 import { createLoader } from "./loader";
 import { ACTIONS_MENU_GLYPH } from "./todo-edit";
 import { remoteControlLabel, remoteControlOn } from "./remote-control-view";
 import { MARKS } from "./marks";
-import { buttonElement } from "./element";
+import { buttonElement, element, menuTrigger, setDisclosure, setTitleAndAriaLabel, switchTrack } from "./element";
+import { closeOnFocusLeave } from "./popup";
 
 export const SESSION_MENU_ORDER = ["name", "handoff", "export", "remoteControl", "improvement", "extras"] as const;
 
@@ -31,8 +32,7 @@ export function bindTitleEditor(input: HTMLInputElement, commit: (title: string)
   input.required = true;
   input.maxLength = RENAME_TITLE_MAX;
   input.setAttribute("aria-label", l10n.t("Session name"));
-  input.addEventListener("compositionstart", () => { composing = true; });
-  input.addEventListener("compositionend", () => { composing = false; });
+  trackComposition(input, (value) => { composing = value; });
   input.onkeydown = event => {
     if (isComposingKey(event) || composing) return;
     if (event.key === "Enter") {
@@ -46,6 +46,23 @@ export function bindTitleEditor(input: HTMLInputElement, commit: (title: string)
   input.onblur = () => cancel(false);
 }
 
+function wireMenuTrigger(trigger: HTMLElement, container: HTMLElement, openKeys: readonly string[], open: (focus?: boolean) => void, close: () => void): void {
+  trigger.onmouseenter = () => open();
+  trigger.onclick = () => open(true);
+  trigger.onkeydown = event => {
+    if (openKeys.includes(event.key)) {
+      event.preventDefault(); event.stopPropagation(); open(true);
+    }
+  };
+  container.onmouseleave = () => { if (!container.contains(document.activeElement)) close(); };
+}
+
+function menuSurface(className: string): HTMLDivElement {
+  const surface = element("div", `${className} session-menu-surface`);
+  surface.setAttribute("role", "menu");
+  return surface;
+}
+
 export function createSessionHeader(tabId: string, title: string, send: (message: WebviewToHost) => void) {
   const root = document.createElement("div");
   root.className = "session-heading";
@@ -57,13 +74,9 @@ export function createSessionHeader(tabId: string, title: string, send: (message
   menu.className = "session-actions";
   const toggle = document.createElement("summary");
   toggle.textContent = ACTIONS_MENU_GLYPH;
-  toggle.title = l10n.t("Session actions");
-  toggle.setAttribute("aria-label", toggle.title);
-  toggle.setAttribute("aria-haspopup", "menu");
-  toggle.setAttribute("aria-expanded", "false");
-  const panel = document.createElement("div");
-  panel.className = "session-actions-panel session-menu-surface";
-  panel.setAttribute("role", "menu");
+  setTitleAndAriaLabel(toggle, l10n.t("Session actions"));
+  menuTrigger(toggle);
+  const panel = menuSurface("session-actions-panel");
   const form = document.createElement("form");
   form.className = "session-rename-form";
   form.hidden = true;
@@ -71,13 +84,9 @@ export function createSessionHeader(tabId: string, title: string, send: (message
   const pencil = document.createElement("span");
   pencil.className = "session-name-pencil";
   const edit = buttonElement("session-rename-icon", "\u270e");
-  edit.title = l10n.t("Session name");
-  edit.setAttribute("aria-label", edit.title);
-  edit.setAttribute("aria-haspopup", "menu");
-  edit.setAttribute("aria-expanded", "false");
-  const dropdown = document.createElement("div");
-  dropdown.className = "session-name-dropdown session-menu-surface";
-  dropdown.setAttribute("role", "menu");
+  setTitleAndAriaLabel(edit, l10n.t("Session name"));
+  menuTrigger(edit);
+  const dropdown = menuSurface("session-name-dropdown");
   dropdown.hidden = true;
   pencil.append(edit, dropdown);
   const loading = document.createElement("span");
@@ -98,7 +107,7 @@ export function createSessionHeader(tabId: string, title: string, send: (message
     loading.hidden = !value;
     for (const button of suggestionButtons) button.disabled = value;
   };
-  const closeDropdown = () => { dropdown.hidden = true; edit.setAttribute("aria-expanded", "false"); };
+  const closeDropdown = () => setDisclosure(dropdown, edit, false);
   const closeForm = (focus = false) => {
     focusSuggestion = false;
     form.hidden = true; label.hidden = false; pencil.hidden = false;
@@ -152,22 +161,18 @@ export function createSessionHeader(tabId: string, title: string, send: (message
   nameItem.className = "session-name-item";
   const nameButton = buttonElement("session-name-parent");
   nameButton.setAttribute("role", "menuitem");
-  nameButton.setAttribute("aria-haspopup", "menu");
-  nameButton.setAttribute("aria-expanded", "false");
+  menuTrigger(nameButton);
   nameButton.append(document.createTextNode(l10n.t("Session name")));
   const arrow = document.createElement("span");
   arrow.textContent = MARKS.submenuTriangle;
   arrow.setAttribute("aria-hidden", "true");
   nameButton.append(arrow);
-  const submenu = document.createElement("div");
-  submenu.className = "session-name-submenu session-menu-surface";
-  submenu.setAttribute("role", "menu");
+  const submenu = menuSurface("session-name-submenu");
   submenu.hidden = true;
   nameItem.append(nameButton, submenu);
   panel.append(nameItem);
   const closeSubmenu = (focus = false) => {
-    submenu.hidden = true;
-    nameButton.setAttribute("aria-expanded", "false");
+    setDisclosure(submenu, nameButton, false);
     if (focus) nameButton.focus();
   };
   const openSubmenu = (focus = false) => {
@@ -192,29 +197,15 @@ export function createSessionHeader(tabId: string, title: string, send: (message
     action(l10n.t("Rename"), "", () => beginEdit(), host);
     suggestionButtons.push(action(l10n.t("Suggest"), "", suggest, host));
   }
-  nameButton.onmouseenter = () => openSubmenu();
-  nameButton.onclick = () => openSubmenu(true);
-  nameButton.onkeydown = event => {
-    if (["Enter", " ", "ArrowRight"].includes(event.key)) {
-      event.preventDefault(); event.stopPropagation(); openSubmenu(true);
-    }
-  };
-  nameItem.onmouseleave = () => { if (!nameItem.contains(document.activeElement)) closeSubmenu(); };
-  nameItem.addEventListener("focusout", event => { if (!nameItem.contains(event.relatedTarget as Node | null)) closeSubmenu(); });
+  wireMenuTrigger(nameButton, nameItem, ["Enter", " ", "ArrowRight"], openSubmenu, () => closeSubmenu());
+  closeOnFocusLeave(nameItem, () => closeSubmenu());
   nameItem.onkeydown = event => {
     if (!submenu.hidden && ["ArrowLeft", "Escape"].includes(event.key)) {
       event.preventDefault(); event.stopPropagation(); closeSubmenu(true);
     }
   };
-  edit.onmouseenter = () => openDropdown();
-  edit.onclick = () => openDropdown(true);
-  edit.onkeydown = event => {
-    if (["Enter", " ", "ArrowDown"].includes(event.key)) {
-      event.preventDefault(); event.stopPropagation(); openDropdown(true);
-    }
-  };
-  pencil.onmouseleave = () => { if (!pencil.contains(document.activeElement)) closeDropdown(); };
-  pencil.addEventListener("focusout", event => { if (!pencil.contains(event.relatedTarget as Node | null)) closeDropdown(); });
+  wireMenuTrigger(edit, pencil, ["Enter", " ", "ArrowDown"], openDropdown, closeDropdown);
+  closeOnFocusLeave(pencil, closeDropdown);
   pencil.onkeydown = event => {
     if (["Escape", "ArrowLeft"].includes(event.key) && !dropdown.hidden) {
       event.preventDefault(); event.stopPropagation(); closeDropdown(); edit.focus();
@@ -231,10 +222,8 @@ export function createSessionHeader(tabId: string, title: string, send: (message
   const handoff = action(handoffMenuLabel(), "⇉", () => send({type: "startHandoff", tabId}));
   const exportItem = action(l10n.t("Export conversation to Markdown"), "↧", () => send({type: "exportTab", tabId}));
   const improvement = action(l10n.t("Start LLM improvement analysis"), "✧", () => send({type: "startImprovementAnalysis"}));
-  const remoteSwitch = document.createElement("span");
-  remoteSwitch.className = "l-switch";
+  const remoteSwitch = switchTrack(document.createElement("span"));
   remoteSwitch.setAttribute("aria-hidden", "true");
-  remoteSwitch.append(Object.assign(document.createElement("span"), { className: "l-switch-thumb" }));
   const remoteControl = buttonElement("session-switch-item");
   remoteControl.setAttribute("role", "menuitemcheckbox");
   remoteControl.append(document.createTextNode(remoteControlLabel()), remoteSwitch);
@@ -259,9 +248,7 @@ export function createSessionHeader(tabId: string, title: string, send: (message
     if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); closeSubmenu(); menu.open = false; toggle.focus(); }
     if (event.target === toggle && event.key === "ArrowDown") { event.preventDefault(); menu.open = true; nameButton.focus(); }
   });
-  menu.addEventListener("focusout", event => {
-    if (!menu.contains(event.relatedTarget as Node | null)) { menu.open = false; closeSubmenu(); }
-  });
+  closeOnFocusLeave(menu, () => { menu.open = false; closeSubmenu(); });
   menu.append(toggle, panel);
   menu.addEventListener("toggle", () => {
     toggle.setAttribute("aria-expanded", String(menu.open));

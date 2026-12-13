@@ -1,9 +1,12 @@
 import { posix, win32 } from "node:path";
-import { claudeProjectDirName, normalizeDriveLetter } from "./claude-env";
+import { claudeProjectDirName, normalizeDriveLetter, windowsSystem32 } from "./claude-env";
 import { escapeRegExp } from "./regexp-escape";
+import { isWindowsDriveAbsolutePath } from "./file-link-target";
 import { isMigrationCategory, isProjectDirName, type MigrationCategory } from "./migration-categories";
 import { todoBindableFolderPath, type TodoDocument, type TodoGroup, type TodoGroupAlias, type TodoGroupFolder } from "./todo-model";
 import { isObjectRecord } from "./object-record";
+import { isNonNegativeSafeInteger } from "./number-guards";
+import { RELOCATED_RECORD_TYPE, type RelocatedRecord } from "./relocated-record";
 
 export const CLAUDE_ENV_ENTRIES = ["CLAUDE.md", "rules", "hooks", "skills", "agents", "commands", "output-styles", "plugins", "settings.json", "settings.local.json", "keybindings.json"] as const;
 export const MIGRATION_DIR = "laisora-migration";
@@ -39,16 +42,15 @@ export interface MigrationManifest {
   readonly folders: readonly MigrationManifestFolder[];
 }
 
-const isCount = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
 
 export function parseMigrationManifest(text: string): MigrationManifest | undefined {
   let value: unknown;
   try { value = JSON.parse(text); } catch { return undefined; }
   if (!isObjectRecord(value) || value.format !== MIGRATION_FORMAT || typeof value.exportedAt !== "string" || typeof value.home !== "string" || typeof value.configDir !== "string") return undefined;
   if (!Array.isArray(value.categories) || !value.categories.every(isMigrationCategory)) return undefined;
-  if (!isObjectRecord(value.counts) || !Object.values(value.counts).every(isCount)) return undefined;
+  if (!isObjectRecord(value.counts) || !Object.values(value.counts).every(isNonNegativeSafeInteger)) return undefined;
   if (!Array.isArray(value.folders) || !value.folders.every(folder => isObjectRecord(folder) && typeof folder.dirName === "string" && isProjectDirName(folder.dirName)
-    && (folder.cwd === undefined || typeof folder.cwd === "string" && folder.cwd !== "") && isCount(folder.sessions) && isCount(folder.conversationFiles) && isCount(folder.memoryFiles))) return undefined;
+    && (folder.cwd === undefined || typeof folder.cwd === "string" && folder.cwd !== "") && isNonNegativeSafeInteger(folder.sessions) && isNonNegativeSafeInteger(folder.conversationFiles) && isNonNegativeSafeInteger(folder.memoryFiles))) return undefined;
   return {
     format: MIGRATION_FORMAT, exportedAt: value.exportedAt, home: value.home, configDir: value.configDir, categories: value.categories,
     counts: value.counts as MigrationCounts,
@@ -120,7 +122,7 @@ export function archiveExcludeList(platform: NodeJS.Platform, env: Readonly<Reco
 }
 
 const isBareDrive = (path: string) => /^[A-Za-z]:$/.test(path);
-const isWindowsPath = (path: string) => /^[A-Za-z]:[\\/]/.test(path) || isBareDrive(path);
+const isWindowsPath = (path: string) => isWindowsDriveAbsolutePath(path) || isBareDrive(path);
 
 const WINDOWS_DEVICE_PREFIX = /^[\\/]{2}[?.][\\/]/;
 
@@ -260,7 +262,8 @@ export function sessionsAlreadyPresent(incomingFiles: readonly string[], present
 }
 
 export function relocatedRecord(sessionId: string, cwd: string): string {
-  return `${JSON.stringify({ type: "relocated", sessionId, relocatedCwd: cwd })}\n`;
+  const record: RelocatedRecord = { type: RELOCATED_RECORD_TYPE, sessionId, relocatedCwd: cwd };
+  return `${JSON.stringify(record)}\n`;
 }
 
 export type ImportPlacement = "write" | "same" | "backup";
@@ -387,12 +390,18 @@ export function migrationImportReport(facts: MigrationImportFacts): MigrationImp
   };
 }
 
-export function userMcpServers(globalConfigText: string | undefined): Record<string, unknown> {
-  if (globalConfigText === undefined) return {};
+function parseGlobalConfig(text: string | undefined): Record<string, unknown> | undefined {
+  if (text === undefined) return {};
   try {
-    const value = JSON.parse(globalConfigText) as unknown;
-    return isObjectRecord(value) && isObjectRecord(value.mcpServers) ? value.mcpServers : {};
-  } catch { return {}; }
+    const value = JSON.parse(text) as unknown;
+    return isObjectRecord(value) ? value : undefined;
+  } catch { return undefined; }
+}
+
+const mcpServersOf = (config: Record<string, unknown>) => isObjectRecord(config.mcpServers) ? config.mcpServers : {};
+
+export function userMcpServers(globalConfigText: string | undefined): Record<string, unknown> {
+  return mcpServersOf(parseGlobalConfig(globalConfigText) ?? {});
 }
 
 const SECRET_NAME = /(key|token|secret|pass|pwd|credential|auth|bearer|cookie|session|header|webhook|dsn|private)/i;
@@ -434,16 +443,9 @@ export function claudeSettingsKeyFields(text: string | undefined): string[] {
 }
 
 export function mergedGlobalConfig(globalConfigText: string | undefined, servers: Record<string, unknown>): string | undefined {
-  let current: Record<string, unknown> = {};
-  if (globalConfigText !== undefined) {
-    try {
-      const value = JSON.parse(globalConfigText) as unknown;
-      if (!isObjectRecord(value)) return undefined;
-      current = value;
-    } catch { return undefined; }
-  }
-  const existing = isObjectRecord(current.mcpServers) ? current.mcpServers : {};
-  return `${JSON.stringify({ ...current, mcpServers: { ...existing, ...servers } }, null, 2)}\n`;
+  const current = parseGlobalConfig(globalConfigText);
+  if (current === undefined) return undefined;
+  return `${JSON.stringify({ ...current, mcpServers: { ...mcpServersOf(current), ...servers } }, null, 2)}\n`;
 }
 
 export type ArchiverCommand = { readonly command: string; readonly args: readonly string[]; readonly cwd?: string; readonly stdinFile?: string; readonly reportsEntries?: true };
@@ -451,7 +453,7 @@ export type ArchiveRoot = { readonly dir: string; readonly names: readonly strin
 export type ArchiveOptions = { readonly excludeFile?: string; readonly listed?: { readonly dir: string; readonly file: string } };
 
 function bsdtarPath(platform: NodeJS.Platform, env: Readonly<Record<string, string | undefined>>): string | undefined {
-  if (platform === "win32") return win32.join(env.SystemRoot ?? env.SYSTEMROOT ?? "C:\\Windows", "System32", "tar.exe");
+  if (platform === "win32") return win32.join(windowsSystem32(env), "tar.exe");
   return platform === "darwin" ? "/usr/bin/tar" : undefined;
 }
 
@@ -491,7 +493,7 @@ export function migrationReadme(manifest: MigrationManifest): string {
     "",
     "## Layout",
     "",
-    "- The archive root mirrors the Claude config folder (`~/.claude`): CLAUDE.md, rules, hooks, skills, agents, commands, output-styles, plugins, settings.json, settings.local.json, keybindings.json and `projects/<folder>`: conversation records `*.jsonl` and per-session folders when the conversations category is in the archive, `memory/` when the memory category is.",
+    "- The archive root mirrors the Claude config folder (`~/.claude`): " + CLAUDE_ENV_ENTRIES.join(", ") + " and `projects/<folder>`: conversation records `*.jsonl` and per-session folders when the conversations category is in the archive, `memory/` when the memory category is.",
     `- \`${MIGRATION_DIR}/\` holds LAISORA's own data: \`manifest.json\`, \`laisora-settings.json\` (user-scope \`laisora.*\` values except the per-PC ones such as the Claude Code executable path), \`mcp-servers.json\` (the \`mcpServers\` of \`~/.claude.json\`; env and headers may hold keys), \`todo/todo.json\` and \`todo/files/\` (ToDo images).`,
     "",
     "## Work folders",

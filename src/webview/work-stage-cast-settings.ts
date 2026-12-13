@@ -1,8 +1,8 @@
 import * as l10n from "@vscode/l10n";
 import { CLOSE_GLYPH } from "./close-button";
 import { isComposingKey } from "./composing";
-import { element, buttonElement, liveStatus, textInput } from "./element";
-import { handleSegmentedArrow } from "./segmented-keys";
+import { element, buttonElement, liveStatus, setTitleAndAriaLabel, textInput } from "./element";
+import { handleSegmentedArrow, setRovingState } from "./segmented-keys";
 import { capNameInput, settingsButton } from "./settings-rows";
 import { normalizeDisplayName } from "../display-name";
 import type { WorkStageSettings } from "../protocol";
@@ -59,25 +59,21 @@ export function createWorkStageCastSettings(category: HTMLElement, card: HTMLEle
   let focusWanted: FocusWanted = null;
   let restoreFocus: HTMLElement | undefined;
 
-  const room = element("select", "settings-select");
-  room.id = "setting-work-stage-room";
-  const roomText = row(card, l10n.t("Room"),
-    l10n.t("The room the work stage shows. Default leaves it to the work stage."), room);
-  room.addEventListener("change", () => {
-    if (state === undefined || pending !== null) return;
-    pending = write("room", room.value);
-    drawControls();
-  });
-
-  const conductor = element("select", "settings-select");
-  conductor.id = "setting-work-stage-conductor";
-  const conductorText = row(card, l10n.t("Conductor character"),
-    l10n.t("The character that hands out the work and receives the letters. Default leaves it to the work stage."), conductor);
-  conductor.addEventListener("change", () => {
-    if (state === undefined || pending !== null) return;
-    pending = write("conductor", conductor.value);
-    drawControls();
-  });
+  const selectRow = (setting: "room" | "conductor", label: string, description: string): [HTMLSelectElement, HTMLElement] => {
+    const select = element("select", "settings-select");
+    select.id = `setting-work-stage-${setting}`;
+    const text = row(card, label, description, select);
+    select.addEventListener("change", () => {
+      if (state === undefined || pending !== null) return;
+      pending = write(setting, select.value);
+      drawControls();
+    });
+    return [select, text];
+  };
+  const [room, roomText] = selectRow("room", l10n.t("Room"),
+    l10n.t("The room the work stage shows. Default leaves it to the work stage."));
+  const [conductor, conductorText] = selectRow("conductor", l10n.t("Conductor character"),
+    l10n.t("The character that hands out the work and receives the letters. Default leaves it to the work stage."));
 
   const favouriteControl = element("div", "settings-extension-control");
   favouriteControl.id = "setting-work-stage-favourites";
@@ -212,18 +208,12 @@ export function createWorkStageCastSettings(category: HTMLElement, card: HTMLEle
       const chip = element("span", "settings-extension-chip", label);
       chip.setAttribute("role", "listitem");
       if (index > 0) {
-        const earlier = buttonElement("settings-segment", "←");
-        earlier.setAttribute("aria-label", l10n.t("Move {0} earlier", label));
-        earlier.title = l10n.t("Move {0} earlier", label);
-        earlier.disabled = busy;
+        const earlier = chipButton("←", l10n.t("Move {0} earlier", label), busy);
         earlier.addEventListener("click", () => writeFavourites(movedEarlier(favourites, index), { id, control: index > 1 ? "earlier" : "remove" }));
         chip.appendChild(earlier);
         if (focusWanted !== null && focusWanted !== "choice" && focusWanted.id === id && focusWanted.control === "earlier") focusTarget = earlier;
       }
-      const remove = buttonElement("settings-segment", CLOSE_GLYPH);
-      remove.setAttribute("aria-label", l10n.t("Remove {0}", label));
-      remove.title = l10n.t("Remove {0}", label);
-      remove.disabled = busy;
+      const remove = chipButton(CLOSE_GLYPH, l10n.t("Remove {0}", label), busy);
       remove.addEventListener("click", () => writeFavourites(favourites.filter((item) => item !== id), focusAfterRemove(favourites, index)));
       chip.appendChild(remove);
       if (focusWanted !== null && focusWanted !== "choice" && focusWanted.id === id && focusWanted.control === "remove") focusTarget = remove;
@@ -239,8 +229,7 @@ export function createWorkStageCastSettings(category: HTMLElement, card: HTMLEle
 
     for (const radio of restRadios) {
       const checked = cast.rest === radio.dataset.value;
-      radio.setAttribute("aria-checked", String(checked));
-      radio.tabIndex = checked || (cast.rest === undefined && radio === restRadios[0]) ? 0 : -1;
+      setRovingState(radio, "aria-checked", checked, checked || (cast.rest === undefined && radio === restRadios[0]));
       radio.disabled = busy;
     }
 
@@ -304,4 +293,10 @@ export function createWorkStageCastSettings(category: HTMLElement, card: HTMLEle
       return rows.includes(anchor) ? rows.filter((text) => text !== anchor) : [];
     },
   };
+}
+
+function chipButton(glyph: string, label: string, disabled: boolean): HTMLButtonElement {
+  const button = setTitleAndAriaLabel(buttonElement("settings-segment", glyph), label);
+  button.disabled = disabled;
+  return button;
 }

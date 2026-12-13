@@ -48,7 +48,7 @@ import { applyLiveDiscoveredModels, modelsMessage } from "./gateway-models";
 import { EXTENDED_CONTEXT_SUFFIX, hasExtendedContext, resolveModelDisplayName, withoutExtendedContext } from "./model-display-name";
 import { claudeAiSignInExpired, isAccountErrorReason } from "./account-error";
 import { cliReplaceable } from "./handoff-auto";
-import { clearProcessEphemeral, pruneRetractedLiveIds } from "./guardrail";
+import { clearProcessEphemeral, pruneRetractedLiveIds, TURN_END_KINDS } from "./guardrail";
 import { extensionContext, output, sinceActivation, store } from "./host-context";
 import { INJECTED_TAG_RE as HUMAN_INPUT_INJECTED_TAG_RE, isNonHumanCommandInput } from "./human-input-vocabulary";
 import { normalizeProgressTracking } from "./progress-protocol";
@@ -156,15 +156,28 @@ function refreshConfiguredEffort(
     s.configuredEffortSnapshot = snapshot;
     rederiveConfiguredEffort(st, s);
   });
+  readAppliedSettings(st, s, conv, current,
+    () => Boolean(s.initialModel) && s.modelOverride === undefined && !s.auth?.model,
+    (model) => observeLaunchModel(st, s, conv, model));
+}
+
+function readAppliedSettings(
+  st: SessionStore | null | undefined,
+  s: Session,
+  conv: ClaudeConversation,
+  current: () => boolean,
+  adoptsModel: () => boolean,
+  published?: (model: string | undefined) => void
+): void {
   const fallbackAtRequest = fallbackReadingMark(s);
   void conv.appliedSettings().then((applied) => {
     if (applied === undefined || !current() || fallbackReadingStale(s, fallbackAtRequest)) return;
     s.appliedEffort = applied.effort;
     s.appliedModel = applied.model;
-    if (s.initialModel && s.modelOverride === undefined && !s.auth?.model) s.effectiveModel = applied.model;
+    if (adoptsModel()) s.effectiveModel = applied.model;
     s.modelFallback = applyFallbackModel(s.modelFallback, applied.model, Date.now(), s.models);
     publishConfiguredEffort(st, s);
-    observeLaunchModel(st, s, conv, applied.model);
+    published?.(applied.model);
   });
 }
 
@@ -215,15 +228,7 @@ export function refreshFallbackAppliedModel(st: SessionStore, s: Session): void 
   const conv = s.conversation;
   const generation = s.generation;
   if (!s.modelFallback || !conv || conv.isClosed) return;
-  const mark = fallbackReadingMark(s);
-  void conv.appliedSettings().then(applied => {
-    if (!applied || s.closed || s.conversation !== conv || s.generation !== generation || fallbackReadingStale(s, mark)) return;
-    s.modelFallback = applyFallbackModel(s.modelFallback, applied.model, Date.now(), s.models);
-    s.appliedModel = applied.model;
-    s.effectiveModel = applied.model;
-    s.appliedEffort = applied.effort;
-    publishConfiguredEffort(st, s);
-  });
+  readAppliedSettings(st, s, conv, () => !s.closed && s.conversation === conv && s.generation === generation, () => true);
 }
 
 function clearObservedEffort(s: Session): void {
@@ -258,16 +263,22 @@ function reportProfileRestart(s: Session, kind: "model" | "effort"): void {
   s.pushEvent({ kind: "error", message, fatal: false });
 }
 
+function queueProfileChange<T>(s: Session, discarded: T, run: (logicalGeneration: number) => Promise<T>): Promise<T> {
+  const logicalGeneration = s.logicalGeneration;
+  return queueOnTail(s, "profileChangeTail", async () => {
+    if (s.closed || s.logicalGeneration !== logicalGeneration) return discarded;
+    while (s.starting) await s.starting;
+    if (s.closed || s.logicalGeneration !== logicalGeneration) return discarded;
+    return run(logicalGeneration);
+  });
+}
+
 async function applyEffortChange(
   st: SessionStore,
   s: Session,
   requested: NonNullable<Session["effortOverride"]> | null
 ): Promise<void> {
-  const logicalGeneration = s.logicalGeneration;
-  const run = async (): Promise<void> => {
-    if (s.closed || s.logicalGeneration !== logicalGeneration) return;
-    while (s.starting) await s.starting;
-    if (s.closed || s.logicalGeneration !== logicalGeneration) return;
+  const run = async (logicalGeneration: number): Promise<void> => {
     const persistable = !s.modelsFromLastRun && s.conversation !== null && !s.conversation.isClosed;
     const processGeneration = s.generation;
     const canonicalModel = persistable ? canonicalEffortModel(s) : undefined;
@@ -325,9 +336,7 @@ async function applyEffortChange(
     publishConfiguredEffort(st, s);
     if (conv !== null && !conv.isClosed && s.conversation === conv) refreshEffortFromSettings(st, s, conv);
   };
-  const queued = s.profileChangeTail.then(run, run);
-  s.profileChangeTail = queued.catch(() => {});
-  await queued;
+  await queueProfileChange(s, undefined, run);
 }
 
 interface FallbackRestore {
@@ -345,11 +354,7 @@ async function applyModelChange(
   const persistable = !s.modelsFromLastRun && started;
   const requested =
     requestedRaw === "default" && restore === undefined && s.models.some((m) => m.id === "default") ? null : requestedRaw;
-  const logicalGeneration = s.logicalGeneration;
-  const run = async (): Promise<FallbackRevertOutcome | "discarded" | "unwanted"> => {
-    if (s.closed || s.logicalGeneration !== logicalGeneration) return "discarded";
-    while (s.starting) await s.starting;
-    if (s.closed || s.logicalGeneration !== logicalGeneration) return "discarded";
+  const run = async (logicalGeneration: number): Promise<FallbackRevertOutcome | "discarded" | "unwanted"> => {
     if (restore !== undefined && !restore.stillWanted()) return "unwanted";
     const processGeneration = s.generation;
     const previous = s.modelOverride;
@@ -430,13 +435,9 @@ async function applyModelChange(
     }
     return "applied";
   };
-  const queued = s.profileChangeTail.then(run, run);
-  s.profileChangeTail = queued.then(() => {}, () => {});
-  return await queued;
+  return await queueProfileChange<FallbackRevertOutcome | "discarded" | "unwanted">(s, "discarded", run);
 }
 
-const TURN_END_KINDS: ReadonlySet<NormalizedEventBody["kind"]> =
-  new Set(["turn_completed", "turn_failed", "turn_interrupted", "conversation_closed"]);
 type LiveEventBody = NormalizedEventBody & { provenance?: EventProvenance };
 
 function noteFallbackRevert(s: Session, conv: ClaudeConversation, ev: LiveEventBody): LiveEventBody {
@@ -717,10 +718,14 @@ function processReplaced(s: Session): boolean {
   return s.conversation !== null && (s.conversation.isClosed || restartsAfterSignIn(s));
 }
 
+function queueOnTail<T>(s: Session, tail: "profileChangeTail" | "sendTail", run: () => Promise<T>): Promise<T> {
+  const queued = s[tail].then(run, run);
+  s[tail] = queued.then(() => {}, () => {});
+  return queued;
+}
+
 function inSendOrder(s: Session, run: () => Promise<void>): Promise<void> {
-  const next = s.sendTail.then(run, run);
-  s.sendTail = next.catch(() => {});
-  return next;
+  return queueOnTail(s, "sendTail", run);
 }
 
 function queueAutomaticInput(s: Session, conv: ClaudeConversation, queue: () => boolean): Promise<boolean> {
@@ -877,6 +882,7 @@ async function ensureConversationInner(s: Session, requestedAt: number): Promise
     apiKeyPolicy: configuredApiKeyPolicy(cfg),
     fileLinkInstruction: enabledUnlessFalse(cfg.get<boolean>("claude.fileLinkInstruction")),
     planInstruction: enabledUnlessFalse(cfg.get<boolean>("claude.planInstruction")),
+    termInstruction: enabledUnlessFalse(cfg.get<boolean>("claude.termInstruction")),
     replyFiguresInstruction: replyFiguresEnabled(),
     closingSummary: closingSummaryEnabled((key) => cfg.get<unknown>(key)),
     continuedWorkSummary: () => s.continuedWorkSummary,

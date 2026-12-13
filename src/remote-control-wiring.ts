@@ -2,6 +2,7 @@ import * as l10n from "@vscode/l10n";
 import type { BridgeConnection, RemoteControlView } from "./protocol";
 import { extensionContext, output, store } from "./host-context";
 import { sessionRecordId } from "./session-record";
+import { errorText } from "./error-text";
 import type { ClaudeConversation } from "./claudeHost";
 import type { Session } from "./session";
 import { signalWaitNotify } from "./wait-notify-signal";
@@ -85,9 +86,6 @@ export function postRemoteControl(s: Session): void {
   signalWaitNotify(s);
 }
 
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
 
 function reportFailure(s: Session, enabled: boolean, reason: string): void {
   s.pushEvent({

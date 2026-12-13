@@ -12,6 +12,12 @@ export const agentRecipient = (id: string): string => `agent:${id}`;
 interface Dispatch { run: string; dispatchId: string; parent: string; key?: string; effort?: string; model?: string; outcome?: "normal" | "stopped"; evidence?: string; background?: boolean; runtime: boolean; segment: number; terminalSegment?: number; taskId?: string }
 interface Pending { record: AgentRunRecord; parent?: string; stopped: boolean }
 
+function clearTerminal(dispatch: Dispatch): void {
+  dispatch.outcome = undefined;
+  dispatch.evidence = undefined;
+  dispatch.terminalSegment = undefined;
+}
+
 export class AgentAttribution {
   private readonly dispatches = new Map<string, Dispatch>();
   private readonly pending = new Map<string, Pending>();
@@ -46,9 +52,7 @@ export class AgentAttribution {
     const fresh = dispatch.taskId !== taskId || this.finished.has(parent);
     if (fresh) {
       dispatch.taskId = taskId;
-      dispatch.outcome = undefined;
-      dispatch.evidence = undefined;
-      dispatch.terminalSegment = undefined;
+      clearTerminal(dispatch);
       this.finished.delete(parent);
     }
     dispatch.runtime = true;
@@ -139,9 +143,7 @@ export class AgentAttribution {
       this.pending.delete(id);
       if (dispatch) {
         dispatch.segment = pending.record.segment! + 1;
-        dispatch.outcome = undefined;
-        dispatch.evidence = undefined;
-        dispatch.terminalSegment = undefined;
+        clearTerminal(dispatch);
       }
       if (pending.parent) this.finished.add(pending.parent);
       this.unrecorded.push(Object.freeze(record));

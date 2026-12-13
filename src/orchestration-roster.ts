@@ -2,8 +2,8 @@ import { configurationDefault } from "./configuration-defaults";
 import { CONDUCTOR_CONTROL_LINE } from "./placement-line";
 import { EXECUTORS, EXTERNAL_EXECUTORS, CLAUDE_EFFORTS, CODEX_EFFORTS, canonicalExecutorEfforts, isOrchestrationEffort, claudeAgentName,
   executorModelList, executorServesRole, isExecutorId, isExternalExecutorId, isExternalModel, rowComplete, EXTERNAL_MODEL_LIST_MAX, EXTERNAL_TIMEOUT_MAX_MINUTES, EXTERNAL_TIMEOUT_MIN_MINUTES,
-  type ExecutorId, type ExecutorRow, type ExternalExecutorId, type ExternalModel, type ExternalModels, type ExternalDetection, type OrchestrationEffort } from "./orchestration-executors";
-import { isObjectRecord } from "./object-record";
+  PROBE_REASON, type ExecutorId, type ExecutorRow, type ExternalExecutorId, type ExternalModel, type ExternalModels, type ExternalDetection, type OrchestrationEffort } from "./orchestration-executors";
+import { isExactObjectRecord } from "./object-record";
 export * from "./orchestration-executors";
 export interface OrchestrationRow {
   readonly role: string;
@@ -22,12 +22,11 @@ export function emptyOrchestrationRole(role: string): OrchestrationSettingRow {
 }
 export const DEFAULT_ORCHESTRATION_ROSTER: readonly OrchestrationRow[] = Object.freeze(
   configurationDefault<OrchestrationRow[]>("orchestration.agents").map(freezeOrchestrationRole));
-function rosterObject(value: unknown, keys: string[]): value is Record<string, unknown> {
-  return isObjectRecord(value)
-    && Object.keys(value).length === keys.length && Object.keys(value).every((key) => keys.includes(key));
-}
 function rosterEfforts(value: unknown, allowed: readonly string[] = CLAUDE_EFFORTS): boolean {
   return Array.isArray(value) && value.every((entry) => allowed.includes(entry)) && new Set(value).size === value.length;
+}
+function isOptionalCacheTtl(value: unknown): value is OrchestrationRow["cacheTtl"] {
+  return value === undefined || value === "5m" || value === "1h";
 }
 function roleHeader(value: unknown): value is Record<string, unknown> & { role: string; enabled: boolean; description: string; cacheTtl?: "5m" | "1h" } {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
@@ -36,13 +35,14 @@ function roleHeader(value: unknown): value is Record<string, unknown> & { role: 
     role: () => isRoleName(row.role),
     enabled: () => typeof row.enabled === "boolean",
     description: () => typeof row.description === "string",
-    cacheTtl: () => row.cacheTtl === undefined || row.cacheTtl === "5m" || row.cacheTtl === "1h",
+    cacheTtl: () => isOptionalCacheTtl(row.cacheTtl),
     rows: () => true,
   };
   return Object.values(checks).every(check => check());
 }
+const EXECUTOR_ROW_KEYS = ["executor", "model", "efforts"];
 function validExecutorRow(value: unknown): value is ExecutorRow {
-  if (!rosterObject(value, ["executor", "model", "efforts"])) return false;
+  if (!isExactObjectRecord(value, EXECUTOR_ROW_KEYS)) return false;
   return (
     isExecutorId(value.executor) &&
     isExternalModel(value.model) &&
@@ -73,7 +73,7 @@ export function orchestrationSettingRows(raw: unknown, log?: (message: string) =
       const row = EXECUTORS[candidate.executor].normalize(canonical, legacy);
       normalized ||= row.model !== candidate.model || row.efforts.length !== candidate.efforts.length
         || row.efforts.some((effort, index) => effort !== candidate.efforts[index])
-        || Object.keys(candidate).some((key) => !["executor", "model", "efforts"].includes(key));
+        || Object.keys(candidate).some((key) => !EXECUTOR_ROW_KEYS.includes(key));
       if (row.model === "") { normalized = true; continue; }
       const key = `${row.executor}/${row.model}`;
       if (used.has(key) || rows.length >= ROSTER_ROWS_MAX) { normalized = true; continue; }
@@ -289,28 +289,30 @@ export function isExternalTimeout(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value >= EXTERNAL_TIMEOUT_MIN_MINUTES && value <= EXTERNAL_TIMEOUT_MAX_MINUTES;
 }
 export function isExternalModels(value: unknown): value is ExternalModels {
-  if (!rosterObject(value, Object.keys(EXECUTORS))) return false;
+  if (!isExactObjectRecord(value, Object.keys(EXECUTORS))) return false;
   return Object.values(value).every(isExternalModelState);
 }
+const VERSION_NOTE_RE = new RegExp(`^(${PROBE_REASON.timeout}|${PROBE_REASON.exitPrefix}-?\\d+|${PROBE_REASON.emptyOutput})$`);
+const SPAWN_ERROR_RE = new RegExp(`^${PROBE_REASON.spawnErrorPrefix}[A-Z0-9_]+$`);
 export function isExternalDetection(value: unknown): value is Record<ExecutorId, ExternalDetection> {
-  if (!rosterObject(value, Object.keys(EXECUTORS))) return false;
+  if (!isExactObjectRecord(value, Object.keys(EXECUTORS))) return false;
   return Object.values(value).every((entry) => {
-    if (rosterObject(entry, ["state"])) return entry.state === "checking" || entry.state === "notInstalled";
+    if (isExactObjectRecord(entry, ["state"])) return entry.state === "checking" || entry.state === "notInstalled";
     const found = entry as Record<string, unknown> | null;
     if (found && typeof found === "object" && found.state === "found") {
       return typeof found.path === "string" && (found.version === undefined || typeof found.version === "string")
-        && (found.versionNote === undefined || typeof found.versionNote === "string" && /^(timeout|exit:-?\d+|empty-output)$/.test(found.versionNote))
+        && (found.versionNote === undefined || typeof found.versionNote === "string" && VERSION_NOTE_RE.test(found.versionNote))
         && Object.keys(found).every((key) => ["state", "path", "version", "versionNote"].includes(key));
     }
-    return rosterObject(entry, ["state", "path", "reason"]) && entry.state === "failed" && typeof entry.path === "string"
-      && typeof entry.reason === "string" && /^spawn-error:[A-Z0-9_]+$/.test(entry.reason);
+    return isExactObjectRecord(entry, ["state", "path", "reason"]) && entry.state === "failed" && typeof entry.path === "string"
+      && typeof entry.reason === "string" && SPAWN_ERROR_RE.test(entry.reason);
   });
 }
 
 function isExternalModelState(entry: unknown): boolean {
-  const checking = rosterObject(entry, ["state"]);
-  const failed = rosterObject(entry, ["state", "reason"]);
-  if (!checking && !failed && !rosterObject(entry, ["state", "models", ...(entry && typeof entry === "object" ? ["fetchedAt", "refresh", "refreshReason"].filter(key => key in entry) : [])])) return false;
+  const checking = isExactObjectRecord(entry, ["state"]);
+  const failed = isExactObjectRecord(entry, ["state", "reason"]);
+  if (!checking && !failed && !isExactObjectRecord(entry, ["state", "models", ...(entry && typeof entry === "object" ? ["fetchedAt", "refresh", "refreshReason"].filter(key => key in entry) : [])])) return false;
   const row = entry as Record<string, unknown>;
   return (
     (checking ? row.state === "checking" : failed ? row.state === "failed" : row.state === "ok") &&
@@ -338,13 +340,13 @@ function isExternalModelInfo(value: unknown): boolean {
 }
 
 function isOrchestrationSettingRow(value: unknown): boolean {
-  if (!rosterObject(value, ["role", "enabled", "description", "rows", ...(value && typeof value === "object" && "cacheTtl" in value ? ["cacheTtl"] : [])])) return false;
+  if (!isExactObjectRecord(value, ["role", "enabled", "description", "rows", ...(value && typeof value === "object" && "cacheTtl" in value ? ["cacheTtl"] : [])])) return false;
   const checks: { [K in keyof OrchestrationSettingRow]-?: () => boolean } = {
     rows: () => (Array.isArray(value.rows)) && (value.rows.length <= ROSTER_ROWS_MAX) && (value.rows.every(validExecutorRow)) && (new Set(value.rows.map(row => `${row.executor}/${row.model}`)).size === value.rows.length),
     role: () => isRoleName(value.role),
     enabled: () => typeof value.enabled === "boolean",
     description: () => typeof value.description === "string",
-    cacheTtl: () => value.cacheTtl === undefined || value.cacheTtl === "5m" || value.cacheTtl === "1h",
+    cacheTtl: () => isOptionalCacheTtl(value.cacheTtl),
   };
   return Object.values(checks).every(check => check());
 }

@@ -7,6 +7,7 @@ import { sessionRecordId } from "./session-record";
 import { conversationWorking } from "./background-activity";
 import { RecordTailReader, TodoAskRecordReader, TodoDecisionRecorder, todoWorkTotal, todoWorkTurnReader, type TodoWorkTurns } from "./todo-ask-record";
 import { getLaisoraConfiguration } from "./claude-settings";
+import { mapLimit } from "./map-limit";
 import { extensionContext, output, store } from "./host-context";
 import {
   TODO_CHANGES_REQUEST_MAX,
@@ -47,13 +48,14 @@ import { displayTitleFromSummary } from "./session-list";
 import { turnRunning, type Session } from "./session";
 import type { ClaudeConversation } from "./claudeHost";
 import { openNewConversationTab, type SessionStore } from "./store-surfaces";
-import { todoMarkChanges, todoRevertUnitBlock, isTodoGenerationChain, todoGenerationHead, todoDeletedWithParent, todoRestoredWith, isClaudeOwnChange, linkedTodoItem, parseTodoChangeId, memoStaleSince, newestConversation, todoChildBriefs, todoScopeIds, todoSessionLinks, todoStartOf, todoTabStart, runClaimedStart, singleFlight, TODO_CONVERSATION_SEEN_REFRESH_MS, todoConversationTarget, todoGroupsOf, todoTemplatesOf, todoTemplateSize, TODO_BRIEF_MAX, TODO_DELETED_RETENTION_MS, TODO_IMAGE_EXTENSIONS, todoLinkDoc, conversationLiveElsewhere, todoAskDismissals, todoAsksTicked, todoAsksClosedInTodo, todoDecisionsToMigrate, type TodoAddNode, todoLinkedSessions, todoRecordAskSources, todoTabLinks, todoAskSourceKept, type TodoAskSourceShown, type TodoConversationLink, type TodoTabConversation, type TodoImageMediaType, WORK_MEMO_SECTIONS, type TodoChange, type TodoDocument, type TodoItem, type TodoOperation } from "./todo-model";
+import { todoMarkChanges, todoRevertUnitBlock, isTodoGenerationChain, todoGenerationHead, todoDeletedWithParent, todoRestoredWith, isClaudeOwnChange, linkedTodoItem, parseTodoChangeId, memoStaleSince, newestConversation, todoChildBriefs, todoScopeIds, todoSessionLinks, todoStartOf, todoTabStart, runClaimedStart, singleFlight, TODO_CONVERSATION_SEEN_REFRESH_MS, todoConversationTarget, todoGroupsOf, todoTemplatesOf, todoTemplateSize, TODO_BRIEF_MAX, TODO_DELETED_RETENTION_MS, todoLinkDoc, conversationLiveElsewhere, todoAskDismissals, todoAsksTicked, todoAsksClosedInTodo, todoDecisionsToMigrate, type TodoAddNode, todoLinkedSessions, todoRecordAskSources, todoTabLinks, todoAskSourceKept, type TodoAskSourceShown, type TodoConversationLink, type TodoTabConversation, type TodoImageMediaType, WORK_MEMO_SECTIONS, type TodoChange, type TodoDocument, type TodoItem, type TodoOperation } from "./todo-model";
 import { setTodoWorkspaceRoots, todoParentDecisionsContext, type TodoDecisionsGiven, type TodoLinkedItem } from "./todo-mcp";
 import { changeGeneration, todoChangeView, todoClaudeChanges, todoClaudeRecent, todoRecentClaudeUnits, todoRevertView, todoRevisionChanges, todoRevisionUnitOf } from "./todo-change-view";
-import { sharedTodoStore, TODO_ENABLED_SETTING, TodoStoreError, type TodoStore } from "./todo-store";
+import { describeTodoError, sharedTodoStore, TODO_ENABLED_SETTING, TodoStoreError, type TodoStore } from "./todo-store";
 import { todoFromReplyInstruction, todoItemsAddedInTurn, todoReplyExcerpt, todoReplyText } from "./todo-reply";
 import { readConversationMessages } from "./session-transcript";
 import { admitIdleSend } from "./steering-envelope";
+import { IMAGE_EXTENSIONS } from "./image-extensions";
 
 const TODO_SECTION_ORDER_KEY = "laisora.todo.detailSectionOrder";
 const TODO_WELCOME_SEEDED_KEY = "laisora.todo.welcomeSeeded";
@@ -182,15 +184,6 @@ async function askSourceFile(sessionId: string, recheck = false): Promise<{ path
   return undefined;
 }
 
-async function mapLimit<T, R>(values: readonly T[], limit: number, run: (value: T) => Promise<R>): Promise<R[]> {
-  const results: R[] = new Array(values.length);
-  let next = 0;
-  const worker = async (): Promise<void> => {
-    for (let index = next++; index < values.length; index = next++) results[index] = await run(values[index]);
-  };
-  await Promise.all(Array.from({ length: Math.min(limit, values.length) }, worker));
-  return results;
-}
 
 function askSourceWhere(link: TodoConversationLink, tabs: readonly TodoTabConversation[], now: number): TodoAskWhere {
   if (tabs.some(tab => tab.sessionId === link.sessionId)) return "here";
@@ -659,7 +652,7 @@ export async function handleTodoMessage(msg: TodoMessage, sender: vscode.Webview
     if (msg.type === "todoImageRequest") {
       const data = await todoStore.readImage(msg.name);
       const extension = msg.name.slice(msg.name.lastIndexOf(".") + 1);
-      const mediaType = (Object.keys(TODO_IMAGE_EXTENSIONS) as TodoImageMediaType[]).find(type => TODO_IMAGE_EXTENSIONS[type] === extension);
+      const mediaType = (Object.keys(IMAGE_EXTENSIONS) as TodoImageMediaType[]).find(type => IMAGE_EXTENSIONS[type] === extension);
       reply(data && mediaType ? { type: "todoImage", name: msg.name, mediaType, data: data.toString("base64") } : { type: "todoImage", name: msg.name, missing: true });
       return;
     }
@@ -697,7 +690,7 @@ export async function handleTodoMessage(msg: TodoMessage, sender: vscode.Webview
       reply({ type: "todoLog", view: "deleted", revision: document.revision, items: deletedItems(document) });
     }
   } catch (error) {
-    output.appendLine(`[todo] ${msg.type} failed: ${String(error instanceof TodoStoreError ? error.detail ?? error : error)}`);
+    output.appendLine(`[todo] ${msg.type} failed: ${describeTodoError(error)}`);
     if (msg.type === "todoEdit") reply({ type: "todoEditResult", requestId: msg.requestId, ok: false, error: "store" });
     else if (msg.type === "todoAskSourceRequest") reply({ type: "todoAskSource", sessionId: msg.sessionId, requestId: msg.requestId, key: null });
     else if (msg.type === "todoChangesRequest") reply({ type: "todoChanges", requestId: msg.requestId, unreadable: true });
@@ -709,7 +702,7 @@ async function readTodoDocument(purpose: string): Promise<{ todoStore: TodoStore
   if (!todoStore) return undefined;
   try { return { todoStore, document: await todoStore.read() }; }
   catch (error) {
-    output.appendLine(`[todo] could not read the store (${purpose}): ${String(error instanceof TodoStoreError ? error.detail ?? error : error)}`);
+    output.appendLine(`[todo] could not read the store (${purpose}): ${describeTodoError(error)}`);
     return undefined;
   }
 }
@@ -720,7 +713,7 @@ async function applyHostTodoOperation(todoStore: TodoStore, operation: TodoOpera
     if (!result.ok) output.appendLine(`[todo] ${operation.kind} was not applied: ${result.error}`);
     return result.ok ? result.document : undefined;
   } catch (error) {
-    output.appendLine(`[todo] ${operation.kind} failed: ${String(error instanceof TodoStoreError ? error.detail ?? error : error)}`);
+    output.appendLine(`[todo] ${operation.kind} failed: ${describeTodoError(error)}`);
     return undefined;
   }
 }

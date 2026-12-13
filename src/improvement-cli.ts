@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { claudeConfigDir } from "./claude-env";
+import { errorText } from "./error-text";
 import { IMPROVEMENT_BRIEF_FILE, IMPROVEMENT_INDEX_FILE, IMPROVEMENT_PATTERNS_FILE, LAISORA_EXTENSION_FOLDER_PREFIX, LAISORA_SOURCE_FILES, improvementFirstMessage, improvementRecordCommand, renderImprovementBrief } from "./improvement-brief";
 import { patternsJson, renderIndex, scanTranscripts } from "./improvement-scan";
 import { RECORD_FIELD_MAX, extractRecords, parseRecordLocation, resolveRecordFiles } from "./improvement-record";
@@ -46,19 +47,25 @@ function listFolders(dir: string): { name: string; mtimeMs: number }[] {
   }
 }
 
-async function scan(args: string[]): Promise<ImprovementScanMessage> {
-  const configDir = configDirOf(args);
+function outputOf(args: string[]) {
   const out = option(args, "--out")[0];
   if (!out) throw new Error("--out is required");
+  const dir = path.resolve(out);
+  return { dir, files: { indexPath: path.join(dir, IMPROVEMENT_INDEX_FILE), patternsPath: path.join(dir, IMPROVEMENT_PATTERNS_FILE) } };
+}
+
+async function scan(args: string[]): Promise<ImprovementScanMessage> {
+  const configDir = configDirOf(args);
+  const { dir, files } = outputOf(args);
   const projectsDir = path.join(configDir, "projects");
   const given = option(args, "--laisora-source");
   const laisoraSources = given.length ? given : installedLaisoraSources(os.homedir(), listFolders, fs.existsSync);
   const result = await scanTranscripts({ projectsDir, configDir, laisoraSources });
   const ctx = { generatedAt: new Date().toISOString(), projectsDir };
   const index = renderIndex(result, ctx);
-  fs.mkdirSync(out, { recursive: true });
-  fs.writeFileSync(path.join(out, IMPROVEMENT_PATTERNS_FILE), patternsJson(result, ctx));
-  fs.writeFileSync(path.join(out, IMPROVEMENT_INDEX_FILE), index);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(files.patternsPath, patternsJson(result, ctx));
+  fs.writeFileSync(files.indexPath, index);
   const { mismatches, ...selfCheck } = result.selfCheck;
   return {
     type: "done",
@@ -82,16 +89,23 @@ async function record(args: string[]): Promise<string> {
 }
 
 function brief(args: string[]): string {
-  const out = option(args, "--out")[0];
-  if (!out) throw new Error("--out is required");
-  const dir = path.resolve(out);
+  const { dir, files } = outputOf(args);
   const language = option(args, "--language")[0] ?? "English";
-  const paths = { briefPath: path.join(dir, IMPROVEMENT_BRIEF_FILE), indexPath: path.join(dir, IMPROVEMENT_INDEX_FILE), patternsPath: path.join(dir, IMPROVEMENT_PATTERNS_FILE) };
+  const paths = { briefPath: path.join(dir, IMPROVEMENT_BRIEF_FILE), ...files };
   if (!fs.existsSync(paths.indexPath)) throw new Error(`${paths.indexPath} does not exist: run scan --out first`);
   const recordCommand = improvementRecordCommand(process.execPath, path.resolve(process.argv[1]), configDirOf(args));
   const scope = option(args, "--scope")[0]?.trim();
   fs.writeFileSync(paths.briefPath, renderImprovementBrief({ ...paths, recordCommand, language, ...(scope ? { scope } : {}) }));
   return improvementFirstMessage({ ...paths, language });
+}
+
+async function printResult(run: () => string | Promise<string>): Promise<void> {
+  try {
+    process.stdout.write((await run()) + "\n");
+  } catch (e) {
+    process.stderr.write(`${errorText(e)}\n`);
+    process.exitCode = 1;
+  }
 }
 
 async function main(): Promise<void> {
@@ -107,11 +121,11 @@ async function main(): Promise<void> {
     return;
   }
   if (command === "record") {
-    try { process.stdout.write((await record(args)) + "\n"); } catch (e) { process.stderr.write(`${e instanceof Error ? e.message : String(e)}\n`); process.exitCode = 1; }
+    await printResult(() => record(args));
     return;
   }
   if (command === "brief") {
-    try { process.stdout.write(brief(args) + "\n"); } catch (e) { process.stderr.write(`${e instanceof Error ? e.message : String(e)}\n`); process.exitCode = 1; }
+    await printResult(() => brief(args));
     return;
   }
   process.stderr.write("usage: improvement.mjs scan --out <dir> [--config-dir <dir>] [--laisora-source <file>]... | brief --out <dir> [--language NAME] [--scope TEXT] [--config-dir <dir>] | record <location> [--around N] [--max CHARS]\n");

@@ -18,17 +18,17 @@ import type { TimeBucketView } from "../time-buckets";
 import { phaseCallTotals, type ExecLogFindingView, type ExecLogMark, type FailureKindView, type FailureSummaryView } from "../exec-log-marks";
 import { renderAnalysisFactsView } from "./analysis-facts-view";
 import { vscode } from "./dom";
-import { APPROX_MARK, approx, approxDuration, approxTitle, durationParts, formatDuration, clock, dayClock } from "./format";
-import { formatDateTime } from "./l10n";
-import { measuredSumNote, termSpan, type TermKey } from "./term";
-import { WorkGraph, coverageRows, emptyWorkText, fillProblemCoverage, historyUndetermined, loadingHistoryText, NO_WORK_SUMMARY_TEXT, type GraphScrollPort } from "./work-graph";
+import { APPROX_MARK, approx, approxTitle, durationParts, formatDuration, measuredDurationText, clock, dayClock } from "./format";
+import { formatDateTime, loadingHistoryText } from "./l10n";
+import { measuredSumNote, termSpan, TIME_PART_TERMS, type TermKey } from "./term";
+import { WorkGraph, applySemanticSource, coverageRowElement, foldAllButton, coverageRows, emptyWorkText, fillProblemCoverage, historyUndetermined, NO_WORK_SUMMARY_TEXT, type GraphScrollPort } from "./work-graph";
 import { ROW_H } from "./row-frame";
-import { MARKS, foldMark } from "./marks";
+import { MARKS, failureMark, foldMark } from "./marks";
 import { memberRunTimes, runElapsedMs } from "../spans";
 import { AgentInspector } from "./agent-inspector";
 import * as l10n from "@vscode/l10n";
 import { noRecordReason } from "../session-record";
-import { markJapanese, buttonElement, decorativeIcon, element, labelledElement } from "./element";
+import { markJapanese, buttonElement, element, labelledElement, labellingElement, setDisclosure } from "./element";
 import { markTabPanel, tabPanel } from "./view-pane";
 
 
@@ -79,11 +79,11 @@ function sameMarks(a: readonly ExecLogMark[] | undefined, b: readonly ExecLogMar
 type ChartTone = "sub" | "tokennew" | "tokencache" | "gen" | "tool" | "subonly" | "subwait" | "bgonly";
 type TimePartKey = typeof ANALYSIS_TIME_PART_KEYS[number];
 const TIME_PART_LOOK = {
-  generate: { tone: "gen", term: "LLM generation" },
-  tool: { tone: "tool", term: "Tool execution" },
-  delegation: { tone: "subwait", term: "Waiting for subagent" },
-  subagentOnly: { tone: "subonly", term: "Subagent only" },
-  backgroundOnly: { tone: "bgonly", term: "Background only" },
+  generate: { tone: "gen", term: TIME_PART_TERMS.generate },
+  tool: { tone: "tool", term: TIME_PART_TERMS.tool },
+  delegation: { tone: "subwait", term: TIME_PART_TERMS.delegation },
+  subagentOnly: { tone: "subonly", term: TIME_PART_TERMS.subagentOnly },
+  backgroundOnly: { tone: "bgonly", term: TIME_PART_TERMS.backgroundOnly },
 } satisfies Record<ShownTimePartKey, { tone: ChartTone; term: TermKey }>;
 const TIME_PARTS = ANALYSIS_TIME_PART_KEYS.flatMap((key, index) => timePartShown(key) ? [{ key, index, ...TIME_PART_LOOK[key] }] : []);
 function timePartListed(key: TimePartKey, ms: number | null | undefined): boolean {
@@ -445,12 +445,10 @@ export class WorkOverview {
   private metricsModule(kind: "time" | "roles" | "err", code: string, subtitle: string): HTMLElement {
     const mod = document.createElement("section");
     mod.className = `wa-mod wa-${kind}`;
-    const head = div("wa-code");
-    head.id = `wa-${kind}-h-${this.tabId}`;
+    const head = labellingElement(mod, "div", "wa-code", "", `wa-${kind}-h-${this.tabId}`);
     const label = document.createElement("b");
     label.textContent = code;
     head.append(label, span("wa-code-s", subtitle));
-    mod.setAttribute("aria-labelledby", head.id);
     mod.appendChild(head);
     return mod;
   }
@@ -458,7 +456,7 @@ export class WorkOverview {
   private renderTimeModule(time: AnalysisTimeView, plans: AnalysisPlansView["plans"] = [], tokens: number | null = null): HTMLElement {
     const mod = this.metricsModule("time", "TIME", l10n.t("Processing"));
     const provisional = viewTimeProvisional(this.activeSemantic()?.timeBuckets);
-    const totalText = time.totalMs === null ? UNMEASURED_LABEL : approx(formatDuration(time.totalMs), provisional);
+    const totalText = measuredDurationText(time.totalMs, provisional);
     const ring = labelledElement("div", "wa-ring", "img", l10n.t("Processing {0}", totalText));
     let at = "0%";
     const legend = div("wa-tl");
@@ -504,7 +502,7 @@ export class WorkOverview {
     return mod;
   }
 
-  private chartBar(className: string, widthPercent: number | null, segments: readonly { tone: ChartTone; percent: number | null; title: string }[]): HTMLElement {
+  private chartBar(className: string, widthPercent: number | null, segments: readonly { tone: ChartTone; percent: number | null; title?: string }[]): HTMLElement {
     const track = span(`wa-sb ${className}`, "");
     if (widthPercent === null) return track;
     const fill = span("wa-fill", "");
@@ -513,7 +511,7 @@ export class WorkOverview {
       if (percent === null) continue;
       const segment = span(`wa-seg wa-tone-${tone}`, "");
       segment.style.width = `${percent}%`;
-      segment.title = title;
+      if (title !== undefined) segment.title = title;
       fill.appendChild(segment);
     }
     track.appendChild(fill);
@@ -523,7 +521,7 @@ export class WorkOverview {
   private planTimeBar(plan: AnalysisPlanView): HTMLElement {
     const { totalMs } = plan.time;
     return this.chartBar("wa-sb-t", totalMs === null ? null : plan.timeWidthPercent ?? 0,
-      [{ tone: RUN_TIME_TONE, percent: 100, title: totalMs === null ? UNMEASURED_LABEL : approxDuration(totalMs, plan.provisional) }]);
+      [{ tone: RUN_TIME_TONE, percent: 100, title: measuredDurationText(totalMs, plan.provisional) }]);
   }
 
   private roleName(role: RoleView): string {
@@ -531,16 +529,9 @@ export class WorkOverview {
   }
 
   private analysisTokenBar(tokens: TokenDisplay, widthPercent: number | null): HTMLElement {
-    const track = span("wa-sb wa-sb-k", "");
-    const fill = span("wa-fill", "");
-    fill.style.width = `${widthPercent ?? 0}%`;
-    for (const [tone, percent] of [["tokennew", tokens.newPercent], ["tokencache", tokens.cacheBarPercent]] as const) {
-      const segment = span(`wa-seg wa-tone-${tone}`, "");
-      segment.style.width = `${percent ?? 0}%`;
-      fill.appendChild(segment);
-    }
+    const track = this.chartBar("wa-sb-k", widthPercent ?? 0,
+      [{ tone: "tokennew", percent: tokens.newPercent ?? 0 }, { tone: "tokencache", percent: tokens.cacheBarPercent ?? 0 }]);
     track.setAttribute("aria-label", tokens.label);
-    track.appendChild(fill);
     return track;
   }
 
@@ -560,16 +551,11 @@ export class WorkOverview {
   private foldControls(area: FoldArea, apply: (open: boolean) => void): HTMLElement {
     const controls = span(`wg-fold-all wa-fold-${area}`, "");
     for (const open of [true, false]) {
-      const button = buttonElement(open ? "wa-expand-all" : "wa-collapse-all");
-      button.title = open ? l10n.t("Expand all items") : l10n.t("Collapse all items");
-      button.setAttribute("aria-label", button.title);
-      button.appendChild(decorativeIcon(open ? "expand-all" : "collapse-all"));
-      button.onclick = () => {
+      controls.appendChild(foldAllButton(open, () => {
         apply(open);
         this.renderMeasured();
         this.measuredEl.querySelector(`.wa-fold-${area}`)?.querySelector<HTMLButtonElement>(open ? ".wa-collapse-all" : ".wa-expand-all")?.focus({ preventScroll: true });
-      };
-      controls.appendChild(button);
+      }, open ? "wa-expand-all" : "wa-collapse-all"));
     }
     return controls;
   }
@@ -627,7 +613,7 @@ export class WorkOverview {
       copy.append(text, period);
       title.append(mark, span("wa-plan-number", plan.number), copy);
       const time = span("wa-metric wa-time-metric", "");
-      time.append(this.roleTotal("wa-tv", plan.time.totalMs === null ? UNMEASURED_LABEL : approxDuration(plan.time.totalMs, plan.provisional), plan.time.partial, false, false),
+      time.append(this.roleTotal("wa-tv", measuredDurationText(plan.time.totalMs, plan.provisional), plan.time.partial, false, false),
         this.planTimeBar(plan));
       const tokens = span("wa-metric wa-tokens-metric", "");
       tokens.append(this.analysisTokenBar(plan.tokens, plan.tokenWidthPercent), this.roleTotal("wa-kv", approx(plan.tokens.label, plan.provisional && plan.tokens.total !== null), plan.tokensPartial, false, false));
@@ -681,8 +667,7 @@ export class WorkOverview {
         if (scope === "header" && role.cacheTtl !== undefined) row.append(...this.renderCacheTtl(role.cacheTtl));
         row.onclick = () => {
           const next = list.hidden;
-          list.hidden = !next;
-          row.setAttribute("aria-expanded", String(next));
+          setDisclosure(list, row, next);
           if (next) this.expandedRoles.add(key);
           else this.expandedRoles.delete(key);
           this.syncAnalysisFolds();
@@ -816,14 +801,12 @@ export class WorkOverview {
       const rest = counters(summary.rest);
       rest.classList.add("wa-ctr-rest");
       rest.id = `wa-err-rest-${this.tabId}`;
-      rest.hidden = !this.errExpanded;
       const more = buttonElement("wa-more", l10n.t("+{0} kinds", summary.restCount));
-      more.setAttribute("aria-expanded", String(this.errExpanded));
+      setDisclosure(rest, more, this.errExpanded);
       more.setAttribute("aria-controls", rest.id);
       more.onclick = () => {
         this.errExpanded = rest.hidden;
-        rest.hidden = !this.errExpanded;
-        more.setAttribute("aria-expanded", String(this.errExpanded));
+        setDisclosure(rest, more, this.errExpanded);
       };
       mod.append(more, rest);
     }
@@ -851,8 +834,7 @@ export class WorkOverview {
       const section = document.createElement("section");
       section.className = "wa-fsec";
       section.dataset.family = family;
-      const head = div("wa-code");
-      head.id = `wa-fsec-${family}-${this.tabId}`;
+      const head = labellingElement(section, "div", "wa-code", "", `wa-fsec-${family}-${this.tabId}`);
       const label = document.createElement("b");
       label.textContent = code;
       const headEl = span("wa-code-s wa-sec-h", title);
@@ -860,7 +842,6 @@ export class WorkOverview {
       headEl.setAttribute("aria-description", note);
       headEl.tabIndex = 0;
       head.append(label, headEl);
-      section.setAttribute("aria-labelledby", head.id);
       section.appendChild(head);
       if (rows.length === 0) {
         if (this.execLogFindingsEmptyLabel !== undefined) section.appendChild(div("wa-fsec-empty")).textContent = this.execLogFindingsEmptyLabel;
@@ -914,8 +895,7 @@ export class WorkOverview {
         toggle.setAttribute("aria-controls", links.id);
         toggle.onclick = () => {
           const open = links.hidden;
-          links.hidden = !open;
-          toggle.setAttribute("aria-expanded", String(open));
+          setDisclosure(links, toggle, open);
           if (open) this.expandedFindings.add(f.anchor);
           else this.expandedFindings.delete(f.anchor);
         };
@@ -1029,7 +1009,7 @@ export class WorkOverview {
       const executor = run.executor in EXECUTORS ? EXECUTORS[run.executor as keyof typeof EXECUTORS].displayName : run.executor || unknown;
       const entry = row(externalRuns, `${label} · ${executor}`,
         `${run.model ?? unknown} · ${run.effort ?? unknown}`, l10n.t("EXTERNAL"), failed ? "" : numbers);
-      if (failed) entry.querySelector(".orchestration-numbers")!.append(span("l-failure", "✗ "), numbers);
+      if (failed) entry.querySelector(".orchestration-numbers")!.append(failureMark(), numbers);
     }
     const requested = list(l10n.t("Starting roster (requested settings)"), "roster");
     for (const member of state.roster.agents) {
@@ -1056,13 +1036,11 @@ export class WorkOverview {
     this.bodyEl.textContent = "";
     const semantic = this.activeSemantic();
     const payload = this.payload;
-    const coverage = semantic?.coverage.base ?? payload?.coverage;
+    const coverage = applySemanticSource(this.rootEl, semantic, payload);
     if (semantic !== undefined) {
-      this.rootEl.dataset.semanticMode = semantic.mode;
       this.rootEl.dataset.semanticRevision = String(semantic.revision);
       this.rootEl.removeAttribute("data-work-revision");
     } else {
-      delete this.rootEl.dataset.semanticMode;
       delete this.rootEl.dataset.semanticRevision;
       if (payload !== undefined) this.rootEl.dataset.workRevision = String(payload.revision);
       else this.rootEl.removeAttribute("data-work-revision");
@@ -1098,11 +1076,7 @@ export class WorkOverview {
     const rows = coverageRows(coverage, timeBuckets);
     if (rows.length) this.coverageEl.appendChild(this.summaryCode("COV", l10n.t("Coverage scope")));
     for (const row of rows) {
-      const el = span("wo-coverage-row", row.factsText ?? row.text);
-      el.dataset.coverageScope = row.scope;
-      if (row.state !== undefined) el.dataset.state = row.state;
-      if (row.detail !== undefined) el.title = row.detail;
-      this.coverageEl.appendChild(el);
+      this.coverageEl.appendChild(coverageRowElement(row, "wo-coverage-row", row.factsText ?? row.text));
     }
   }
 
@@ -1152,7 +1126,7 @@ export class WorkOverview {
     if (this.summaryFailure !== undefined) {
       const failed = div("wo-gist-err");
       failed.setAttribute("role", "alert");
-      failed.append(span("l-failure", "✗ "), this.summaryFailure);
+      failed.append(failureMark(), this.summaryFailure);
       head.appendChild(failed);
     }
     return head;
@@ -1469,7 +1443,7 @@ export class WorkOverview {
       }
       for (const [anchor, { label, count, failure }] of byAnchor) {
         const chip = buttonElement("wl-chip");
-        if (failure) chip.append(span("l-failure", "✗ "));
+        if (failure) chip.append(failureMark());
         chip.append(span("wl-tag-label", label), span("wl-flag-count", String(count)), ` ${MARKS.go}`);
         chip.dataset.findingAnchor = anchor;
         chip.onclick = () => this.revealFinding(anchor);

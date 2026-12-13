@@ -7,6 +7,7 @@ import { isAbsolute, join } from "node:path";
 import { claudeConfigDir, claudeGlobalConfigFile } from "./claude-env";
 import { getLaisoraConfiguration } from "./claude-settings";
 import { listenerSet } from "./listener-set";
+import { confirmModal } from "./confirm-modal";
 import { sendLaisoraInput } from "./conversation-lifecycle";
 import { output, store } from "./host-context";
 import { exportMigration, importMigration, MigrationError, migrationFailureOf, previewMigration, rebindMigratedFolder, rebindRefusal, scanMigration,
@@ -147,13 +148,13 @@ async function confirmImport(manifest: MigrationManifest): Promise<boolean> {
     ...categoryCounts(manifest),
     l10n.t("ToDo is replaced and the previous ToDo is saved to a backup folder, settings are written to your user settings, and existing Claude files with different content are moved to that backup folder first. Files already in the conversation folders are kept as they are."),
   ].join("\n");
-  return await vscode.window.showWarningMessage(l10n.t("Import this migration ZIP?"), { modal: true, detail }, proceed) === proceed;
+  return await confirmModal(l10n.t("Import this migration ZIP?"), detail, proceed);
 }
 
 async function confirmExport(target: string, categories: readonly MigrationCategory[]): Promise<boolean> {
   const proceed = l10n.t("Export");
   const detail = [l10n.t("Claude asks to write a migration ZIP to {0}.", target), categories.map(migrationCategoryTitle).join(" · ")].join("\n");
-  return await vscode.window.showWarningMessage(l10n.t("Export a migration ZIP?"), { modal: true, detail }, proceed) === proceed;
+  return await confirmModal(l10n.t("Export a migration ZIP?"), detail, proceed);
 }
 
 async function runExport(categories: readonly MigrationCategory[], target: string): Promise<MigrationExportResult | "busy"> {
@@ -226,13 +227,22 @@ export async function startMigrationImport(): Promise<MigrationNotice | undefine
 
 async function confirmRebind(dirName: string, newCwd: string): Promise<boolean> {
   const proceed = l10n.t("Move");
-  return await vscode.window.showWarningMessage(l10n.t("Move the imported conversations to {0}?", newCwd), { modal: true,
-    detail: l10n.t("Claude asks to move the conversation records and memory under ~/.claude/projects/{0} to the place of {1}, add the new work folder to their records and change ToDo groups bound to the old folder. Files already there are kept.", dirName, newCwd) }, proceed) === proceed;
+  return await confirmModal(l10n.t("Move the imported conversations to {0}?", newCwd),
+    l10n.t("Claude asks to move the conversation records and memory under ~/.claude/projects/{0} to the place of {1}, add the new work folder to their records and change ToDo groups bound to the old folder. Files already there are kept.", dirName, newCwd), proceed);
 }
 
 export interface MigrationToolInput {
   readonly categories?: readonly string[];
   readonly output: string;
+}
+
+function toolBusy(): { text: string; isError: boolean } {
+  return { text: "Another migration is running in LAISORA; try again when it finishes.", isError: true };
+}
+
+function toolFailure(tool: string, error: unknown): { text: string; isError: boolean } {
+  output.appendLine(`[migration] ${tool} tool failed: ${String(error)}`);
+  return { text: migrationErrorText(error), isError: true };
 }
 
 export const migrationTools = {
@@ -243,7 +253,7 @@ export const migrationTools = {
     try {
       if (!await confirmExport(input.output, categories)) return { text: "The user declined the export; nothing was written.", isError: true };
       const result = await runExport(categories, input.output);
-      if (result === "busy") return { text: "Another migration is running in LAISORA; try again when it finishes.", isError: true };
+      if (result === "busy") return toolBusy();
       const keyHolders = [...result.mcpKeyServers.map(name => `MCP server ${name}`), ...result.settingsKeyFiles];
       return { isError: false, text: JSON.stringify({
         output: result.output, categories: result.manifest.categories, counts: result.manifest.counts, workFolders: result.manifest.folders.length,
@@ -252,8 +262,7 @@ export const migrationTools = {
         ...(keyHolders.length ? { warning: `${keyHolders.join(", ")} have env names, headers, arguments, URLs, values or an apiKeyHelper that look like keys; any keys written there are in the ZIP.` } : {}),
       }) };
     } catch (error) {
-      output.appendLine(`[migration] export tool failed: ${String(error)}`);
-      return { text: migrationErrorText(error), isError: true };
+      return toolFailure("export", error);
     }
   },
   async rebind(input: { dirName: string; newCwd: string; oldCwd?: string }, runningCwd?: string): Promise<{ text: string; isError: boolean }> {
@@ -266,18 +275,17 @@ export const migrationTools = {
       if (refusal) return { text: refusal, isError: true };
       if (!await confirmRebind(input.dirName, newCwd)) return { text: "The user declined; nothing was moved.", isError: true };
       const result = await exclusive(() => rebindMigratedFolder(place, input.dirName, newCwd, input.oldCwd));
-      if (result === "busy") return { text: "Another migration is running in LAISORA; try again when it finishes.", isError: true };
+      if (result === "busy") return toolBusy();
       return { isError: !result.complete, text: JSON.stringify(result) };
     } catch (error) {
-      output.appendLine(`[migration] rebind tool failed: ${String(error)}`);
-      return { text: migrationErrorText(error), isError: true };
+      return toolFailure("rebind", error);
     }
   },
   async import(archive: string): Promise<{ text: string; isError: boolean }> {
     if (!isAbsolute(archive) || !existsSync(archive)) return { text: `No file at ${archive}; give the absolute path of the ZIP.`, isError: true };
     try {
       const result = await runImport(archive);
-      if (result === "busy") return { text: "Another migration is running in LAISORA; try again when it finishes.", isError: true };
+      if (result === "busy") return toolBusy();
       if (result === "cancelled") return { text: "The user declined the import; nothing was placed.", isError: true };
       const { error, unresolved, guide, backups, ...outcomes } = result;
       return { isError: error !== undefined, text: JSON.stringify({ ...(error ? { error: migrationFailureText(error) } : {}), unresolved,
@@ -285,8 +293,7 @@ export const migrationTools = {
         ...(guide ? { next: `${MIGRATION_README} is at ${guide}. ${unresolved.length ? "unresolved lists the work folders not found on this PC; their records and memory are under ~/.claude/projects/<dirName>. Ask the user where each project is now, then call rebind_migrated_folder with its dirName and that folder." : "Every work folder was found on this PC."}` } : {}),
         ...outcomes }) };
     } catch (error) {
-      output.appendLine(`[migration] import tool failed: ${String(error)}`);
-      return { text: migrationErrorText(error), isError: true };
+      return toolFailure("import", error);
     }
   },
 };

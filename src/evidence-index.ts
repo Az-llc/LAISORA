@@ -414,7 +414,12 @@ function foldGapScan(
 
   const ts = event.timestamp;
   let recorded: LongGapRecord | undefined;
-  let nextScan: GapScanState;
+  let nextScan: GapScanState = {
+    lastAt: ts,
+    lastTurnId: cls.turnId,
+    lastCanStart: cls.canStart,
+    openSidechainToolUseIds,
+  };
 
   const sameTurn =
     cls.turnId !== null && scan.lastTurnId === cls.turnId && scan.lastAt !== undefined;
@@ -422,24 +427,11 @@ function foldGapScan(
     if (cls.canEnd && scan.lastCanStart && ts - scan.lastAt! >= IDLE_GAP_MS) {
       recorded = { at: scan.lastAt!, durationMs: ts - scan.lastAt! };
     }
-    nextScan = {
-      lastAt: ts,
-      lastTurnId: scan.lastTurnId,
-      lastCanStart: cls.canStart,
-      openSidechainToolUseIds,
-    };
   } else if (cls.turnId === null && event.kind !== "user_message" && scan.lastAt !== undefined) {
     nextScan = {
       lastAt: ts,
       lastTurnId: scan.lastTurnId,
       lastCanStart: false,
-      openSidechainToolUseIds,
-    };
-  } else {
-    nextScan = {
-      lastAt: ts,
-      lastTurnId: cls.turnId,
-      lastCanStart: cls.canStart,
       openSidechainToolUseIds,
     };
   }
@@ -481,6 +473,16 @@ export function foldEvidence(
   return { ...folded, timeBuckets, execLogMarks };
 }
 
+function patchDelegation(
+  index: SemanticEvidenceIndex,
+  at: number,
+  patch: Partial<DelegationRecord>
+): SemanticEvidenceIndex {
+  const delegations = [...index.delegations];
+  delegations[at] = { ...delegations[at], ...patch };
+  return { ...index, delegations, hash: "" };
+}
+
 function foldEvidenceBody(
   index: SemanticEvidenceIndex,
   event: NormalizedEvent,
@@ -504,30 +506,22 @@ function foldEvidenceBody(
     } else if (di >= 0) {
       if (event.asyncLaunchedAgentId !== undefined && !event.isError) {
         if (next.delegations[di].transcriptAgentId !== event.asyncLaunchedAgentId) {
-          const delegations = [...next.delegations];
-          delegations[di] = { ...delegations[di], transcriptAgentId: event.asyncLaunchedAgentId };
-          next = { ...next, delegations, hash: "" };
+          next = patchDelegation(next, di, { transcriptAgentId: event.asyncLaunchedAgentId });
         }
       } else if (
         next.delegations[di].endedAt === undefined &&
         (next.delegations[di].isBackground !== true || event.isError === true)
       ) {
-        const delegations = [...next.delegations];
-        delegations[di] = { ...delegations[di], endedAt: event.timestamp };
-        next = { ...next, delegations, hash: "" };
+        next = patchDelegation(next, di, { endedAt: event.timestamp });
       }
     }
     if (event.resumedAgentId !== undefined && !event.isError) {
       const ri = next.delegations.findIndex((d) => d.transcriptAgentId === event.resumedAgentId);
       if (ri >= 0) {
-        const delegations = [...next.delegations];
-        const d = delegations[ri];
-        delegations[ri] = {
-          ...d,
+        next = patchDelegation(next, ri, {
           endedAt: undefined,
-          reopens: [...(d.reopens ?? []), { at: event.timestamp }],
-        };
-        next = { ...next, delegations, hash: "" };
+          reopens: [...(next.delegations[ri].reopens ?? []), { at: event.timestamp }],
+        });
       }
     }
     if (event.taskNotification !== undefined) {
@@ -535,9 +529,7 @@ function foldEvidenceBody(
         (d) => d.transcriptAgentId === event.taskNotification!.agentId
       );
       if (ni >= 0 && next.delegations[ni].endedAt === undefined) {
-        const delegations = [...next.delegations];
-        delegations[ni] = { ...delegations[ni], endedAt: event.timestamp };
-        next = { ...next, delegations, hash: "" };
+        next = patchDelegation(next, ni, { endedAt: event.timestamp });
       }
     }
     return next;
@@ -565,6 +557,7 @@ function foldEvidenceBody(
 
   const toolUseId = event.toolUseId;
   const parentToolUseId = event.parentToolUseId ?? null;
+  const ownerAgentId = parentToolUseId ? `agent:${parentToolUseId}` : undefined;
   const timestamp = event.timestamp;
   const seq = event.seq;
 
@@ -616,7 +609,6 @@ function foldEvidenceBody(
 
   const newArtifactAccesses: ArtifactAccessRecord[] = [];
   if (hostArtifacts && hostArtifacts.length > 0) {
-    const ownerAgentId = parentToolUseId ? `agent:${parentToolUseId}` : undefined;
     for (const art of hostArtifacts) {
       newArtifactAccesses.push({
         canonicalPath: art.canonicalPath,
@@ -631,7 +623,6 @@ function foldEvidenceBody(
 
   const newEffectGaps: EffectGapRecord[] = [];
   if (event.effectCoverage === "partial" || event.effectCoverage === "unavailable") {
-    const ownerAgentId = parentToolUseId ? `agent:${parentToolUseId}` : undefined;
     newEffectGaps.push({
       toolUseId,
       ownerAgentId,
@@ -660,10 +651,9 @@ function foldEvidenceBody(
     if (pe === undefined) {
       invalidProgressCount = invalidProgressCount + 1;
     } else {
-      const emitter = parentToolUseId ? `agent:${parentToolUseId}` : undefined;
       const inWindow = (d: DelegationRecord) =>
-        d.agentId === emitter && isAssignmentActiveAt(d, timestamp, index.progressTransitions);
-      const scoped = emitter === undefined ? [] : delegations.filter(inWindow);
+        d.agentId === ownerAgentId && isAssignmentActiveAt(d, timestamp, index.progressTransitions);
+      const scoped = ownerAgentId === undefined ? [] : delegations.filter(inWindow);
       const only = scoped.length === 1 ? scoped[0] : undefined;
       const reopenedBefore = only?.reopens?.some((r) => r.at <= timestamp) === true;
       const candidates: DelegationRecord[] = only !== undefined && !reopenedBefore ? [only] : [];
@@ -674,7 +664,7 @@ function foldEvidenceBody(
         state: pe.state,
         at: timestamp,
         toolUseId,
-        ...(emitter !== undefined ? { agentId: emitter } : {}),
+        ...(ownerAgentId !== undefined ? { agentId: ownerAgentId } : {}),
         ownershipVerified,
         ...(resolvedAssignmentRef !== undefined ? { resolvedAssignmentRef } : {}),
         ...(pe.activity !== undefined ? { activity: pe.activity } : {}),

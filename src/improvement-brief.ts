@@ -1,3 +1,5 @@
+import { errorText } from "./error-text";
+
 export const IMPROVEMENT_MENU_SETTING = "improvementAnalysis.showMenuItem";
 export const IMPROVEMENT_DIR = "improvement";
 export const IMPROVEMENT_BRIEF_FILE = "brief.md";
@@ -230,7 +232,7 @@ const optionalText = (value: unknown): string | undefined | null => (value === u
 
 export function parseVerdicts(text: string): ParsedVerdicts {
   let doc: unknown;
-  try { doc = JSON.parse(text); } catch (e) { return { error: e instanceof Error ? e.message : String(e) }; }
+  try { doc = JSON.parse(text); } catch (e) { return { error: errorText(e) }; }
   const list = (doc as { entries?: unknown } | null)?.entries;
   if (!Array.isArray(list)) return { error: "no \"entries\" array" };
   const entries: ImprovementVerdict[] = [];

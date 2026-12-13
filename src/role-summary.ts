@@ -1,5 +1,5 @@
 import * as l10n from "@vscode/l10n";
-import { conductorModelAtEnd, PLAN_UNPLANNED_ROW_KEY, planConductorRunning, splitByConductorModel, planFrame, planItemRowKey, planLive, planNow, planPlacedStep, planBlockConductorMs, blockTimeProvisional, viewTimePartValues, PLAN_CONDUCTOR_BUCKETS, MAIN_PROCESSING_BUCKETS, ANALYSIS_TIME_PART_KEYS, timePartShown, analysisTimePart, planRowConductorParts, planRowPeriod, planRowProvisional, planRowsAt, planRowTime, UNMEASURED_LABEL, planMemberKey, planMemberSlices } from "./plan-steps";
+import { conductorModelAtEnd, PLAN_UNPLANNED_ROW_KEY, planConductorRunning, splitByConductorModel, planFrame, planItemRowKey, planLive, planNow, planPlacedStep, planBlockConductorMs, blockTimeProvisional, viewTimePartValues, PLAN_CONDUCTOR_BUCKETS, MAIN_PROCESSING_BUCKETS, ANALYSIS_TIME_PART_KEYS, timePartShown, analysisTimePart, planRowConductorParts, planRowPeriod, planRowProvisional, planRowsAt, planRowTime, UNMEASURED_LABEL, planMemberKey, planMemberSlices, planSamePlace } from "./plan-steps";
 import { attestedExternalRun, type ExternalRunRecord } from "./orchestration-external";
 import { EXECUTORS, isOrchestrationEffort } from "./orchestration-roster";
 import { flattenAgents, launchedInGeneration, unknownLauncherAgents, type PlanContextExternalRun, type PlanContextPlacement, type PlanContextTokens, type PlanRunTokens, type PlanContextWork, type WorkAgentNode, type WorkAgentRunMeasures, type WorkPhaseView } from "./protocol";
@@ -9,10 +9,12 @@ import { keyedGet, keyedValues, largestRemainder, type ConductorModel, type Keye
   type TimeBucketView, type AgentSpanView, type BackgroundTaskSpanView, type ExternalRunCallView } from "./time-buckets";
 import { memberRunTimes, runSpans, unionMs, unionSpans, type Span } from "./spans";
 import type { AnalysisToolRecord, ExternalRunCall } from "./session-facts";
-import { parseExternalTargetKey } from "./orchestration-executors";
+import { CACHE_READ_KEYS, parseExternalTargetKey } from "./orchestration-executors";
 import { deriveExecLogFindings, deriveFailureSummary, type FailureSummaryView } from "./exec-log-marks";
-import { CACHE_HIT_TERM, claudeModelPrices, roleCacheTtl, runCacheTtlCost, type RoleCacheTtlView } from "./cache-ttl-cost";
+import { CACHE_HIT_TERM, cacheHitPercent, claudeModelPrices, roleCacheTtl, runCacheTtlCost, type RoleCacheTtlView } from "./cache-ttl-cost";
 import type { CacheTtl } from "./claude-prices";
+import { lastIndexAtOrBefore } from "./sorted-search";
+import { isNonNegativeNumber } from "./number-guards";
 
 export const CONDUCTOR_ROLE = "conductor";
 export const UNKNOWN_LAUNCHER_ROLE = "unknown-launcher";
@@ -30,8 +32,7 @@ export interface TokenDisplay {
 export function tokenDisplay(total: number | null, cacheRead: number | null, outputTokens: number | null = 0): TokenDisplay {
   const amount = total === null ? "?" : total >= 1000 ? `${(total / 1000).toFixed(1)}k` : String(Math.round(total));
   const context = total === null || cacheRead === null || outputTokens === null ? null : total + cacheRead - outputTokens;
-  // No context means no hit ratio, not a 0% hit.
-  const cachePercent = context === null || context <= 0 ? null : cacheRead! / context * 100;
+  const cachePercent = context === null ? null : cacheHitPercent(cacheRead!, context);
   const whole = total === null ? null : total + (cacheRead ?? 0);
   const cacheBarPercent = whole === null || cacheRead === null ? null : whole > 0 ? cacheRead / whole * 100 : 0;
   return { total, cacheRead, outputTokens, label: cachePercent === null ? amount : `${amount} (${CACHE_HIT_TERM} ${Math.round(cachePercent)}%)`,
@@ -236,7 +237,7 @@ function externalRun(run: ExternalRunRecord, tools: KeyedLog<AnalysisToolRecord>
   return {
     blockId,
     toolUseId: run.toolUseId,
-    cacheRead: run.usage && ["cache_read_input_tokens", "cache_read_tokens", "cached_input_tokens"].some(key => run.usage![key] !== undefined) ? tokens?.cacheRead ?? null : null,
+    cacheRead: run.usage && CACHE_READ_KEYS.some(key => run.usage![key] !== undefined) ? tokens?.cacheRead ?? null : null,
     outputTokens: tokens?.outputTokens ?? null,
     role: run.role,
     source: "external",
@@ -252,7 +253,7 @@ function externalRun(run: ExternalRunRecord, tools: KeyedLog<AnalysisToolRecord>
     running: false,
     outcome: run.outcome,
     ...(typeof run.cwd === "string" ? { cwd: run.cwd } : {}),
-    durationMs: Number.isFinite(run.durationMs) && run.durationMs >= 0 ? run.durationMs : null,
+    durationMs: isNonNegativeNumber(run.durationMs) ? run.durationMs : null,
     tokens: tokens ? tokens.tokens : null,
   };
 }
@@ -278,6 +279,15 @@ function externalCallRun(call: ExternalRunCall & { running: boolean }, blockId: 
     durationMs: call.outcome !== undefined && call.endedAt !== undefined ? Math.max(0, call.endedAt - call.startedAt) : null,
     tokens: null,
   };
+}
+
+function sumWhenAll(values: readonly (number | null)[]): number | null {
+  let total = 0;
+  for (const v of values) {
+    if (v === null) return null;
+    total += v;
+  }
+  return total;
 }
 
 function sumOf(values: readonly (number | null)[]): { total: number | null; partial: boolean } {
@@ -354,12 +364,13 @@ function summarizeRoleRuns(drafts: RunDraft[], omittedSubagentCount = 0, coverag
   const roles: RoleView[] = [...groups].map(([role, list]) => {
     const time = sumOf(list.map((r) => r.durationMs));
     const tokens = sumOf(list.map((r) => r.tokens));
+    const tokenSum = sumRunTokens(list);
     const runs: RoleRunView[] = list.map(({ role: _role, ...r }) => ({
       ...r,
       tokenDisplay: tokenDisplay(r.tokens, r.cacheRead, r.outputTokens),
       variantLabel: variantLabelOf(r),
       timePercent: percentOf(r.durationMs, time.total),
-      tokenPercent: percentOf(runTokenWhole(r), list.reduce((sum, run) => sum + (runTokenWhole(run) ?? 0), 0)),
+      tokenPercent: percentOf(runTokenWhole(r), runTokenWholeSum(list)),
     }));
     return {
       role,
@@ -368,10 +379,8 @@ function summarizeRoleRuns(drafts: RunDraft[], omittedSubagentCount = 0, coverag
       totalMs: time.total,
       totalMsPartial: time.partial || list.some(r => r.durationPartial),
       totalTokens: tokens.total,
-      totalTokensPartial: tokens.partial || list.some(r => r.tokensPartial),
-      tokenDisplay: tokenDisplay(tokens.total, list.every(r => r.tokens !== null && r.cacheRead !== null)
-        ? list.reduce((sum, r) => sum + r.cacheRead!, 0) : null,
-        list.every(r => r.outputTokens !== null) ? list.reduce((sum, r) => sum + r.outputTokens!, 0) : null),
+      totalTokensPartial: tokenSum.partial,
+      tokenDisplay: tokenSum.display,
       running: list.some((r) => r.running),
       timeWidthPercent: null,
       tokenWidthPercent: null,
@@ -391,6 +400,9 @@ function summarizeRoleRuns(drafts: RunDraft[], omittedSubagentCount = 0, coverag
 
 const runTokenWhole = (run: Pick<RoleRunView, "tokens" | "cacheRead">): number | null => run.tokens === null ? null : run.tokens + (run.cacheRead ?? 0);
 
+const runTokenWholeSum = (runs: readonly Pick<RoleRunView, "tokens" | "cacheRead">[]): number =>
+  runs.reduce((sum, run) => sum + (runTokenWhole(run) ?? 0), 0);
+
 function mergeRoleRuns(role: RoleView): RoleView {
   const groups = new Map<string, RoleRunView[]>();
   for (const run of role.runs) {
@@ -399,7 +411,7 @@ function mergeRoleRuns(role: RoleView): RoleView {
     if (list) list.push(run);
     else groups.set(key, [run]);
   }
-  const tokenWhole = role.runs.reduce((sum, run) => sum + (runTokenWhole(run) ?? 0), 0);
+  const tokenWhole = runTokenWholeSum(role.runs);
   const runs = [...groups.values()].map((list): RoleRunView => {
     const [first] = list;
     if (list.length === 1) return first;
@@ -411,8 +423,8 @@ function mergeRoleRuns(role: RoleView): RoleView {
     }) : undefined;
     const tokens = sumOf(list.map(run => run.tokens));
     const measured = list.filter(run => run.tokens !== null);
-    const cacheRead = measured.length > 0 && measured.every(run => run.cacheRead !== null) ? measured.reduce((sum, run) => sum + run.cacheRead!, 0) : null;
-    const outputTokens = measured.length > 0 && measured.every(run => run.outputTokens !== null) ? measured.reduce((sum, run) => sum + run.outputTokens!, 0) : null;
+    const cacheRead = measured.length > 0 ? sumWhenAll(measured.map(run => run.cacheRead)) : null;
+    const outputTokens = measured.length > 0 ? sumWhenAll(measured.map(run => run.outputTokens)) : null;
     const starts = list.flatMap(run => run.startedAt === null ? [] : [run.startedAt]);
     return { ...shared, ...(kinds === undefined ? {} : { kinds }), count: list.length,
       blockId: list.every(run => run.blockId === first.blockId) ? first.blockId : null,
@@ -441,14 +453,7 @@ function analysisTime(values: (number | null)[]): AnalysisTimeView {
 
 function blockAt(blocks: readonly RequestBlockView[], at: number | null): RequestBlockView | undefined {
   if (at === null) return undefined;
-  let low = 0;
-  let high = blocks.length;
-  while (low < high) {
-    const middle = (low + high) >>> 1;
-    if (blocks[middle].start <= at) low = middle + 1;
-    else high = middle;
-  }
-  const block = blocks[low - 1];
+  const block = blocks[lastIndexAtOrBefore(blocks, at, (row) => row.start)];
   return block && at <= block.end ? block : undefined;
 }
 
@@ -566,7 +571,7 @@ function analysisRows(view: TimeBucketView | undefined, roles: RoleSummaryView, 
     const slices = planMemberSlices(owner);
     for (const part of parts) {
       const place = part.from === null ? owner : owner.runPlacements.find(placement => placement.from === part.from);
-      const slice = place === undefined ? undefined : slices.find(value => value.blockId === place.blockId && value.stepKey === place.stepKey);
+      const slice = place === undefined ? undefined : slices.find(value => planSamePlace(value, place));
       const row = slice === undefined ? undefined : ownerRow(slice);
       if (row === undefined) continue;
       const prev = pieces.get(row);
@@ -627,9 +632,8 @@ const conductorTokens = (mainTokens: PlanTokenTotal | null): TokenFields => ({ t
 
 function sumRunTokens(runs: readonly TokenFields[]): { display: TokenDisplay; partial: boolean } {
   const total = sumOf(runs.map(run => run.tokens));
-  return { display: tokenDisplay(total.total, runs.every(run => run.tokens !== null && run.cacheRead !== null)
-    ? runs.reduce((sum, run) => sum + run.cacheRead!, 0) : null,
-    runs.every(run => run.outputTokens !== null) ? runs.reduce((sum, run) => sum + run.outputTokens!, 0) : null),
+  return { display: tokenDisplay(total.total, sumWhenAll(runs.map(run => run.tokens === null ? null : run.cacheRead)),
+    sumWhenAll(runs.map(run => run.outputTokens))),
     partial: total.partial || runs.some(run => run.tokensPartial) };
 }
 

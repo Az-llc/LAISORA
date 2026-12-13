@@ -44,6 +44,16 @@ export function taskNotificationPreview(notification: TaskNotificationInfo): str
   return [notification.summary ? `Summary: ${notification.summary}` : "", notification.result ? `Result: ${notification.result}` : ""].filter(Boolean).join("\n");
 }
 
+export function nextTaskNotificationFields(ordinals: Map<string, number>, notification: TaskNotificationInfo): { toolUseId: string; resultPreview: string; taskNotification: TaskNotificationInfo } {
+  const ordinal = (ordinals.get(notification.agentId) ?? 0) + 1;
+  ordinals.set(notification.agentId, ordinal);
+  return {
+    toolUseId: `task-notification:${notification.agentId}:${ordinal}`,
+    resultPreview: taskNotificationPreview(notification),
+    taskNotification: notification,
+  };
+}
+
 export function localCommandOutput(record: Record<string, unknown>): string | undefined {
   if (record.isSidechain === true || record.isMeta === true || record.isCompactSummary === true || typeof record.parent_tool_use_id === "string") return undefined;
   const origin = record.origin as { kind?: unknown } | undefined;

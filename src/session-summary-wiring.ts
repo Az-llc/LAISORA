@@ -13,9 +13,18 @@ import { hasSessionRecord } from "./session-record";
 import { withOldestEvicted } from "./capped-record";
 import type { Session } from "./extension";
 import type { SessionStore } from "./store-surfaces";
+import { errorText } from "./error-text";
 
 export const SESSION_SUMMARY_STORE_KEY = "laisora.sessionSummary.v1";
 const SESSION_SUMMARY_STORE_MAX = 500;
+
+type StoredSessionSummary = { text: string; model: string; generatedAt: number };
+
+function readSessionSummaryStore(
+  gs: NonNullable<typeof extensionContext>["globalState"]
+): Record<string, StoredSessionSummary> {
+  return gs.get<Record<string, StoredSessionSummary>>(SESSION_SUMMARY_STORE_KEY) ?? {};
+}
 
 interface SummaryInputFailure {
   kind: "file_not_located" | "read_error" | "read_threw";
@@ -98,8 +107,7 @@ export class SessionSummaryWiring {
         const key = this.summaryPersistKey();
         const gs = extensionContext?.globalState;
         if (key !== undefined && gs !== undefined) {
-          const store = gs.get<Record<string, { text?: unknown; model?: unknown }>>(SESSION_SUMMARY_STORE_KEY);
-          const rec = store?.[key];
+          const rec = readSessionSummaryStore(gs)[key];
           if (rec !== undefined && typeof rec.text === "string" && typeof rec.model === "string") {
             this.host.sessionSummary = { text: rec.text, model: rec.model };
           }
@@ -204,7 +212,7 @@ export class SessionSummaryWiring {
       const superseded = this.supersededSince(logicalGenerationAtStart);
       output.appendLine(`[${this.host.title}] 要約${superseded ? "を中断（論理セッションの切替）" : "に失敗"}: ${String(error)}`);
       if (superseded) return;
-      const reason = (error instanceof Error ? error.message : String(error)).slice(0, 120);
+      const reason = errorText(error).slice(0, 120);
       failure = l10n.t("LAISORA: Summary failed — {0}", reason);
     } finally {
       if (naming && this.nameRun === abort) {
@@ -270,7 +278,7 @@ export class SessionSummaryWiring {
       return false;
     }
     const { entries: store, evicted } = withOldestEvicted(
-      gs.get<Record<string, { text: string; model: string; generatedAt: number }>>(SESSION_SUMMARY_STORE_KEY) ?? {},
+      readSessionSummaryStore(gs),
       [[key, { ...summary, generatedAt: Date.now() }]],
       SESSION_SUMMARY_STORE_MAX,
       (entry) => entry.generatedAt ?? 0

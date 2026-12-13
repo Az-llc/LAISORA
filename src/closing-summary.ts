@@ -29,7 +29,8 @@ const SCOPES: Record<ClosingSummaryWork, readonly string[]> = {
     `The work this message asks you to continue is continued work. ${CONTINUED_WORK_LASTS}`,
   ],
 };
-const HANDOFF_RECORD = "When a LAISORA handoff notice arrives, include in the record it asks for everything done since the user's last work instruction, including what earlier conversations did according to any handoff material you received, so that a later conversation can summarize the whole work.";
+const WHOLE_WORK_SPAN = "since the user's last work instruction, including what earlier conversations did";
+const HANDOFF_RECORD = `When a LAISORA handoff notice arrives, include in the record it asks for everything done ${WHOLE_WORK_SPAN} according to any handoff material you received, so that a later conversation can summarize the whole work.`;
 
 const K = SUMMARY_KEYS;
 const DONE_PARTS: readonly (readonly [string, string])[] = [
@@ -63,7 +64,7 @@ export function closingSummaryInstruction(work: ClosingSummaryWork, linked: bool
   const sources = linked ? "the handoff material and the linked TODO item's work memo" : "the handoff material";
   return [
     ...SCOPES[work],
-    ...continued ? [`The summary covers the whole work since the user's last work instruction, including what earlier conversations did, taken from ${sources}.`] : [],
+    ...continued ? [`The summary covers the whole work ${WHOLE_WORK_SPAN}, taken from ${sources}.`] : [],
     `Write it in the user's language for a reader who did not follow the work: outcomes, not a log. Make every other tool call of the turn first (${linked ? "step updates, the work memo, the item state" : "such as step updates"}); the summary is the last thing in the reply. Do not repeat in the reply text the verified and unverified points the summary lists.`,
     SUMMARY_BLOCK_FORMAT,
     `Exception to the summary being last: when you ask for the wait through a tool call (AskUserQuestion), write the ${SUMMARY_STATES.waiting} summary before that call.`,

@@ -2,7 +2,7 @@ import * as l10n from "@vscode/l10n";
 import { askAnswerLine, askOptionLetter, askOtherChoice, askQualityIssues, type AskBlock, type AskOption } from "../ask-parser";
 import { bindUserLabel } from "./user-label";
 import { isRejectedAsk } from "../markdown-ast";
-import { buttonElement, element as part } from "./element";
+import { buttonElement, element as part, setDisclosure } from "./element";
 
 export function askHeading(kind: "decide" | "check", title: string, counter: string, header?: string): HTMLElement[] {
   const rail = part("span", "ask-rail");
@@ -41,13 +41,18 @@ export interface AskRenderContext {
   check(id: string, step: number, checked: boolean): void;
 }
 
-function renderComposerChoice(title: string, block: HTMLElement, context: AskRenderContext | undefined, choice: string, cls: string, hint: string): HTMLElement {
-  const button = buttonElement(`ask-option ${cls}`);
-  button.append(part("span", "ask-letter"), part("span", "ask-option-label", choice), part("span", "ask-effect", hint));
+function askChoiceButton(className: string, content: readonly HTMLElement[], title: string, block: HTMLElement, context: AskRenderContext | undefined, choice: string, label: string): HTMLButtonElement {
+  const button = buttonElement(className);
+  button.append(...content);
   button.disabled = !context;
   if (context?.choiceLocked?.() === true) lockAskChoice(button, true);
-  button.onclick = () => { if (block.id) context?.choose(askAnswerLine(title, choice, ""), block.id, title); };
+  button.onclick = () => { if (block.id) context?.choose(askAnswerLine(title, choice, label), block.id, title); };
   return button;
+}
+
+function renderComposerChoice(title: string, block: HTMLElement, context: AskRenderContext | undefined, choice: string, cls: string, hint: string): HTMLElement {
+  const content = [part("span", "ask-letter"), part("span", "ask-option-label", choice), part("span", "ask-effect", hint)];
+  return askChoiceButton(`ask-option ${cls}`, content, title, block, context, choice, "");
 }
 
 export function lockAskChoice(button: HTMLButtonElement, locked: boolean): void {
@@ -129,23 +134,15 @@ export function renderAsk(ask: AskBlock, offset: number, context?: AskRenderCont
   if (ask.details) {
     const toggle = buttonElement("ask-more-toggle", l10n.t("Full explanation"));
     const body = rich("div", "ask-more-body", ask.details);
-    toggle.setAttribute("aria-expanded", "false");
-    body.hidden = true;
-    toggle.onclick = () => {
-      body.hidden = !body.hidden;
-      toggle.setAttribute("aria-expanded", String(!body.hidden));
-    };
+    setDisclosure(body, toggle, false);
+    toggle.onclick = () => setDisclosure(body, toggle, body.hidden);
     block.append(toggle, body);
   }
   if (ask.kind === "decide") {
     const options = part("div", "ask-options");
     ask.options.forEach((option, index) => {
-      const button = buttonElement(`ask-option${option.recommended ? " recommended" : ""}`);
-      button.append(...askOptionContent(index, option.label, option.effect, option));
-      button.disabled = !context;
-      if (context?.choiceLocked?.() === true) lockAskChoice(button, true);
-      button.onclick = () => { if (block.id) context?.choose(askAnswerLine(ask.title, button.querySelector(".ask-letter")!.textContent!, option.label), block.id, ask.title); };
-      options.append(button);
+      const content = askOptionContent(index, option.label, option.effect, option);
+      options.append(askChoiceButton(`ask-option${option.recommended ? " recommended" : ""}`, content, ask.title, block, context, askOptionLetter(index), option.label));
     });
     options.append(renderComposerChoice(ask.title, block, context, askOtherChoice(), "ask-other", l10n.t("Type here if no option fits, or if you need a fuller explanation")));
     block.append(options);

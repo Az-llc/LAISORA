@@ -4,6 +4,7 @@ import * as path from "node:path";
 import { writeFileAtomic } from "./atomic-file";
 import { isRunMetadata } from "./orchestration-executors";
 import { capOldest } from "./evict-oldest";
+import { isNonNegativeNumber } from "./number-guards";
 
 export const ROSTER_EVIDENCE_VERSION = 1;
 export const MAX_ROSTER_INJECTIONS = 64;
@@ -56,7 +57,6 @@ export function emptyRosterEvidence(): RosterEvidence {
 }
 
 const metadata = isRunMetadata;
-const time = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0;
 
 function decodeAgent(raw: unknown): InjectedAgentDefinition | undefined {
   if (!raw || typeof raw !== "object") return undefined;
@@ -69,7 +69,7 @@ function decodeAgent(raw: unknown): InjectedAgentDefinition | undefined {
 function decodeStart(raw: unknown): AgentStartObservation | undefined {
   if (!raw || typeof raw !== "object") return undefined;
   const s = raw as Record<string, unknown>;
-  if (!metadata(s.agentId) || !metadata(s.agentKey) || !time(s.at)) return undefined;
+  if (!metadata(s.agentId) || !metadata(s.agentKey) || !isNonNegativeNumber(s.at)) return undefined;
   if (s.model !== undefined && !metadata(s.model)) return undefined;
   if (s.effort !== undefined && !metadata(s.effort)) return undefined;
   return {
@@ -89,7 +89,7 @@ export function decodeRosterEvidence(raw: unknown): RosterEvidence | undefined {
   for (const entry of r.injections) {
     if (!entry || typeof entry !== "object") continue;
     const e = entry as Record<string, unknown>;
-    if (!time(e.at) || !Array.isArray(e.agents)) continue;
+    if (!isNonNegativeNumber(e.at) || !Array.isArray(e.agents)) continue;
     injections.push({ at: e.at, agents: e.agents.map(decodeAgent).filter((a): a is InjectedAgentDefinition => a !== undefined), ...(e.perCallEffort === true ? { perCallEffort: true as const } : {}) });
   }
   const starts = r.starts.map(decodeStart).filter((s): s is AgentStartObservation => s !== undefined);

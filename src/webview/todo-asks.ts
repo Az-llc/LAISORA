@@ -4,7 +4,7 @@ import { parseMarkdown } from "../markdown-ast";
 import type { AskMarks, TodoAskSourceMessage, TodoAskSourceMessageEnvelope, TodoAskSourceRef, TodoAskWhere, TodoTabItem, WebviewToHost } from "../protocol";
 import { todoButton } from "./todo-edit";
 import { askStale, askStateLookup, createYouItems, isDeclaredAsk, isWaitingYouItem, nextAskStaleAt, type AskIdentity, type AskStale, type AskStateKey, type YouItem, type YouItemsReader } from "./you-items";
-import { askStaleLabel, youKindLabel } from "./you-list";
+import { askStaleLabel, youKindLabel, youSquare } from "./you-list";
 import { element as el } from "./element";
 import { listenerSet } from "../listener-set";
 
@@ -522,8 +522,7 @@ export function todoAskRowEl(row: TodoAskRow, depth: number, actions: TodoAskAct
   node.setAttribute("role", "listitem");
   node.style.setProperty("--todo-depth", String(depth));
   node.dataset.askKey = row.key;
-  const square = el("span", "you-square");
-  square.setAttribute("aria-hidden", "true");
+  const square = youSquare();
   const meta = el("div", "todo-ask-meta");
   if (row.stale) {
     const tag = el("span", "todo-ask-stale", askStaleLabel());

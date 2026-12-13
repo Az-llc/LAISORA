@@ -1,5 +1,5 @@
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, win32 } from "node:path";
 import type { ApiKeyPolicy } from "./protocol";
 import { SKIP_PROMPT_HISTORY_ENV } from "./skip-prompt-history-env";
 import { isObjectRecord } from "./object-record";
@@ -12,6 +12,10 @@ export function claudeConfigDir(): string {
 export function claudeGlobalConfigFile(): string {
   const configured = process.env.CLAUDE_CONFIG_DIR;
   return join(configured ? configured : homedir(), ".claude.json");
+}
+
+export function claudeUserSettingsFile(configDir: string = claudeConfigDir()): string {
+  return join(configDir, "settings.json");
 }
 
 export function claudeProjectsDir(): string {
@@ -57,6 +61,10 @@ export function envKeysOf(env: Readonly<Record<string, unknown>>, name: string, 
 export function envValueOf<T>(env: Readonly<Record<string, T>>, name: string, platform: NodeJS.Platform = process.platform): T | undefined {
   const key = envKeysOf(env, name, platform)[0];
   return key === undefined ? undefined : env[key];
+}
+
+export function windowsSystem32(env: Readonly<Record<string, string | undefined>>): string {
+  return win32.join(envValueOf(env, "SYSTEMROOT", "win32") || "C:\\Windows", "System32");
 }
 
 let hostTelemetryEnabled: () => boolean = () => true;

@@ -1,5 +1,5 @@
-import type { NormalizedEvent, RestoredApprovalCard } from "../protocol";
-import { AskAnswerTitles, askAnswerChoices, askTextFeatures, bigramSimilarity, normalizeAskText, type AskBlock, type AskTextFeatures } from "../ask-parser";
+import type { AskUserQuestionSpec, NormalizedEvent, RestoredApprovalCard } from "../protocol";
+import { AskAnswerTitles, askAnswerChoices, askTextFeatures, bigramSimilarity, nearlySameAskText, normalizeAskText, type AskBlock, type AskTextFeatures } from "../ask-parser";
 import { decodeAskResolution, type AskIdentity, type AskResolutionRecord, type AskStateKey } from "../ask-mark-edits";
 import { listenerSet } from "../listener-set";
 
@@ -28,9 +28,14 @@ export type AskStale = "age" | "moved-on";
 
 export const isDeclaredAsk = (item: YouItem): boolean => item.anchor.approvalRef === undefined && item.resolution !== "historical";
 
+function askAgeStaleAt(item: YouItem): number | null {
+  return isDeclaredAsk(item) && item.createdAt > 0 ? item.createdAt + ASK_STALE_MS : null;
+}
+
 export function askStale(item: YouItem, siblings: readonly YouItem[], now: number): AskStale | null {
-  if (!isDeclaredAsk(item) || item.createdAt <= 0) return null;
-  if (now - item.createdAt >= ASK_STALE_MS) return "age";
+  const ageStaleAt = askAgeStaleAt(item);
+  if (ageStaleAt === null) return null;
+  if (now >= ageStaleAt) return "age";
   const later = new Set(siblings.filter(other => isDeclaredAsk(other) && other.createdAt > item.createdAt && other.turn !== item.turn).map(other => other.turn ?? other.id));
   return later.size >= ASK_STALE_LATER_REPLIES ? "moved-on" : null;
 }
@@ -42,8 +47,8 @@ export function openYouItems(items: readonly YouItem[], now: number): YouItem[] 
 export function nextAskStaleAt(items: readonly YouItem[], now: number): number | null {
   let next: number | null = null;
   for (const item of items) {
-    const at = item.createdAt + ASK_STALE_MS;
-    if (isWaitingYouItem(item) && isDeclaredAsk(item) && item.createdAt > 0 && at > now) next = Math.min(next ?? Infinity, at);
+    const at = askAgeStaleAt(item);
+    if (isWaitingYouItem(item) && at !== null && at > now) next = Math.min(next ?? Infinity, at);
   }
   return next;
 }
@@ -64,6 +69,24 @@ export interface AskPosition {
   createdAt: number;
   order?: number;
   generation?: number;
+}
+
+export function approvalItemId(requestId: string): string {
+  return `approval:${requestId}`;
+}
+
+function isSameAsk(saved: Partial<AskIdentity>, identity: AskIdentity): boolean {
+  return saved.message !== undefined && identity.message !== undefined
+    ? saved.message === identity.message
+    : saved.content === identity.content;
+}
+
+function questionsTitle(questions: AskUserQuestionSpec): string {
+  return questions.questions.map((q) => q.question).join(" / ");
+}
+
+function questionOptions(questions: AskUserQuestionSpec | undefined): YouItem["options"] {
+  return questions?.questions.flatMap((q) => q.options.map((option) => ({ label: option.label, description: option.description ?? "" })));
 }
 
 export function youAnchor(tabId: string, id: string): string {
@@ -104,12 +127,11 @@ function askFeatures(ask: AskBlock): AskFeatures {
 }
 
 function similarTitles(a: AskFeatures, b: AskFeatures): boolean {
-  const [shorter, longer] = a.normalized.length <= b.normalized.length ? [a, b] : [b, a];
-  if (shorter.normalized === "") return false;
-  const contained = shorter.normalized.length >= DECIDE_TITLE_CONTAINMENT_MIN_CHARS
-    && shorter.normalized.length >= DECIDE_TITLE_CONTAINMENT_MIN_RATIO * longer.normalized.length
-    && longer.normalized.includes(shorter.normalized);
-  return contained || bigramSimilarity(a, b) >= DECIDE_TITLE_SIMILARITY_MIN;
+  return nearlySameAskText(a, b, {
+    containmentMinChars: DECIDE_TITLE_CONTAINMENT_MIN_CHARS,
+    containmentMinRatio: DECIDE_TITLE_CONTAINMENT_MIN_RATIO,
+    similarityMin: DECIDE_TITLE_SIMILARITY_MIN,
+  });
 }
 
 function replaceable(a: AskFeatures, b: AskFeatures): boolean {
@@ -208,9 +230,7 @@ export function createYouItems(tabId: string, saved: SavedAskDismissals = {}, lo
     if (identity.message !== undefined && dismissedMessages.has(identity.message)) return 0;
     let at: number | undefined;
     for (const entry of dismissals) {
-      const hit = entry.id === id || (entry.message !== undefined && identity.message !== undefined
-        ? entry.message === identity.message
-        : entry.content === identity.content);
+      const hit = entry.id === id || isSameAsk(entry, identity);
       if (hit && (at === undefined || entry.at < at)) at = entry.at;
     }
     return at;
@@ -286,9 +306,7 @@ export function createYouItems(tabId: string, saved: SavedAskDismissals = {}, lo
     const identity = identityOf(id);
     for (const saved of savedResolutions.get(identity.content) ?? []) {
       if (saved.resolution === "replied" && item.kind !== "decide") continue;
-      if (saved.identity.message === undefined || identity.message === undefined || saved.identity.message === identity.message) {
-        consider(saved.at, saved.resolution);
-      }
+      if (isSameAsk(saved.identity, identity)) consider(saved.at, saved.resolution);
     }
     return first ? { ...item, resolvedAt: first.at, resolution: first.resolution } : item;
   };
@@ -363,13 +381,13 @@ export function createYouItems(tabId: string, saved: SavedAskDismissals = {}, lo
     if (added && refresh()) notify();
   };
   const restoreApproval = (card: RestoredApprovalCard, createdAt: number): void => {
-    const id = `approval:${card.requestId}`;
+    const id = approvalItemId(card.requestId);
     const existing = items.get(id);
     if (existing !== undefined && existing.resolution !== "historical") return;
     items.set(id, {
       id, kind: card.questions ? "decide" : "approve",
-      title: card.questions?.questions.map((q) => q.question).join(" / ") ?? card.toolName,
-      options: card.questions?.questions.flatMap((q) => q.options.map((option) => ({ label: option.label, description: option.description ?? "" }))),
+      title: card.questions ? questionsTitle(card.questions) : card.toolName,
+      options: questionOptions(card.questions),
       createdAt, resolvedAt: createdAt, resolution: "historical",
       anchor: { id: youAnchor(tabId, id) },
     });
@@ -411,21 +429,21 @@ export function createYouItems(tabId: string, saved: SavedAskDismissals = {}, lo
         return;
       }
       if (ev.kind === "approval_request") {
-        const id = `approval:${ev.requestId}`;
+        const id = approvalItemId(ev.requestId);
         const existing = items.get(id);
         if (existing !== undefined && existing.resolution !== "historical") return;
         const resolvedAt = resolutions.get(ev.requestId);
         items.set(id, {
           id, kind: ev.questions ? "decide" : "approve",
-          title: ev.questions?.questions.map((q) => q.question).join(" / ") ?? ev.inputSummary ?? ev.toolName,
-          options: ev.questions?.questions.flatMap((q) => q.options.map((o) => ({ label: o.label, description: o.description ?? "" }))),
+          title: ev.questions ? questionsTitle(ev.questions) : ev.inputSummary ?? ev.toolName,
+          options: questionOptions(ev.questions),
           createdAt: ev.timestamp, anchor: { id: youAnchor(tabId, id), approvalRef: ev.requestId },
           ...(resolvedAt !== undefined ? { resolvedAt, resolution: "resolved" as const } : {}),
         });
         notify();
       } else if (ev.kind === "approval_resolved") {
         resolutions.set(ev.requestId, ev.timestamp);
-        const id = `approval:${ev.requestId}`;
+        const id = approvalItemId(ev.requestId);
         const item = items.get(id);
         if (item) items.set(id, { ...item, resolvedAt: ev.timestamp, resolution: "resolved" });
         notify();

@@ -23,7 +23,6 @@ import {
   type WebviewToHost,
 } from "./protocol";
 import {
-  errText,
   lookupSessionFile,
   persistChosenTitle,
   resolveSessionImage,
@@ -56,6 +55,10 @@ import { reorderSessionTabs, type SessionStore } from "./store-surfaces";
 import { postTodoSnapshot } from "./todo-surface";
 import { judgeTranscriptWriteLock, transcriptWriteLockedAt } from "./transcript-write-lock";
 import { enabledUnlessFalse } from "./setting-enabled";
+import { laisoraSettingOr } from "./laisora-setting";
+import { errorText } from "./error-text";
+import { IMAGE_EXTENSIONS } from "./image-extensions";
+import { trackSettled } from "./track-settled";
 
 function warnImageOpenFailed(): void {
   void vscode.window.showWarningMessage(l10n.t("LAISORA: Could not open the image."));
@@ -79,7 +82,7 @@ async function usedSessionIds(): Promise<Set<string>> {
   try {
     return new Set(await usedSessions().ids());
   } catch (error) {
-    output.appendLine(`[history] Could not read LAISORA session index: ${errText(error)}`);
+    output.appendLine(`[history] Could not read LAISORA session index: ${errorText(error)}`);
     return new Set();
   }
 }
@@ -90,19 +93,19 @@ async function foldLegacyUsedSessions(): Promise<void> {
   if (stored === undefined) return;
   const sessionIds = Object.keys(asObjectRecord(stored) ?? {}).filter(isStateFileId);
   await foldLegacyEntries(legacy, USED_SESSIONS_KEY, sessionIds, (sessionId) => usedSessions().add(sessionId), (sessionId, error) =>
-    output.appendLine(`[history] Could not move a LAISORA session index entry to its file: ${sessionId}: ${errText(error)}`),
+    output.appendLine(`[history] Could not move a LAISORA session index entry to its file: ${sessionId}: ${errorText(error)}`),
   LEGACY_USED_SESSIONS_FOLD_PARALLEL);
 }
 let usedSessionsFold: Promise<void> | undefined;
 function usedSessionsFolded(): Promise<void> {
   return usedSessionsFold ??= foldLegacyUsedSessions().catch((error) =>
-    output.appendLine(`[startup] LAISORA session index could not be moved out of globalState: ${errText(error)}`));
+    output.appendLine(`[startup] LAISORA session index could not be moved out of globalState: ${errorText(error)}`));
 }
 let handoffRegistryFold: Promise<void> | undefined;
 function handoffRegistriesFolded(): Promise<void> {
   const log = (line: string): void => output.appendLine(line);
   return handoffRegistryFold ??= foldLegacyHandoffRegistries(handoffPersist(), handoffRegistry(), log).catch((error) =>
-    log(`[startup] handoff registries could not be moved out of globalState: ${errText(error)}`));
+    log(`[startup] handoff registries could not be moved out of globalState: ${errorText(error)}`));
 }
 
 const OPEN_TABS_KEY = "history.laisoraOpenTabs";
@@ -116,11 +119,7 @@ export interface PersistedOpenTab {
 }
 
 export function restoreTabsOnStartupEnabled(): boolean {
-  try {
-    return enabledUnlessFalse(getLaisoraConfiguration().get<boolean>("restoreTabsOnStartup"));
-  } catch {
-    return true;
-  }
+  return enabledUnlessFalse(laisoraSettingOr("restoreTabsOnStartup", true));
 }
 
 function openTabEntries(): PersistedOpenTab[] {
@@ -250,7 +249,7 @@ async function sweepHandoffForks(): Promise<void> {
     );
     if (result.deleted.length + result.kept.length + result.failed.length > 0) postSessionListChanged();
   } catch (error) {
-    output.appendLine(`[startup] handoff の孤児回収に失敗: ${errText(error)}`);
+    output.appendLine(`[startup] handoff の孤児回収に失敗: ${errorText(error)}`);
   }
 }
 
@@ -335,7 +334,7 @@ function reopenHeldForkTab(held: HeldForkTab<PersistedOpenTab>, filePath: string
         failed();
       }
     }, (error) => {
-      output.appendLine(`[restore] could not reopen the tab of a finished handoff: ${tab.sessionId}: ${errText(error)}`);
+      output.appendLine(`[restore] could not reopen the tab of a finished handoff: ${tab.sessionId}: ${errorText(error)}`);
       failed();
     })
     .finally(() => reopeningForkTabs.delete(tab.sessionId));
@@ -637,13 +636,13 @@ async function listPastSessions(
         }
       } catch (err) {
         degradation.unreadableProjects++;
-        output.appendLine(`[history] プロジェクトを読めません: ${dir} — ${errText(err)}`);
+        output.appendLine(`[history] プロジェクトを読めません: ${dir} — ${errorText(err)}`);
       }
     }
   } catch (err) {
     if ((err as { code?: unknown }).code !== "ENOENT") {
       degradation.rootFailed = true;
-      output.appendLine(`[history] 保存先を読めません: ${root} — ${errText(err)}`);
+      output.appendLine(`[history] 保存先を読めません: ${root} — ${errorText(err)}`);
     }
     emit([], true, degraded());
     return;
@@ -653,8 +652,10 @@ async function listPastSessions(
   }
   const scanDoneT = Date.now();
   const forkHidden = continuation ? undefined : await hiddenHandoffForks();
+  const excludedAsHidden = (c: SessionCandidate): boolean =>
+    options.showHidden !== true && hidden.has(c.sessionId);
   const candidates = continuation ? entries : rankSessionCandidates(entries).filter(c =>
-    (options.showHidden === true || !hidden.has(c.sessionId)) && !forkHidden?.(c.sessionId));
+    !excludedAsHidden(c) && !forkHidden?.(c.sessionId));
   const token = continuation?.token ?? requestId;
   const known = await usedSessionIds();
   const knownIds = continuation?.knownIds ?? known;
@@ -696,14 +697,14 @@ async function listPastSessions(
     candidates.slice(offset),
     pathBySessionId,
     async (c) => {
-      if (options.showHidden !== true && hidden.has(c.sessionId)) return undefined;
+      if (excludedAsHidden(c)) return undefined;
       if (!await matchesSource(c)) return undefined;
       const first = ++resolveStarts === 1;
       const t = Date.now();
       const info = await sessionInfoOf(c.sessionId, (err) => {
         degradation.resolveFailed++;
         if (degradation.resolveFailed === 1) {
-          output.appendLine(`[history] 要約を解決できません: ${c.sessionId} — ${errText(err)}`);
+          output.appendLine(`[history] 要約を解決できません: ${c.sessionId} — ${errorText(err)}`);
         }
       });
       resolveMs += Date.now() - t;
@@ -738,7 +739,7 @@ async function listPastSessions(
   let more = false;
   for (let i = nextIndex === undefined ? candidates.length : offset + nextIndex; i < candidates.length && !more; i += SESSION_RESOLVE_BATCH) {
     const found = await Promise.all(candidates.slice(i, i + SESSION_RESOLVE_BATCH).map(c =>
-      options.showHidden !== true && hidden.has(c.sessionId) ? false : matchesSource(c)));
+      excludedAsHidden(c) ? false : matchesSource(c)));
     more = found.includes(true);
   }
   const lastEmitT = Date.now();
@@ -756,9 +757,7 @@ async function listPastSessions(
 const renameQueues = new Map<string, Promise<void>>();
 function queueRename<T>(sessionId: string, run: () => Promise<T>): Promise<T> {
   const result = (renameQueues.get(sessionId) ?? Promise.resolve()).then(run);
-  const tail = result.then(() => undefined, () => undefined);
-  renameQueues.set(sessionId, tail);
-  void tail.then(() => { if (renameQueues.get(sessionId) === tail) renameQueues.delete(sessionId); });
+  trackSettled(renameQueues, sessionId, result);
   return result;
 }
 
@@ -771,29 +770,34 @@ function liveTitleCli(s: Session, ref: { sessionId: string } | null): ClaudeConv
   return ref === null || cliSessionId === undefined || cliSessionId === ref.sessionId ? conversation : null;
 }
 
+async function tryPersistHeldTitle(
+  s: Session,
+  cli: ClaudeConversation | null,
+  ref: { sessionId: string; file: string } | null,
+  title: string
+): Promise<"cli" | "file" | "pending"> {
+  try {
+    return await persistChosenTitle(cli, ref, title);
+  } catch (error) {
+    output.appendLine(`[${s.title}] Could not save the name: ${errorText(error)}`);
+    return "pending";
+  }
+}
+
 export function writeHeldChosenTitle(s: Session): Promise<void> {
   const pending = s.unpersistedChosenTitle;
   if (pending === null || s.transcriptWriteLocked) return Promise.resolve();
   const ref = sessionTranscriptRef(s);
   s.unpersistedChosenTitle = null;
   if (ref === null) return Promise.resolve();
-  return persistChosenTitle(null, ref, pending.title).then(
-    () => undefined,
-    (error) => output.appendLine(`[${s.title}] Could not save the name: ${errText(error)}`)
-  );
+  return tryPersistHeldTitle(s, null, ref, pending.title).then(() => undefined);
 }
 
 export async function flushChosenTitle(s: Session): Promise<void> {
   const pending = s.unpersistedChosenTitle;
   if (pending === null || s.transcriptWriteLocked) return;
   const ref = sessionTranscriptRef(s);
-  let outcome: "cli" | "file" | "pending";
-  try {
-    outcome = await persistChosenTitle(liveTitleCli(s, ref), ref, pending.title);
-  } catch (error) {
-    output.appendLine(`[${s.title}] Could not save the name: ${errText(error)}`);
-    outcome = "pending";
-  }
+  const outcome = await tryPersistHeldTitle(s, liveTitleCli(s, ref), ref, pending.title);
   if (s.unpersistedChosenTitle !== pending) return;
   if (outcome !== "pending") {
     s.unpersistedChosenTitle = null;
@@ -832,6 +836,10 @@ function renameTargetIsCurrent(s: Session, target: RenameTarget): boolean {
   return ref !== null && ref.sessionId === target.ref.sessionId && ref.file === target.ref.file;
 }
 
+function postSessionRenamed(st: SessionStore, sessionId: string, title: string, requestId: string | undefined): void {
+  st.post({ type: "sessionRenamed", sessionId, title: displayTitleFromSummary(title, sessionId), ...(requestId !== undefined ? { requestId } : {}) });
+}
+
 async function renameOpenSession(
   st: SessionStore,
   s: Session,
@@ -862,13 +870,12 @@ async function renameOpenSession(
       return refuse(l10n.t("/rename: Could not write to the session file ({0})", String(error)));
     }
   }
-  const shown = displayTitleFromSummary(title, ref.sessionId);
   if (!s.closed && s.logicalGeneration === generation) {
     applyCustomTitle(st, s, ref.sessionId, title);
     if (outcome === "pending") s.unpersistedChosenTitle = { title, failedAttempts: starting === null ? 1 : 0 };
   }
   if (starting !== null) void starting.then(() => flushChosenTitle(s));
-  st.post({ type: "sessionRenamed", sessionId: ref.sessionId, title: shown, ...(requestId !== undefined ? { requestId } : {}) });
+  postSessionRenamed(st, ref.sessionId, title, requestId);
   return { title };
 }
 
@@ -897,11 +904,11 @@ async function renameListedSession(st: SessionStore, msg: Extract<WebviewToHost,
   try {
     await persistChosenTitle(null, { sessionId: msg.sessionId, file: msg.filePath }, title);
   } catch (error) {
-    output.appendLine(`[history] Could not save the name: ${msg.sessionId} — ${errText(error)}`);
-    fail(l10n.t("Could not save the name ({0})", errText(error)));
+    output.appendLine(`[history] Could not save the name: ${msg.sessionId} — ${errorText(error)}`);
+    fail(l10n.t("Could not save the name ({0})", errorText(error)));
     return;
   }
-  st.post({ type: "sessionRenamed", sessionId: msg.sessionId, title: displayTitleFromSummary(title, msg.sessionId), ...reply });
+  postSessionRenamed(st, msg.sessionId, title, msg.requestId);
 }
 
 export async function handleSessionFileMessage(
@@ -925,12 +932,12 @@ export async function handleSessionFileMessage(
       try {
         await updateHiddenSessions(msg.sessionId, msg.hidden);
       } catch (error) {
-        output.appendLine(`[history] Could not save the hidden sessions: ${msg.sessionId} — ${errText(error)}`);
+        output.appendLine(`[history] Could not save the hidden sessions: ${msg.sessionId} — ${errorText(error)}`);
         st.post({
           type: "sessionListActionFailed",
           sessionId: msg.sessionId,
           action: msg.hidden ? "hide" : "unhide",
-          reason: l10n.t("Could not save the hidden sessions ({0})", errText(error)),
+          reason: l10n.t("Could not save the hidden sessions ({0})", errorText(error)),
         });
         break;
       }
@@ -1020,13 +1027,7 @@ export async function handleSessionFileMessage(
           warnImageOpenFailed();
           break;
         }
-        const extMap: Record<ImageAttachment["mediaType"], string> = {
-          "image/png": "png",
-          "image/jpeg": "jpg",
-          "image/gif": "gif",
-          "image/webp": "webp",
-        };
-        const ext = extMap[imageBytes.mediaType] || "png";
+        const ext = IMAGE_EXTENSIONS[imageBytes.mediaType] || "png";
         const imagesDir = vscode.Uri.joinPath(extensionContext.globalStorageUri, "images");
         await vscode.workspace.fs.createDirectory(imagesDir);
         const fileUri = vscode.Uri.joinPath(imagesDir, `${fileKey}.${ext}`);

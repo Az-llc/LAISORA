@@ -11,9 +11,22 @@ export type LaisoraInput =
   | { readonly kind: "handoffContinue"; readonly closingSummary: boolean }
   | { readonly kind: "waitNotifyCarry" };
 
-const LAISORA_INPUT_HEAD = /^\[LAISORA:(resume|todo|todoFromReply|improvement|migrationImport|handoffContinue|waitNotifyCarry)\](?: ([^\n]*))?\n/;
 const TODO_FROM_REPLY_START = "start";
 const HANDOFF_CONTINUE_SUMMARY = "summary";
+
+type LaisoraInputKind = LaisoraInput["kind"];
+
+const LAISORA_INPUT_PARSERS: { readonly [K in LaisoraInputKind]: (label: string | undefined) => Extract<LaisoraInput, { kind: K }> } = {
+  resume: () => ({ kind: "resume" }),
+  todo: (label) => ({ kind: "todo", title: label ?? "" }),
+  todoFromReply: (label) => ({ kind: "todoFromReply", start: label === TODO_FROM_REPLY_START }),
+  improvement: () => ({ kind: "improvement" }),
+  migrationImport: () => ({ kind: "migrationImport" }),
+  handoffContinue: (label) => ({ kind: "handoffContinue", closingSummary: label === HANDOFF_CONTINUE_SUMMARY }),
+  waitNotifyCarry: () => ({ kind: "waitNotifyCarry" }),
+};
+
+const LAISORA_INPUT_HEAD = new RegExp(`^\\[LAISORA:(${Object.keys(LAISORA_INPUT_PARSERS).join("|")})\\](?: ([^\\n]*))?\\n`);
 
 function laisoraInputLabel(input: LaisoraInput): string {
   if (input.kind === "todo") return ` ${input.title.replace(/\s+/g, " ").trim()}`;
@@ -30,13 +43,7 @@ export function parseLaisoraInput(recorded: string): { input: LaisoraInput; text
   const trimmed = recorded.trimStart();
   const head = LAISORA_INPUT_HEAD.exec(trimmed);
   if (!head) return undefined;
-  const input: LaisoraInput = head[1] === "todo" ? { kind: "todo", title: head[2] ?? "" }
-    : head[1] === "todoFromReply" ? { kind: "todoFromReply", start: head[2] === TODO_FROM_REPLY_START }
-    : head[1] === "improvement" ? { kind: "improvement" }
-    : head[1] === "migrationImport" ? { kind: "migrationImport" }
-    : head[1] === "handoffContinue" ? { kind: "handoffContinue", closingSummary: head[2] === HANDOFF_CONTINUE_SUMMARY }
-    : head[1] === "waitNotifyCarry" ? { kind: "waitNotifyCarry" }
-    : { kind: "resume" };
+  const input = LAISORA_INPUT_PARSERS[head[1] as LaisoraInputKind](head[2]);
   return { input, text: trimmed.slice(head[0].length) };
 }
 

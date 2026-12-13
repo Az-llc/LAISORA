@@ -132,6 +132,8 @@ export function derivePlanView(model: WorkModelPayload | undefined, orchestratio
   view.completed = view.steps.filter(planStepDone).length;
   view.claude = context?.tokens ?? null;
   const seen = new Set<string>();
+  const stepLanes = (stepKey: string | null | undefined): PlanLane[] | undefined =>
+    stepKey == null ? undefined : view.steps.find(value => value.key === stepKey)?.lanes;
   const inWindow = (lane: PlanLane): boolean =>
     (lane.status === "running" || context !== undefined && (lane.start === null || lane.start >= unit.start)) &&
     (lane.start === null || lane.start <= Math.max(unit.end, nowMs));
@@ -140,7 +142,7 @@ export function derivePlanView(model: WorkModelPayload | undefined, orchestratio
     seen.add(lane.id);
     const stepKey = (owner.toolUseId === undefined ? undefined : byToolUseId.get(owner.toolUseId))
       ?? (owner.agentId === undefined ? undefined : byAgentId.get(owner.agentId));
-    const lanes = (stepKey == null ? undefined : view.steps.find(value => value.key === stepKey))?.lanes;
+    const lanes = stepLanes(stepKey);
     if (lanes === undefined && owner.toolUseId !== undefined && shownEarlier.has(owner.toolUseId)) return undefined;
     (lanes ?? view.now).push(lane);
     return lanes ?? view.now;
@@ -171,7 +173,7 @@ export function derivePlanView(model: WorkModelPayload | undefined, orchestratio
         if (own === undefined ? elsewhere : !own.has(at)) return;
         const ownResume = own?.get(at);
         const ownKey = ownResume?.stepKey;
-        const lanes = own === undefined ? placed : ownKey == null ? undefined : view.steps.find(value => value.key === ownKey)?.lanes;
+        const lanes = own === undefined ? placed : stepLanes(ownKey);
         const id = `${lane.id}:resume:${at}`;
         const end = segmentEnd(agent.agentId, position);
         const until = end.status === "running" ? runningUntil : end.endedAt;
@@ -197,7 +199,7 @@ export function derivePlanView(model: WorkModelPayload | undefined, orchestratio
     if (seen.has(id)) continue;
     seen.add(id);
     if (run.toolUseId !== undefined) externalIds.add(run.toolUseId);
-    const lanes = (run.stepKey === null ? undefined : view.steps.find(value => value.key === run.stepKey))?.lanes ?? view.now;
+    const lanes = stepLanes(run.stepKey) ?? view.now;
     lanes.push({ id, agent: run.role, title: run.title, start: run.startedAt,
       elapsed: run.running && run.startedAt !== null ? Math.max(0, unitUntil - run.startedAt) : run.durationMs,
       status: externalRunEndStatus(run),

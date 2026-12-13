@@ -1,10 +1,13 @@
-import { ASSIGNMENT_RE, POWERSHELL_ASSIGNMENT_RE, withDollars, programName, segmentProgram, isFdDuplication, shellSyntax, runsShellCommand, toolDialect, unescapeSequences, hashtableStatements, stringLiteral, MAX_SCRIPT_NESTING, QUERY_OPTIONS, type ScanBudget, type ShellDialect, type ShellSegment, type ShellSubshell, type ShellSyntax } from "./shell-tools";
+import { ASSIGNMENT_RE, POWERSHELL_ASSIGNMENT_RE, withDollars, programName, segmentProgram, isFdDuplication, shellSyntax, runsShellCommand, toolDialect, unescapeSequences, hashtableStatements, stringLiteral, MAX_SCRIPT_NESTING, QUERY_OPTIONS, FIND_EXEC_ACTIONS, type ScanBudget, type ShellDialect, type ShellSegment, type ShellSubshell, type ShellSyntax } from "./shell-tools";
 import { CLAUDE_EFFORTS, CODEX_EFFORTS, AGY_EFFORTS } from "./orchestration-executors";
 import { resolve, relative as relativePath, isAbsolute, join, basename, dirname, win32, posix } from "node:path";
 import fs, { readdirSync, statSync, readFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { execFileSync, spawnSync, type ExecFileSyncOptionsWithStringEncoding } from "node:child_process";
-import { realPathOrNearestSync, resolveNearestRealPathSync, expandHomePath } from "./path-containment";
+import { realPathOrNearestSync, resolveNearestRealPathSync, expandHomePath, windowsProgramFilesDir, GIT_BASH_DRIVE_RE } from "./path-containment";
+import { claudeUserSettingsFile } from "./claude-env";
+import { isAbsentPathError } from "./transient-fs";
+import { CLAUDE_MODEL_FAMILIES } from "./model-display-name";
 
 export type ProtectedKind = "memory" | "CLAUDE.md" | "AGENTS.md" | "rules";
 export type GuardReason = "cooccurrence" | "model-name" | "shell" | "edit-not-applied";
@@ -62,14 +65,13 @@ export const PLACEMENT_GUARD_REFUSAL = `${PLACEMENT_GUARD_REASON_PREFIX} this wr
 
 export const PLACEMENT_EFFORT_WORDS: readonly string[] = Object.freeze([...new Set<string>([...CLAUDE_EFFORTS, ...CODEX_EFFORTS, ...AGY_EFFORTS])]);
 const STRENGTH_CLAIM_RE = /得意|苦手|(?<![A-Za-z0-9_])(?:good|better|best|bad|worse|worst|strong|weak) at(?![A-Za-z0-9_])/i;
-const CLAUDE_ALIASES = ["opus", "sonnet", "haiku", "fable"];
 const PRODUCT_TERMS_RE = /(?<![A-Za-z0-9_])(?:claude\s+code|claude(?:\.local)?\.md)(?![A-Za-z0-9_])/gi;
-const BARE_ALIAS_RE = new RegExp(`(?<![A-Za-z0-9_-])(?:${CLAUDE_ALIASES.join("|")})(?![A-Za-z0-9_-]|\\s?\\d)`, "gi");
-const CAPITALISED_ALIAS_RE = new RegExp(`(?<![A-Za-z0-9_-])(?:${CLAUDE_ALIASES.map(alias => alias[0].toUpperCase() + alias.slice(1)).join("|")})(?![A-Za-z0-9_-])`, "g");
+const BARE_ALIAS_RE = new RegExp(`(?<![A-Za-z0-9_-])(?:${CLAUDE_MODEL_FAMILIES.join("|")})(?![A-Za-z0-9_-]|\\s?\\d)`, "gi");
+const CAPITALISED_ALIAS_RE = new RegExp(`(?<![A-Za-z0-9_-])(?:${CLAUDE_MODEL_FAMILIES.map(alias => alias[0].toUpperCase() + alias.slice(1)).join("|")})(?![A-Za-z0-9_-])`, "g");
 const MODEL_WORD_RE = /(?<![A-Za-z])models?(?![A-Za-z])|モデル/i;
 const MODEL_NAME_PATTERNS: readonly RegExp[] = [
-  new RegExp(`(?<![A-Za-z0-9_])(?:${CLAUDE_ALIASES.join("|")})(?![A-Za-z0-9_])`, "i"),
-  /(?<![A-Za-z0-9_])(?:claude|opus|sonnet|haiku|fable|gemini|gpt)[- ]?\d+(?:\.\d+)*/i,
+  new RegExp(`(?<![A-Za-z0-9_])(?:${CLAUDE_MODEL_FAMILIES.join("|")})(?![A-Za-z0-9_])`, "i"),
+  new RegExp(`(?<![A-Za-z0-9_])(?:claude|${CLAUDE_MODEL_FAMILIES.join("|")}|gemini|gpt)[- ]?\\d+(?:\\.\\d+)*`, "i"),
   /(?<![A-Za-z0-9_])claude-[a-z]+-\d/i,
 ];
 
@@ -79,7 +81,6 @@ export interface PlacementVocabulary {
   readonly listedModelIds: readonly string[];
 }
 
-const ABSENT_PATH_CODES: readonly string[] = ["ENOENT", "ENOTDIR"];
 const escape = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const WORD_BEFORE = "A-Za-z0-9_";
 const PATH_SEGMENT_BEFORE = "./\\\\";
@@ -194,14 +195,14 @@ function gitBashRoot(): string {
     let execPath = "";
     try { execPath = execFileSync("git", ["--exec-path"], { ...GIT_READ_OPTIONS, env: gitInertEnv() }); } catch { execPath = ""; }
     const probed = gitRootFromExecPath(execPath);
-    gitBashRootPath = { path: probed ?? join(process.env.ProgramFiles ?? "C:\\Program Files", "Git"), probed: probed !== undefined, at: Date.now() };
+    gitBashRootPath = { path: probed ?? join(windowsProgramFilesDir(), "Git"), probed: probed !== undefined, at: Date.now() };
   }
   return gitBashRootPath.path;
 }
 
 function gitBashAbsolute(path: string): string {
   const normalized = posix.normalize(path.replace(/\\/g, "/"));
-  const temporary = /^\/tmp(?=\/|$)/.exec(normalized), drive = /^\/([A-Za-z])(?=\/|$)/.exec(normalized);
+  const temporary = /^\/tmp(?=\/|$)/.exec(normalized), drive = GIT_BASH_DRIVE_RE.exec(normalized);
   if (temporary) return tmpdir() + normalized.slice(4);
   if (drive) return `${drive[1]}:/${normalized.slice(3)}`;
   return join(gitBashRoot(), normalized);
@@ -236,7 +237,7 @@ function canonicalPlacement(value: string, cwd = process.cwd(), gitBash = false)
 
 function absentPath(path: string): boolean {
   try { statSync(path); return false; }
-  catch (error) { return ABSENT_PATH_CODES.includes((error as NodeJS.ErrnoException).code ?? ""); }
+  catch (error) { return isAbsentPathError(error); }
 }
 
 export function controlFileContext(configDir: string) {
@@ -248,10 +249,10 @@ export function controlFileContext(configDir: string) {
     else if (canonical) roots.push({ requested: path, path: normalizedPath(canonical, process.platform).replace(/\/$/, ""), kind, directory, present: !absentPath(path) });
   };
   try { for (const project of readdirSync(join(configDir, "projects"))) add(join(configDir, "projects", project, "memory"), "memory"); }
-  catch (error) { unknown = !ABSENT_PATH_CODES.includes((error as NodeJS.ErrnoException).code ?? ""); }
+  catch (error) { unknown = !isAbsentPathError(error); }
   add(join(configDir, "rules"), "rules");
   add(join(configDir, "hooks"), "control");
-  add(join(configDir, "settings.json"), "control", false);
+  add(claudeUserSettingsFile(configDir), "control", false);
   return { roots, unknown };
 }
 type ControlFileContext = ReturnType<typeof controlFileContext>;
@@ -289,7 +290,7 @@ export function protectedDestination(filePath: string, configDir: string, platfo
   try {
     for (const project of readdirSync(join(configDir, "projects"))) roots.push({ path: join(configDir, "projects", project, "memory"), kind: "memory" });
   } catch (error) {
-    memoryRootsUnknown = !ABSENT_PATH_CODES.includes((error as NodeJS.ErrnoException).code ?? "");
+    memoryRootsUnknown = !isAbsentPathError(error);
   }
   roots.push({ path: join(configDir, "rules"), kind: "rules" });
   const target = normalizedPath(canonical, platform);
@@ -335,7 +336,7 @@ export function isControlFile(filePath: string, configDir: string, platform: Nod
   if (classify(canonical)) return true;
   const target = normalizedPath(canonical, platform);
   if (context) return context.unknown || context.roots.some(root => target === root.path || root.directory && target.startsWith(root.path + "/"));
-  for (const [path, directory] of [[join(configDir, "settings.json"), false], [join(configDir, "hooks"), true]] as const) {
+  for (const [path, directory] of [[claudeUserSettingsFile(configDir), false], [join(configDir, "hooks"), true]] as const) {
     const real = canonicalPlacement(path);
     if (real === UNREADABLE_REAL_PATH) return true;
     if (!real) continue;
@@ -373,6 +374,13 @@ function writtenContent(tool: string, input: unknown, current: string | undefine
   if (!edits) return undefined;
   const after = applyEdits(current, edits);
   return after === undefined ? { unapplied: true } : { after };
+}
+
+function protectedWrite(input: unknown, configDir: string, platform: NodeJS.Platform): { filePath: string; destination: ProtectedKind } | undefined {
+  const filePath = inputRecord(input).file_path;
+  if (typeof filePath !== "string") return undefined;
+  const destination = protectedDestination(filePath, configDir, platform);
+  return destination === undefined ? undefined : { filePath, destination };
 }
 
 export type MemoryActor = "conductor" | "delegate";
@@ -418,9 +426,9 @@ function readMemoryFile(path: string): string | undefined {
 
 export function judgeMemoryWrite(tool: string, input: unknown, current: string | undefined, actor: MemoryActor, memoryTypes: readonly string[], configDir: string,
   platform: NodeJS.Platform = process.platform, readFile: (path: string) => string | undefined = readMemoryFile): MemoryDecision {
-  const filePath = inputRecord(input).file_path;
-  if (typeof filePath !== "string" || protectedDestination(filePath, configDir, platform) !== "memory") return { blocked: false, reasons: [], blockedLines: [] };
-  const destination = "memory";
+  const write = protectedWrite(input, configDir, platform);
+  if (write?.destination !== "memory") return { blocked: false, reasons: [], blockedLines: [] };
+  const { filePath, destination } = write;
   if (actor === "delegate") return { destination, blocked: true, reasons: ["delegate"], blockedLines: [] };
   const content = writtenContent(tool, input, current);
   if (content && "unapplied" in content) return { destination, blocked: true, reasons: ["edit-not-applied"], blockedLines: [] };
@@ -472,9 +480,9 @@ export function memoryGuardReason(decision: MemoryDecision, placement: Placement
 
 export function judgeFileWrite(tool: string, input: unknown, current: string | undefined, vocabulary: CompiledVocabulary | undefined, configDir: string,
   platform: NodeJS.Platform = process.platform): GuardDecision {
-  const filePath = inputRecord(input).file_path;
-  const destination = typeof filePath === "string" ? protectedDestination(filePath, configDir, platform) : undefined;
-  if (destination === undefined) return { blocked: false, reasons: [], examinedLines: 0, blockedLines: [] };
+  const write = protectedWrite(input, configDir, platform);
+  if (write === undefined) return { blocked: false, reasons: [], examinedLines: 0, blockedLines: [] };
+  const { destination } = write;
   const content = writtenContent(tool, input, current);
   if (content && "unapplied" in content) return { destination, blocked: true, reasons: ["edit-not-applied"], examinedLines: 0, blockedLines: [] };
   if (content === undefined || !vocabulary) return { destination, blocked: false, reasons: [], examinedLines: 0, blockedLines: [] };
@@ -529,6 +537,7 @@ function commandName(word: string, dialect: ShellDialect, scope?: ShellScope): s
 }
 const COPY_PROGRAMS = new Set(["cp", "mv", "ln", "copy", "move"]);
 const COPY_CMDLETS = new Set(["copy-item", "move-item"]);
+const MOVE_COMMANDS: ReadonlySet<string> = new Set(["move-item", "mv", "move"]);
 const GIT_VALUE_OPTIONS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env"]);
 const POWERSHELL_PROGRAMS: ReadonlySet<string> = new Set(["pwsh", "powershell"]);
 const INLINE_RUNNERS = new Set(["python", "python3", "node", ...POWERSHELL_PROGRAMS]);
@@ -549,7 +558,10 @@ const NODE_SCRIPT_FILE = /\.[cm]?[jt]sx?$/i;
 export function optionValueUnknown(program: string, option: string): boolean {
   return program === "node" && option.startsWith("-") && !option.includes("=") && !option.startsWith("--no-") && !INLINE_VALUE_OPTIONS.has(option);
 }
-const POWERSHELL_COMMON_VALUES = ["erroraction", "warningaction", "informationaction", "errorvariable", "warningvariable", "informationvariable", "outvariable", "outbuffer", "pipelinevariable"];
+const POWERSHELL_VARIABLE_PARAMETERS: Readonly<Record<string, string>> = {
+  ev: "errorvariable", wv: "warningvariable", iv: "informationvariable", ov: "outvariable", pv: "pipelinevariable",
+};
+const POWERSHELL_COMMON_VALUES = ["erroraction", "warningaction", "informationaction", "outbuffer", ...Object.values(POWERSHELL_VARIABLE_PARAMETERS)];
 const POWERSHELL_PROVIDER_VALUES = ["path", "literalpath", "filter", "include", "exclude", "credential"];
 const POWERSHELL_WRITE_SWITCHES = ["force", "whatif", "confirm", "usetransaction"];
 const ANY_CMDLET = "*", EXPORT_CMDLET = "export-*";
@@ -573,8 +585,8 @@ const POWERSHELL_PARAMETERS: Record<string, { values: readonly string[]; switche
 };
 const POWERSHELL_PARAMETER_ALIASES: Record<string, string> = {
   pspath: "literalpath", nooverwrite: "noclobber", type: "itemtype", target: "value", vb: "verbose", db: "debug",
-  ea: "erroraction", wa: "warningaction", infa: "informationaction", ev: "errorvariable", wv: "warningvariable",
-  iv: "informationvariable", ov: "outvariable", ob: "outbuffer", pv: "pipelinevariable", wi: "whatif", cf: "confirm", usetx: "usetransaction",
+  ea: "erroraction", wa: "warningaction", infa: "informationaction", ...POWERSHELL_VARIABLE_PARAMETERS,
+  ob: "outbuffer", wi: "whatif", cf: "confirm", usetx: "usetransaction",
 };
 
 function powershellArguments(program: string, args: readonly string[]) {
@@ -693,7 +705,7 @@ function executablePositions(script: string, language: ScriptLanguage): (positio
   };
 }
 
-const CONTROL_SCAN_LIMIT = 20_000;
+export const CONTROL_SCAN_LIMIT = 20_000;
 
 function stdinBodies(segment: ShellSegment): { body: string; expands: boolean }[] {
   if (segment.heredocs.length) return segment.heredocs.map(doc => ({ body: doc.body, expands: !doc.literal }));
@@ -712,7 +724,7 @@ function containsControlLocation(path: string, configDir: string): FolderControl
   if (canonical === UNREADABLE_REAL_PATH) return { kind: "folder-unreadable", path: "." };
   if (!canonical) return undefined;
   try { if (!statSync(canonical).isDirectory()) return undefined; }
-  catch (error) { return ABSENT_PATH_CODES.includes((error as NodeJS.ErrnoException).code ?? "") ? undefined : { kind: "folder-unreadable", path: "." }; }
+  catch (error) { return isAbsentPathError(error) ? undefined : { kind: "folder-unreadable", path: "." }; }
   if (normalizedPath(path, process.platform).replace(/\/$/, "").split("/").pop() === ".claude") return { kind: "folder-control-dir", path: "." };
   const context = controlFileContext(configDir);
   if (context.unknown) return { kind: "folder-unknown", path: "." };
@@ -782,7 +794,7 @@ function expandedCopySources(sources: readonly string[], cwd: string): string[] 
       if (typeof fs.globSync === "function") return fs.globSync(pattern, { cwd });
       const parent = dirname(pattern), name = basename(pattern);
       try { return readdirSync(resolve(cwd, parent)).filter(entry => globCouldMatch(name, entry, process.platform)).map(entry => join(parent, entry)); }
-      catch (error) { if (ABSENT_PATH_CODES.includes((error as NodeJS.ErrnoException).code ?? "")) return []; throw error; }
+      catch (error) { if (isAbsentPathError(error)) return []; throw error; }
     });
   } catch { return undefined; }
 }
@@ -818,7 +830,7 @@ function recursiveCopyControls(source: string, destination: string, configDir: s
       if (item.ancestors.has(canonical)) return true;
       const ancestors = new Set([...item.ancestors, canonical]);
       for (const entry of readdirSync(canonical)) pending.push({ source: join(canonical, entry), destination: join(item.destination, entry), ancestors });
-    } catch (error) { if (!ABSENT_PATH_CODES.includes((error as NodeJS.ErrnoException).code ?? "")) return true; }
+    } catch (error) { if (!isAbsentPathError(error)) return true; }
   }
   return false;
 }
@@ -856,17 +868,31 @@ function repositoryGitEnv(cwd: string, cache: GitCache): NodeJS.ProcessEnv {
   return env;
 }
 
+export const GIT_COMMON_DIR_ARGS: readonly string[] = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
+
 function gitReader(cwd: string, cache: GitCache): (args: string[]) => string {
   return args => execFileSync("git", args.map(fileSystemWord), { ...GIT_READ_OPTIONS, cwd, env: repositoryGitEnv(cwd, cache) });
 }
 
-function gitControlPaths(cwd: string, paths: readonly string[], configDir: string, cache: GitCache, target?: string, stash = false): ControlRefusal | false {
-  const key = JSON.stringify([cwd, paths, target, stash]);
+function cachedGitRefusal(cache: GitCache, key: string, configDir: string, repositoryRequired: boolean, list: () => { base: string; files: readonly string[] }): ControlRefusal | false {
   const cached = cache.get(key);
   if (cached !== undefined) return cached;
-  const read = gitReader(cwd, cache);
   let blocked: ControlRefusal | false;
   try {
+    const { base, files } = list();
+    const file = files.find(file => isControlPath(resolve(base, file), configDir));
+    blocked = file === undefined ? false : { kind: "git-control-paths", file };
+  } catch (error) {
+    blocked = repositoryRequired || !/not a git repository/i.test(String((error as { stderr?: unknown }).stderr ?? "")) ? { kind: "git-unlisted" } : false;
+  }
+  cache.set(key, blocked);
+  return blocked;
+}
+
+function gitControlPaths(cwd: string, paths: readonly string[], configDir: string, cache: GitCache, target?: string, stash = false): ControlRefusal | false {
+  const key = JSON.stringify([cwd, paths, target, stash]);
+  return cachedGitRefusal(cache, key, configDir, stash || target !== undefined, () => {
+    const read = gitReader(cwd, cache);
     const tree = read(["rev-parse", "--show-toplevel"]).trim();
     const specs = paths.length ? [...paths] : CONTROL_PATHSPECS;
     const status = !stash && (target === undefined || read(["rev-parse", "--verify", "--end-of-options", target + "^{commit}"]).trim() === read(["rev-parse", "--verify", "HEAD"]).trim());
@@ -888,28 +914,15 @@ function gitControlPaths(cwd: string, paths: readonly string[], configDir: strin
       const gitlink = GIT_GITLINK_ENTRY.exec(entry);
       if (gitlink) files.push(gitlink[1]);
     }
-    const file = files.find(file => isControlPath(resolve(tree, file), configDir));
-    blocked = file === undefined ? false : { kind: "git-control-paths", file };
-  } catch (error) {
-    blocked = stash || target !== undefined || !/not a git repository/i.test(String((error as { stderr?: unknown }).stderr ?? "")) ? { kind: "git-unlisted" } : false;
-  }
-  cache.set(key, blocked);
-  return blocked;
+    return { base: tree, files };
+  });
 }
 
 function gitListedControls(cwd: string, paths: readonly string[], configDir: string, cache: GitCache, options: readonly string[] = []): ControlRefusal | false {
   const args = ["ls-files", "-z", ...options, "--", ...paths];
   const key = JSON.stringify([cwd, args]);
-  const cached = cache.get(key);
-  if (cached !== undefined) return cached;
-  let blocked: ControlRefusal | false;
-  try {
-    const listed = gitReader(cwd, cache)(args);
-    const file = listed.split("\0").filter(Boolean).find(file => !file.endsWith("/") && isControlPath(resolve(cwd, file), configDir));
-    blocked = file === undefined ? false : { kind: "git-control-paths", file };
-  } catch (error) { blocked = /not a git repository/i.test(String((error as { stderr?: unknown }).stderr ?? "")) ? false : { kind: "git-unlisted" }; }
-  cache.set(key, blocked);
-  return blocked;
+  return cachedGitRefusal(cache, key, configDir, false, () =>
+    ({ base: cwd, files: gitReader(cwd, cache)(args).split("\0").filter(file => file && !file.endsWith("/")) }));
 }
 
 const GIT_READ_ONLY = new Set(["status", "diff", "log", "show", "rev-parse", "ls-files", "ls-tree", "cat-file", "grep", "blame", "describe", "shortlog", "rev-list", "whatchanged", "version", "help"]);
@@ -919,7 +932,8 @@ const STASH_ROUND_TRIP_ACTIONS = new Set(["push", "save", "pop", "apply", "list"
 const SCRIPT_SHELLS = new Set(["bash", "sh", "zsh", "dash", "ksh", "fish"]);
 const STDIN_SHELLS = new Set([...SCRIPT_SHELLS, "cmd", ...POWERSHELL_PROGRAMS]);
 const POWERSHELL_SCRIPT_RUNNERS = new Set(["invoke-expression"]);
-const SCRIPT_RUNNERS = new Set([...POWERSHELL_SCRIPT_RUNNERS, "eval", "trap"]);
+const POSIX_SCRIPT_RUNNERS = new Set(["eval", "trap"]);
+const SCRIPT_RUNNERS = new Set([...POWERSHELL_SCRIPT_RUNNERS, ...POSIX_SCRIPT_RUNNERS]);
 const OPAQUE_RUNNERS = new Set([...STDIN_SHELLS, ...SCRIPT_RUNNERS, "source", ".", "xargs", "parallel", "find",
   "alias", "function", "start-process"]);
 const SHELL_SCRIPT_VALUE_OPTIONS = new Set(["--rcfile", "--init-file"]);
@@ -978,7 +992,6 @@ function segmentText(segment: ShellSegment): string {
   return [...segment.words, ...segment.substitutions, ...segment.blocks.map(block => block.body), ...segment.heredocs.map(doc => doc.body)].join(" ");
 }
 
-const FIND_EXEC_ACTIONS = new Set(["-exec", "-execdir", "-ok", "-okdir"]);
 const ARGUMENT_RUNNERS = new Set(["xargs", "find"]);
 
 function posixQuoted(word: string): string {
@@ -1078,6 +1091,12 @@ function findClose(tokens: readonly string[], open: number): number {
   return tokens.length;
 }
 
+function findExecEnd(tokens: readonly string[], action: number): number {
+  let i = action;
+  while (i < tokens.length && tokens[i] !== ";" && tokens[i] !== "+") i++;
+  return i;
+}
+
 function findConjunction(tokens: readonly string[]): FindBranches & { readonly pruned: boolean } {
   const factors: (FindMatch | undefined)[] = [];
   let action = false, pruned = false, negate = false, empty = false, directories = false;
@@ -1093,7 +1112,7 @@ function findConjunction(tokens: readonly string[]): FindBranches & { readonly p
     }
     if (FIND_EXEC_ACTIONS.has(token)) {
       action = true;
-      while (i < tokens.length && tokens[i] !== ";" && tokens[i] !== "+") i++;
+      i = findExecEnd(tokens, i);
     } else if (token === "-delete") action = true;
     else if (token === "-prune") pruned ||= !negate;
     else if (token === "-empty") empty ||= !negate;
@@ -1114,7 +1133,7 @@ function findDisjunction(tokens: readonly string[], actionsOnly: boolean): FindB
   for (let i = 0; i < tokens.length; i++) {
     if (tokens[i] === "(") depth++;
     else if (tokens[i] === ")") depth--;
-    else if (FIND_EXEC_ACTIONS.has(tokens[i])) { while (i < tokens.length && tokens[i] !== ";" && tokens[i] !== "+") i++; }
+    else if (FIND_EXEC_ACTIONS.has(tokens[i])) i = findExecEnd(tokens, i);
     else if (depth === 0 && ["-o", "-or", ","].includes(tokens[i])) { branches.push(tokens.slice(start, i)); start = i + 1; }
   }
   branches.push(tokens.slice(start));
@@ -1393,7 +1412,7 @@ function stashTrail(cwd: string, cache: GitCache): StashTrail | undefined {
   let trails = stashTrailsByJudgement.get(cache);
   if (!trails) stashTrailsByJudgement.set(cache, trails = new Map());
   let repository: string;
-  try { repository = resolve(cwd, gitReader(cwd, cache)(["rev-parse", "--path-format=absolute", "--git-common-dir"]).trim()); }
+  try { repository = resolve(cwd, gitReader(cwd, cache)([...GIT_COMMON_DIR_ARGS]).trim()); }
   catch { return undefined; }
   let trail = trails.get(repository);
   if (!trail) trails.set(repository, trail = { pushed: 0, consumed: 0, tainted: false });
@@ -1723,7 +1742,7 @@ function expandShellWord(word: string, scope: ShellScope | undefined, dialect: S
 const READING_PROGRAMS: ReadonlySet<string> = new Set(["read", "readarray", "mapfile", "getopts", "unset"]);
 const POSIX_DECLARATIONS: ReadonlySet<string> = new Set(["export", "declare", "typeset", "readonly", "local"]);
 const POWERSHELL_VARIABLE_COMMANDS: ReadonlySet<string> = new Set(["set-variable", "new-variable", "clear-variable", "remove-variable"]);
-const POWERSHELL_VARIABLE_OPTION = /^-(?:outvariable|ov|errorvariable|ev|warningvariable|wv|informationvariable|iv|pipelinevariable|pv)(?::(.*))?$/i;
+const POWERSHELL_VARIABLE_OPTION = new RegExp(`^-(?:${Object.entries(POWERSHELL_VARIABLE_PARAMETERS).flat().join("|")})(?::(.*))?$`, "i");
 const POWERSHELL_VARIABLE_PROVIDER = /(?:^|[\s(])variable:|psvariable/i;
 const POSIX_ASSIGNED = /^([A-Za-z_]\w*)(?:\[[^\]]*\])?\+?=/;
 const POSIX_DEFAULT_ASSIGNED = /\$\{([A-Za-z_]\w*):?=/g;
@@ -1774,7 +1793,7 @@ function segmentAssignedNames(segment: ShellSegment, dialect: ShellDialect, scri
       if (name !== undefined) names.push(name.replace(/\[.*$/, ""));
     }
     if ((program === "for" || program === "select") && IDENTIFIER.test(args[0] ?? "")) names.push(args[0]);
-    if ((program === "eval" || program === "trap") && !nested(program === "trap" ? args[0] ?? "" : args.join(" "), dialect)) return null;
+    if (POSIX_SCRIPT_RUNNERS.has(program) && !nested(program === "trap" ? args[0] ?? "" : args.join(" "), dialect)) return null;
     return names;
   }
   if (dialect !== "powershell") return names;
@@ -1921,7 +1940,11 @@ export function shellProtectedWrite(command: string, configDir: string, platform
   const runScript = (script: string, scriptDialect = dialect, scriptRepeating = repeating) => { recursed = true; return judgeNested(script, scriptDialect, scriptRepeating, commandScope); };
   const expandedStage = (stage: ShellSegment): ShellSegment => ({ ...stage, words: stage.words.map(word => expandShellWord(word, scope, dialect, expansion) ?? word) });
   const pipedScript = (pipeline: readonly ShellSegment[]) => pipeline.length === 1 ? pipedLiteral(expandedStage(pipeline[0]), dialect) : undefined;
-  const unreadableInline = (inline: readonly ShellSegment[]) => opaqueRisk(command) && inline.some(stage => expandedStage(stage).words.some(word => hasShellVariable(word, dialect)));
+  const unreadableFeedKind = (inline: readonly ShellSegment[], scanned: readonly ShellSegment[]) => {
+    const unreadable = opaqueRisk(scanned.map(segmentText).join(" "))
+      || opaqueRisk(command) && inline.some(stage => expandedStage(stage).words.some(word => hasShellVariable(word, dialect)));
+    return includeControl && unreadable ? refuse(judgement, UNREADABLE_COMMAND) : undefined;
+  };
   const stdinScriptKind = (segment: ShellSegment, pipeline: readonly ShellSegment[], scriptDialect: ShellDialect): ShellWriteKind => {
     const bodies = stdinBodies(segment);
     for (const { body, expands } of bodies) {
@@ -1940,8 +1963,7 @@ export function shellProtectedWrite(command: string, configDir: string, platform
     if (!segment.piped) return undefined;
     const literal = pipedScript(pipeline);
     if (literal !== undefined) return runScript(literal, scriptDialect);
-    const unreadable = opaqueRisk([...pipeline, segment].map(segmentText).join(" ")) || unreadableInline(pipeline.filter(stage => carriesInlineText(stage, dialect)));
-    return includeControl && unreadable ? refuse(judgement, UNREADABLE_COMMAND) : undefined;
+    return unreadableFeedKind(pipeline.filter(stage => carriesInlineText(stage, dialect)), [...pipeline, segment]);
   };
   const unresolvedTarget = (word: string): "path-unresolved" | "directory-unresolved" | undefined => {
     if (!includeControl || dialect === "powershell" && /^\$null$/i.test(word)) return undefined;
@@ -1998,7 +2020,7 @@ export function shellProtectedWrite(command: string, configDir: string, platform
             if (next >= 0 && !directoryOrUnknown(matched)) continue;
             if (next < 0 ? overlapsControlLocation(matched, configDir) : inspect(matched.replace(/\\/g, "/") + rest.slice(next))) return true;
           }
-        } catch (error) { return !ABSENT_PATH_CODES.includes((error as NodeJS.ErrnoException).code ?? ""); }
+        } catch (error) { return !isAbsentPathError(error); }
         return false;
       };
       if (inspect(normalized)) return "control";
@@ -2033,7 +2055,7 @@ export function shellProtectedWrite(command: string, configDir: string, platform
       if (path === UNREADABLE_REAL_PATH) directory = true;
       else if (path) {
         try { directory ||= statSync(path).isDirectory(); }
-        catch (error) { directory ||= !ABSENT_PATH_CODES.includes((error as NodeJS.ErrnoException).code ?? ""); }
+        catch (error) { directory ||= !isAbsentPathError(error); }
       }
     }
     if (includeControl && platform === process.platform) {
@@ -2099,8 +2121,7 @@ export function shellProtectedWrite(command: string, configDir: string, platform
       const kind = inlineKind(program, body); if (kind) return kind;
     }
     const inline = bodies.length || piped !== undefined || !segment.piped ? [] : pipeline.filter(stage => carriesInlineText(stage, dialect));
-    if (includeControl && (opaqueRisk(inline.map(segmentText).join(" ")) || unreadableInline(inline))) return refuse(judgement, UNREADABLE_COMMAND);
-    return undefined;
+    return unreadableFeedKind(inline, inline);
   };
   const executableInCommand = executablePositions(command, "shell");
   const parsedCommand = includeControl && dialect !== "cmd" ? command.replace(/@\{[^{}\s;&|<>]+\}|\{[^{}\s;&|<>,]*,[^{}\s;&|<>]*\}/g,
@@ -2252,6 +2273,7 @@ export function shellProtectedWrite(command: string, configDir: string, platform
       if (joined.uncertain || joined.named.has("-path")) return [PIPED_INPUT];
       return [[PIPED_INPUT, joined.named.get("-childpath"), joined.named.get("-additionalchildpath"), ...joined.positional].filter((part): part is string => part !== undefined).join("/")];
     };
+    const movedSourceKind = (sources: readonly string[]) => includeControl && MOVE_COMMANDS.has(program) ? uncertainKind(segment, sources, true) : undefined;
     const called = scopeEntry(scope, current => current.functions, program);
     const rejudged = called && !judgement.calling.has(program) && (includeControl || depth < MAX_SCRIPT_NESTING) ? called : undefined;
     if (rejudged) judgement.callBudget.remaining -= rejudged.body.length + 1;
@@ -2330,7 +2352,8 @@ export function shellProtectedWrite(command: string, configDir: string, platform
       const destination = flag >= 0 ? args[flag + 1] : inline ? inline.slice("--target-directory=".length) : positional[positional.length - 1];
       const sources = args.filter((word, i) => !word.startsWith("-") && !(flag >= 0 && i === flag + 1) && !(i > 0 && ["-S", "--suffix"].includes(args[i - 1])));
       if (flag < 0 && !inline) sources.pop();
-      if (includeControl && ["mv", "move"].includes(program)) { const kind = uncertainKind(segment, sources, true); if (kind) return kind; }
+      const moved = movedSourceKind(sources);
+      if (moved) return moved;
       const kind = copyKind(destination, sources, flag >= 0 || !!inline, program === "cp" && args.some(word => /^-[^-]*[rRa]/.test(word) || word === "--recursive" || word === "--archive"));
       if (kind) return kind;
       if (includeControl && program === "cp" && platform === process.platform && args.some(word => /^-[^-]*l/.test(word) || word === "--link")) {
@@ -2346,7 +2369,7 @@ export function shellProtectedWrite(command: string, configDir: string, platform
           const path = pathOf(destination);
           let directory = flag >= 0 || !!inline, linked = false;
           try { if (path) { linked = fs.lstatSync(path).isSymbolicLink(); directory ||= statSync(path).isDirectory(); } }
-          catch (error) { if (!ABSENT_PATH_CODES.includes((error as NodeJS.ErrnoException).code ?? "")) return refuse(judgement, { kind: "path-unreadable", file: destination }); }
+          catch (error) { if (!isAbsentPathError(error)) return refuse(judgement, { kind: "path-unreadable", file: destination }); }
           if (directory && !(replace && linked)) links = sources.map(source => join(destination, basename(source.replace(/[\\/]+$/, ""))));
         }
         for (const [index, link] of links.entries()) {
@@ -2373,13 +2396,14 @@ export function shellProtectedWrite(command: string, configDir: string, platform
       }
     }
     if (powershellCopy) {
-      const parsed = powershellArguments(program === "move-item" || program === "mv" || program === "move" ? "move-item" : "copy-item", args);
+      const parsed = powershellArguments(MOVE_COMMANDS.has(program) ? "move-item" : "copy-item", args);
       if (parsed.uncertain) { const kind = uncertainKind(segment, args); if (kind) return kind; }
       const source = parsed.named.get("-literalpath") ?? parsed.named.get("-path");
       const destination = parsed.named.get("-destination") ?? parsed.positional[source === undefined ? 1 : 0];
       const listed = source === undefined ? parsed.positional.slice(0, parsed.named.has("-destination") ? undefined : 1) : [source];
       const sources = listed.length ? listed : pipedPaths();
-      if (includeControl && ["move-item", "mv", "move"].includes(program)) { const kind = uncertainKind(segment, sources, true); if (kind) return kind; }
+      const moved = movedSourceKind(sources);
+      if (moved) return moved;
       const kind = copyKind(destination, sources.flatMap(value => pathListItems(segment, value)), false, args.some(word => /^-r(?:e(?:c(?:u(?:r(?:s(?:e)?)?)?)?)?)?(?::|$)/i.test(word)));
       if (kind) return kind;
     }
@@ -2504,7 +2528,7 @@ export function shellProtectedWrite(command: string, configDir: string, platform
         const pathArgs = dash < 0 ? positional(["--source", "-s", "-e", "--exclude"]) : tail.slice(dash + 1);
         const existingPath = (word: string) => {
           try { statSync(pathOf(word) ?? resolve(base, word)); return true; }
-          catch (error) { return !ABSENT_PATH_CODES.includes((error as NodeJS.ErrnoException).code ?? ""); }
+          catch (error) { return !isAbsentPathError(error); }
         };
         let paths: string[] | undefined, refs: string[] = [];
         if (sub === "restore") {

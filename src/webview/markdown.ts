@@ -4,8 +4,8 @@ import { renderAsk, renderGoal, type AskRenderContext } from "./ask-view";
 import { renderSummary } from "./summary-view";
 import { fileLinkDisplayKind, parseHostFileLinkTarget, parseMarkdown, type MdNode } from "../markdown-ast";
 import { placeReplyFigure } from "./reply-figures";
-import { assembleCodeBlock, captureCodeFocus, codeActionIcon, codeBlockKey, restoreCodeFocus, svgElement, type CodeBlockDeps } from "./markdown-codeblock";
-import { buttonElement, element } from "./element";
+import { assembleCodeBlock, captureCodeFocus, CODE_CONTROL_CLASSES, codeActionIcon, codeBlockKey, restoreCodeFocus, type CodeBlockDeps } from "./markdown-codeblock";
+import { buttonElement, decorativeSvg, element, inlineCodeElement, roundStroke, setTitleAndAriaLabel, svgElement } from "./element";
 
 const artifactIds = new WeakMap<HTMLElement, string[]>();
 
@@ -56,20 +56,21 @@ function createCopyAction(
   write: () => Promise<void>
 ): { button: HTMLButtonElement; status: HTMLElement } {
   const button = buttonElement(className);
-  button.appendChild(codeActionIcon("copy"));
-  button.title = idleTitle;
-  button.setAttribute("aria-label", idleTitle);
   const status = document.createElement("span");
   status.className = "code-copy-status";
   status.setAttribute("role", "status");
+  const show = (icon: Parameters<typeof codeActionIcon>[0], state: "copied" | "failed" | undefined, statusText: string, title: string): void => {
+    button.replaceChildren(codeActionIcon(icon));
+    if (state === undefined) delete button.dataset.copyState;
+    else button.dataset.copyState = state;
+    status.textContent = statusText;
+    setTitleAndAriaLabel(button, title);
+  };
+  show("copy", undefined, "", idleTitle);
   let revertTimer: ReturnType<typeof setTimeout> | undefined;
   const revert = (): void => {
     revertTimer = undefined;
-    button.replaceChildren(codeActionIcon("copy"));
-    delete button.dataset.copyState;
-    status.textContent = "";
-    button.title = idleTitle;
-    button.setAttribute("aria-label", idleTitle);
+    show("copy", undefined, "", idleTitle);
   };
   let inFlight = false;
   button.addEventListener("click", async () => {
@@ -79,17 +80,10 @@ function createCopyAction(
     button.setAttribute("aria-busy", "true");
     try {
       await write();
-      button.replaceChildren(codeActionIcon("check"));
-      button.dataset.copyState = "copied";
-      status.textContent = l10n.t("Copied");
-      button.title = l10n.t("Copied");
+      show("check", "copied", l10n.t("Copied"), l10n.t("Copied"));
     } catch {
-      button.replaceChildren(codeActionIcon("error"));
-      button.dataset.copyState = "failed";
-      status.textContent = l10n.t("Copy failed");
-      button.title = l10n.t("Copy failed") + ". " + l10n.t("Select the text and copy it manually, or try again.");
+      show("error", "failed", l10n.t("Copy failed"), l10n.t("Copy failed") + ". " + l10n.t("Select the text and copy it manually, or try again."));
     } finally {
-      button.setAttribute("aria-label", button.title);
       button.removeAttribute("aria-busy");
       inFlight = false;
       revertTimer = setTimeout(revert, COPY_REVERT_MS);
@@ -108,16 +102,11 @@ function linkKindIcon(kind: "file" | "folder" | "app" | "web" | "mail"): SVGSVGE
   } as const;
   const svg = svgElement("svg");
   svg.classList.add("link-kind-icon", `link-kind-icon-${kind}`);
-  svg.setAttribute("viewBox", "0 0 16 16");
-  svg.setAttribute("aria-hidden", "true");
-  svg.setAttribute("focusable", "false");
+  decorativeSvg(svg, "0 0 16 16");
   const path = svgElement("path");
   path.setAttribute("d", paths[kind]);
-  path.setAttribute("fill", "none");
   path.setAttribute("stroke", "currentColor");
-  path.setAttribute("stroke-width", "1.35");
-  path.setAttribute("stroke-linecap", "round");
-  path.setAttribute("stroke-linejoin", "round");
+  roundStroke(path, "1.35");
   svg.appendChild(path);
   return svg;
 }
@@ -235,10 +224,7 @@ export function renderMarkdownInto(container: HTMLElement, src: string, tabId?: 
         break;
       }
       case "code_inline": {
-        const code = document.createElement("code");
-        code.className = "inline-code";
-        code.textContent = node.value;
-        target.appendChild(code);
+        target.appendChild(inlineCodeElement(node.value));
         break;
       }
       case "code_block": {
@@ -251,7 +237,7 @@ export function renderMarkdownInto(container: HTMLElement, src: string, tabId?: 
 
         const actions = document.createElement("div");
         actions.className = "artifact-preview-actions";
-        const { button: copy, status } = createCopyButton("code-copy-button", l10n.t("Copy code block"), () => content);
+        const { button: copy, status } = createCopyButton(CODE_CONTROL_CLASSES.copy, l10n.t("Copy code block"), () => content);
         actions.appendChild(copy);
         actions.appendChild(status);
         assembleCodeBlock(pre, codeEl, actions, lang, content, codeDeps, {
@@ -265,7 +251,7 @@ export function renderMarkdownInto(container: HTMLElement, src: string, tabId?: 
             const artifactId = containerArtifactIds[fencedIndex] ?? crypto.randomUUID();
             containerArtifactIds[fencedIndex] = artifactId;
             pre.classList.add("has-artifact-preview");
-            const preview = buttonElement("artifact-preview-button");
+            const preview = buttonElement(CODE_CONTROL_CLASSES.preview);
             preview.appendChild(codeActionIcon("preview"));
             preview.title = l10n.t("Preview {0}", lang.toUpperCase());
             preview.setAttribute("aria-label", preview.title);
@@ -349,12 +335,15 @@ export function renderMarkdownInto(container: HTMLElement, src: string, tabId?: 
         table.tabIndex = 0;
         const thead = document.createElement("thead");
         const headerTr = document.createElement("tr");
-        node.head.children.forEach((cell, idx) => {
-          const th = document.createElement("th");
-          const align = cell.align ?? node.align[idx];
-          if (align) th.style.textAlign = align;
-          renderWrapped(th, cell.children, headerTr);
-        });
+        const renderCells = (cells: typeof node.head.children, tag: "th" | "td", rowEl: HTMLElement): void => {
+          cells.forEach((cell, idx) => {
+            const cellEl = document.createElement(tag);
+            const align = cell.align ?? node.align[idx];
+            if (align) cellEl.style.textAlign = align;
+            renderWrapped(cellEl, cell.children, rowEl);
+          });
+        };
+        renderCells(node.head.children, "th", headerTr);
         thead.appendChild(headerTr);
         table.appendChild(thead);
 
@@ -362,12 +351,7 @@ export function renderMarkdownInto(container: HTMLElement, src: string, tabId?: 
           const tbody = document.createElement("tbody");
           for (const row of node.body) {
             const tr = document.createElement("tr");
-            row.children.forEach((cell, idx) => {
-              const td = document.createElement("td");
-              const align = cell.align ?? node.align[idx];
-              if (align) td.style.textAlign = align;
-              renderWrapped(td, cell.children, tr);
-            });
+            renderCells(row.children, "td", tr);
             tbody.appendChild(tr);
           }
           table.appendChild(tbody);

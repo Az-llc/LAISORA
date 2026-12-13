@@ -4,7 +4,9 @@ import { link, mkdir, open, readdir, readFile, rename, rm, writeFile } from "nod
 import { join } from "node:path";
 import { processAlive } from "./process-alive";
 import { errorCode, retryTransient } from "./transient-fs";
-import { applyTodoOperation, emptyTodoDocument, parseTodoDocument, parseTodoChangeId, todoDocumentJson, todoGenerations, pruneDeletedItems, liveImageNames, TODO_IMAGE_EXTENSIONS, TODO_IMAGE_FILE, todoImageRefs, type TodoAuthor, type TodoImageRef, type TodoImageMediaType, type TodoDocument, type TodoOperation, type TodoOperationResult } from "./todo-model";
+import { isNonNegativeSafeInteger } from "./number-guards";
+import { IMAGE_EXTENSIONS } from "./image-extensions";
+import { applyTodoOperation, emptyTodoDocument, parseTodoDocument, parseTodoChangeId, todoDocumentJson, todoGenerations, pruneDeletedItems, liveImageNames, TODO_IMAGE_FILE, todoImageRefs, type TodoAuthor, type TodoImageRef, type TodoImageMediaType, type TodoDocument, type TodoOperation, type TodoOperationResult } from "./todo-model";
 
 export const TODO_KEPT_REVISIONS = 20;
 export const TODO_WRITE_WINDOW = 200;
@@ -18,6 +20,9 @@ const HOLD_FILE = /^todo\.hold\.(\d+)\.[0-9a-f]+\.json$/;
 const TODO_IMPORTED_REVISION_MAX = 2 ** 40;
 
 export const todoRevisionFile = (revision: number) => `todo.${revision}.json`;
+const ownedFileTag = () => `${process.pid}.${randomBytes(6).toString("hex")}`;
+const todoTempFile = () => `todo.json.${ownedFileTag()}.tmp`;
+const todoHoldFile = () => `todo.hold.${ownedFileTag()}.json`;
 
 const newGenerationId = () => randomBytes(8).toString("hex");
 
@@ -29,8 +34,8 @@ function parsedHold(text: string): string[] | undefined {
 }
 
 export function todoImportable(document: Pick<TodoDocument, "revision" | "changes" | "tidy">): boolean {
-  const sane = (revision: number) => Number.isSafeInteger(revision) && revision >= 0 && revision <= document.revision;
-  return Number.isSafeInteger(document.revision) && document.revision >= 0 && document.revision <= TODO_IMPORTED_REVISION_MAX
+  const sane = (revision: number) => isNonNegativeSafeInteger(revision) && revision <= document.revision;
+  return isNonNegativeSafeInteger(document.revision) && document.revision <= TODO_IMPORTED_REVISION_MAX
     && document.changes.every(change => sane(parseTodoChangeId(change.id).revision)) && (document.tidy ?? []).every(record => sane(record.revision));
 }
 
@@ -40,6 +45,10 @@ export class TodoStoreError extends Error {
   constructor(readonly code: TodoStoreErrorCode, readonly detail?: unknown) {
     super(`TODO store ${code}`);
   }
+}
+
+export function describeTodoError(error: unknown): string {
+  return String(error instanceof TodoStoreError ? error.detail ?? error : error);
 }
 
 const delay = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
@@ -74,8 +83,8 @@ export class TodoStore {
   }
 
   async holdImages(names: readonly string[]): Promise<() => Promise<void>> {
-    const hold = join(this.directory, `todo.hold.${process.pid}.${randomBytes(6).toString("hex")}.json`);
-    const temp = join(this.directory, `todo.json.${process.pid}.${randomBytes(6).toString("hex")}.tmp`);
+    const hold = join(this.directory, todoHoldFile());
+    const temp = join(this.directory, todoTempFile());
     try {
       await mkdir(this.directory, { recursive: true });
       await retryTransient(() => writeFile(temp, JSON.stringify(names)));
@@ -193,7 +202,7 @@ export class TodoStore {
   }
 
   private async publish(document: TodoDocument): Promise<boolean> {
-    const temp = join(this.directory, `todo.json.${process.pid}.${randomBytes(6).toString("hex")}.tmp`);
+    const temp = join(this.directory, todoTempFile());
     try {
       await retryTransient(async () => {
         const handle = await open(temp, "w");
@@ -221,7 +230,7 @@ export class TodoStore {
 
   private async removeOwnRevision(revision: number, writeId: string): Promise<void> {
     const file = join(this.directory, todoRevisionFile(revision));
-    const aside = join(this.directory, `todo.json.${process.pid}.${randomBytes(6).toString("hex")}.tmp`);
+    const aside = join(this.directory, todoTempFile());
     try { await retryTransient(() => rename(file, aside)); }
     catch { return; }
     const text = await readFile(aside, "utf8").catch(() => "");
@@ -236,7 +245,7 @@ export class TodoStore {
   }
 
   async writeImage(mediaType: TodoImageMediaType, data: Buffer): Promise<string> {
-    const name = `${Date.now()}-${randomBytes(4).toString("hex")}.${TODO_IMAGE_EXTENSIONS[mediaType]}`;
+    const name = `${Date.now()}-${randomBytes(4).toString("hex")}.${IMAGE_EXTENSIONS[mediaType]}`;
     try {
       await mkdir(this.filesDirectory, { recursive: true });
       await retryTransient(() => writeFile(join(this.filesDirectory, name), data, { flag: "wx" }));

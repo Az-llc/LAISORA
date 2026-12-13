@@ -16,6 +16,7 @@ import {
   todoClearNotice,
   todoCloseButton,
   todoFillNotice,
+  todoSetNotice,
   todoPlayText,
   todoClaudeChangesView,
   todoDeletedView,
@@ -27,8 +28,12 @@ import {
   TodoTypingGuard,
   type TodoMenuEntry,
   todoGenerationField,
+  todoDot,
+  markRadio,
+  releaseMenuTrigger,
+  todoWhereParts,
 } from "./todo-edit";
-import { todoGroupColor as groupColor, TODO_ROW_FLASH_MS, todoFlashList, TodoRowRenderer, type TodoRowGroups, type TodoRowInsert, type TodoRowOrganize } from "./todo-row-view";
+import { todoFocusKey, todoGroupColor as groupColor, TODO_ROW_FLASH_MS, todoFlashList, TodoRowRenderer, type TodoRowGroups, type TodoRowInsert, type TodoRowOrganize } from "./todo-row-view";
 import { startTodoDrag } from "./todo-drag";
 import { todoGroupSteps, todoIndentSlot, todoMoveSteps, todoSelectionRoots, todoStateSteps, todoStepSlot, type TodoDrop } from "./todo-organize";
 import {
@@ -56,9 +61,10 @@ import {
 import { parseTodoDate, todoDatePresets } from "./todo-quick";
 import { blankTodoSheetDraft, TodoAddSheet, type TodoSheetDraft } from "./todo-sheet";
 import { MARKS } from "./marks";
-import { element as el, buttonElement, decorativeIcon, labelledElement, textInput } from "./element";
+import { element as el, buttonElement, decorativeIcon, labelledElement, menuTrigger, setTitleAndAriaLabel, textInput } from "./element";
 import { todoGroupLabel } from "../todo-labels";
 import { listenerSet } from "../listener-set";
+import { deleteMissing } from "./collections";
 
 export interface TodoViewState {
   readonly shown?: boolean;
@@ -252,8 +258,7 @@ export class TodoTab {
     this.whereEl = el("h2", "todo-where");
     this.filterBtn = buttonElement("todo-filter-btn");
     this.filterBtn.dataset.focusKey = "filter";
-    this.filterBtn.setAttribute("aria-haspopup", "menu");
-    this.filterBtn.setAttribute("aria-expanded", "false");
+    menuTrigger(this.filterBtn);
     this.filterDot = el("span", "todo-dot");
     this.filterDot.setAttribute("aria-hidden", "true");
     this.filterLabel = el("span", "todo-filter-label");
@@ -301,7 +306,7 @@ export class TodoTab {
     this.selectionEl.hidden = true;
     this.sheet = new TodoAddSheet({
       items: () => this.itemsNow,
-      groups: () => [...this.colors.keys()],
+      groups: () => this.groupNames(),
       numberOf: id => this.numberOf(id),
       send: (edit, done) => this.app.edits.send(edit, done),
       closed: draft => this.sheetClosed(draft),
@@ -342,7 +347,7 @@ export class TodoTab {
     });
     document.body.append(this.sheet.root);
     this.app.onNotice(notice => this.showNotice(notice));
-    this.app.extras = { waiting: id => this.asking.has(id), groups: () => [...this.colors.keys()], groupPlaces: group => ({ folders: this.groupFolders.get(group) ?? [], aliases: this.groupAliases.get(group) ?? [] }) };
+    this.app.extras = { waiting: id => this.asking.has(id), groups: () => this.groupNames(), groupPlaces: group => ({ folders: this.groupFolders.get(group) ?? [], aliases: this.groupAliases.get(group) ?? [] }) };
   }
 
   get items(): readonly TodoListItem[] {
@@ -458,8 +463,7 @@ export class TodoTab {
     if (this.askOnly && count === 0) this.askOnly = false;
     this.askCount = count;
     this.youCountEl.replaceChildren(document.createTextNode(l10n.t("Waiting for your decision")), el("span", "todo-you-n", String(count)));
-    this.youCountEl.setAttribute("aria-pressed", this.askOnly ? "true" : "false");
-    this.youCountEl.classList.toggle("active", this.askOnly);
+    this.syncAskOnlyButton();
     this.youCountEl.title = this.askOnly ? l10n.t("Show every item again") : l10n.t("Show only the items waiting for your decision");
     this.staleBtn.hidden = this.staleRows.length === 0;
     this.staleBtn.textContent = l10n.t("Mark the old questions done ({0})", this.staleRows.length);
@@ -467,10 +471,14 @@ export class TodoTab {
     this.listeners.notify();
   }
 
-  private setAskOnly(on: boolean): void {
-    this.askOnly = on && this.asking.size > 0;
+  private syncAskOnlyButton(): void {
     this.youCountEl.setAttribute("aria-pressed", this.askOnly ? "true" : "false");
     this.youCountEl.classList.toggle("active", this.askOnly);
+  }
+
+  private setAskOnly(on: boolean): void {
+    this.askOnly = on && this.asking.size > 0;
+    this.syncAskOnlyButton();
     this.render();
     this.hooks.changed();
   }
@@ -504,8 +512,7 @@ export class TodoTab {
   }
 
   private showNotice(notice: string | null): void {
-    if (notice === null) todoClearNotice(this.noticeEl, this.pane);
-    else todoFillNotice(this.noticeEl, [notice], () => this.showNotice(null));
+    todoSetNotice(this.noticeEl, this.pane, notice);
   }
 
   private setMode(mode: "list" | TodoLogView): void {
@@ -612,12 +619,11 @@ export class TodoTab {
       this.groupFolders = new Map(message.groups.map(group => [group.name, group.folders ?? []]));
       this.groupAliases = new Map(message.groups.map(group => [group.name, group.aliases ?? []]));
       const live = new Set(message.items.map(item => item.id));
-      for (const id of this.collapsed) if (!live.has(id)) this.collapsed.delete(id);
-      let pruned = false;
-      for (const id of this.fresh) if (!live.has(id)) { this.fresh.delete(id); pruned = true; }
-      const sectionKeys = new Set([todoSectionKey(null), ...[...this.colors.keys()].map(todoSectionKey)]);
-      for (const key of this.foldedGroups) if (!sectionKeys.has(key)) { this.foldedGroups.delete(key); pruned = true; }
-      if (added.length || pruned) this.hooks.changed();
+      deleteMissing(this.collapsed, live);
+      const freshPruned = deleteMissing(this.fresh, live);
+      const sectionKeys = new Set([todoSectionKey(null), ...this.groupNames().map(todoSectionKey)]);
+      const foldedPruned = deleteMissing(this.foldedGroups, sectionKeys);
+      if (added.length || freshPruned || foldedPruned) this.hooks.changed();
       this.rows.prune(live);
       this.askBoard.apply(message.tabItems, message.askSources, message.askDismissals, message.askClosedInTodo, message.askTicked);
     }
@@ -796,12 +802,25 @@ export class TodoTab {
     return group === null ? this.itemsNow : this.itemsNow.filter(item => this.rootGroupOf(item.id) === group);
   }
 
+  private dueChoices(group: string | null) {
+    const counts = todoDueCounts(this.groupItems(group), localDateKey(new Date()));
+    return TODO_DUE_FILTERS.filter(filter => todoDueFilterShown(filter, counts, this.due)).map(filter => ({
+      filter, label: DUE_LABELS[filter](), hint: DUE_HINTS[filter]?.(), count: counts[filter],
+      checked: this.due === filter, run: () => this.setFilters(group, filter),
+    }));
+  }
+
+  private groupChoices(view: ReturnType<TodoTab["listView"]>) {
+    const choice = (name: string | null, label: string, color?: number | null) =>
+      ({ name, key: name ?? "", label, color, checked: view.group === name, run: () => this.setFilters(name, this.due) });
+    return [choice(null, l10n.t("All")), ...view.groups.map(group => choice(group.name, group.name, group.color))];
+  }
+
   private renderChips(view: ReturnType<TodoTab["listView"]>, full: ReturnType<TodoTab["listView"]>): void {
     const chip = (key: string, label: string, count: number | null, checked: boolean, run: () => void, options: { hint?: string; alert?: boolean } = {}) => {
       const node = todoButton("todo-chip", label, () => { if (!checked) run(); }, options.hint);
       node.dataset.focusKey = key;
-      node.setAttribute("role", "radio");
-      node.setAttribute("aria-checked", checked ? "true" : "false");
+      markRadio(node, checked);
       if (count !== null) node.append(el("span", `todo-chip-n${options.alert ? " alert" : ""}`, String(count)));
       return node;
     };
@@ -810,19 +829,14 @@ export class TodoTab {
       box.append(...chips);
       return box;
     };
-    const counts = todoDueCounts(this.groupItems(view.group), localDateKey(new Date()));
     const due = el("span", "todo-chip-due");
-    due.append(set(l10n.t("Filter by due date"), TODO_DUE_FILTERS.filter(filter => todoDueFilterShown(filter, counts, this.due))
-      .map(filter => chip(`chip-due:${filter}`, DUE_LABELS[filter](), counts[filter], this.due === filter,
-        () => this.setFilters(view.group, filter), { hint: DUE_HINTS[filter]?.(), alert: filter === "overdue" }))));
+    due.append(set(l10n.t("Filter by due date"), this.dueChoices(view.group)
+      .map(({ filter, label, count, checked, run, hint }) => chip(`chip-due:${filter}`, label, count, checked, run, { hint, alert: filter === "overdue" }))));
     const parts: HTMLElement[] = [];
     if (view.groups.length > 0) {
       const groupCounts = todoGroupChipCounts(full.sections);
-      const groups = set(l10n.t("Filter by group"), [
-        chip("chip-group:", l10n.t("All"), groupCounts.all, view.group === null, () => this.setFilters(null, this.due)),
-        ...view.groups.map(group => chip(`chip-group:${group.name}`, group.name, groupCounts.of(group.name),
-          view.group === group.name, () => this.setFilters(group.name, this.due))),
-      ]);
+      const groups = set(l10n.t("Filter by group"), this.groupChoices(view)
+        .map(({ name, key, label, checked, run }) => chip(`chip-group:${key}`, label, name === null ? groupCounts.all : groupCounts.of(name), checked, run)));
       groups.classList.add("todo-chip-groups");
       parts.push(groups);
     }
@@ -857,7 +871,7 @@ export class TodoTab {
     const group = slot.parentId === null ? slot.group : null;
     const position = todoInsertPosition(this.itemsNow, slot);
     this.app.edits.send({ kind: "add", parentId: slot.parentId, title: template.title, templateId: template.id, ...(group ? { group } : {}), ...(position !== undefined ? { position } : {}) },
-      (ok, changed) => { if (ok && changed) this.showAction(l10n.t("Added from the template “{0}”.", template.name), l10n.t("Undo"), () => this.app.edits.undo(), TODO_UNDO_NOTICE_MS); });
+      (ok, changed) => { if (ok && changed) this.showUndo(l10n.t("Added from the template “{0}”.", template.name)); });
   }
 
   private saveTemplateEntry(id: string): TodoMenuEntry {
@@ -883,7 +897,7 @@ export class TodoTab {
   }
 
   private groupMenu(group: string): TodoMenuEntry[] {
-    const names = [...this.colors.keys()];
+    const names = this.groupNames();
     const index = names.indexOf(group);
     const color = this.colors.get(group);
     return [
@@ -897,7 +911,7 @@ export class TodoTab {
       { label: l10n.t("Delete the group"), run: () => this.app.edits.send({ kind: "groupDelete", name: group }, (ok, changed) => {
         if (!ok || !changed) return;
         if (this.group === group) this.setFilters(null, this.due);
-        this.showAction(l10n.t("Deleted the group “{0}”. Its items moved to No group.", group), l10n.t("Undo"), () => this.app.edits.undo(), TODO_UNDO_NOTICE_MS);
+        this.showUndo(l10n.t("Deleted the group “{0}”. Its items moved to No group.", group));
       }) },
     ];
   }
@@ -917,7 +931,7 @@ export class TodoTab {
       this.renamingGroup = null;
       this.renameDraft = undefined;
       const name = to?.trim();
-      const focusName = (target: string) => ({ key: `groupname:${target}`, group: target });
+      const focusName = (target: string) => ({ key: todoFocusKey("groupname", target), group: target });
       this.pendingFocus = refocus ? focusName(name || group) : null;
       if (name && name !== group) {
         this.app.edits.send({ kind: "groupRename", name: group, to: name }, (ok, changed) => {
@@ -949,7 +963,7 @@ export class TodoTab {
   private startRename(group: string): void {
     this.renamingGroup = group;
     this.renameDraft = undefined;
-    this.pendingFocus = { key: `grouprename:${group}`, group };
+    this.pendingFocus = { key: todoFocusKey("grouprename", group), group };
     this.render();
   }
 
@@ -1008,6 +1022,10 @@ export class TodoTab {
     this.actionTimer = setTimeout(() => this.hideAction(), hideAfterMs);
   }
 
+  private showUndo(text: string): void {
+    this.showAction(text, l10n.t("Undo"), () => this.app.edits.undo(), TODO_UNDO_NOTICE_MS);
+  }
+
   private hideAction(): void {
     clearTimeout(this.actionTimer);
     todoClearNotice(this.draftEl, this.pane);
@@ -1016,16 +1034,22 @@ export class TodoTab {
   private sendSteps(steps: readonly TodoBatchStep[], done?: string): void {
     if (steps.length === 0) return;
     this.app.edits.send({ kind: "batch", steps: [...steps] }, (ok, changed) => {
-      if (ok && changed && done !== undefined) this.showAction(done, l10n.t("Undo"), () => this.app.edits.undo(), TODO_UNDO_NOTICE_MS);
+      if (ok && changed && done !== undefined) this.showUndo(done);
     });
+  }
+
+  private expandAncestors(parentId: string | null): string[] {
+    const reopened: string[] = [];
+    for (let id = parentId; id !== null;) {
+      if (this.collapsed.delete(id)) reopened.push(id);
+      id = this.itemsNow.find(item => item.id === id)?.parentId ?? null;
+    }
+    return reopened;
   }
 
   private moveTo(ids: readonly string[], slot: TodoInsertSlot | undefined, done?: string): void {
     if (!slot) return;
-    for (let id = slot.parentId; id !== null;) {
-      this.collapsed.delete(id);
-      id = this.itemsNow.find(item => item.id === id)?.parentId ?? null;
-    }
+    this.expandAncestors(slot.parentId);
     this.sendSteps(todoMoveSteps(this.itemsNow, ids, slot, this.groupNames()), done);
   }
 
@@ -1049,7 +1073,7 @@ export class TodoTab {
     const clear = todoButton("todo-link todo-selbar-clear", l10n.t("Clear selection"), () => this.rows.clearSelection(), l10n.t("Clear selection (Esc)"));
     this.selectionEl.append(
       el("span", "todo-selbar-count", l10n.t("{0} selected", count)),
-      todoButton("todo-link", l10n.t("Mark done"), () => this.sendSteps(todoStateSteps(this.itemsNow, ids, "done", this.groupNames()))),
+      todoButton("todo-link", l10n.t("Mark done"), () => this.organizeActions.setState(ids, "done")),
       clear,
     );
   }
@@ -1085,7 +1109,7 @@ export class TodoTab {
     const today = localDateKey(new Date());
     const presets = todoDatePresets(today);
     const due = (key: string | null) => update({ due: key });
-    const groups = [...this.colors.keys()];
+    const groups = this.groupNames();
     const conversation: TodoMenuEntry[] = !single ? [] : item.parentId === null
       ? [{ label: todoPlayText(item.talk).label, keys: "Enter", run: () => this.openConversation(id, false) }]
       : [item.talk !== undefined ? { label: l10n.t("Open the child conversation"), run: () => this.openConversation(id, false) }
@@ -1144,7 +1168,7 @@ export class TodoTab {
 
   private renderHead(): void {
     const history = this.mode !== "list";
-    this.whereEl.replaceChildren(...(history ? [el("span", "todo-where-up", `ToDo ${MARKS.pathSeparator}`), document.createTextNode(` ${l10n.t("History")}`)] : []));
+    this.whereEl.replaceChildren(...(history ? todoWhereParts("ToDo", l10n.t("History")) : []));
     this.whereEl.hidden = !history;
     this.youCountEl.hidden = history || this.askCount === 0;
     this.addBtn.hidden = history;
@@ -1168,17 +1192,12 @@ export class TodoTab {
     const icon = decorativeIcon("history");
     const label = unseen > 0 ? l10n.t("Claude's changes and deleted items · {0} new from Claude", unseen) : l10n.t("Claude's changes and deleted items");
     this.historyBtn.replaceChildren(icon, ...(unseen > 0 ? [el("span", "todo-history-badge", String(unseen))] : []));
-    this.historyBtn.title = label;
-    this.historyBtn.setAttribute("aria-label", label);
+    setTitleAndAriaLabel(this.historyBtn, label);
   }
 
   private openInline(slot: TodoInsertSlot, text: string): void {
     const previous = this.inline;
-    const reopened: string[] = [];
-    for (let id = slot.parentId; id !== null;) {
-      if (this.collapsed.delete(id)) reopened.push(id);
-      id = this.itemsNow.find(item => item.id === id)?.parentId ?? null;
-    }
+    const reopened = this.expandAncestors(slot.parentId);
     this.inline = { ...slot, text };
     if (!this.listView().sections.some(section => section.inline)) {
       this.inline = previous;
@@ -1195,7 +1214,7 @@ export class TodoTab {
     const near = this.inline.before ?? this.inline.parentId;
     this.inline = null;
     this.render();
-    if (near !== null) this.focusByKey(`row:${near}`);
+    if (near !== null) this.focusByKey(todoFocusKey("row", near));
   }
 
   private saveInline(text: string): void {
@@ -1276,12 +1295,7 @@ export class TodoTab {
     const mark = el("span", "todo-menu-mark", checked ? "✓" : "");
     mark.setAttribute("aria-hidden", "true");
     node.append(mark);
-    if (options.color !== undefined) {
-      const dot = el("span", "todo-dot");
-      dot.setAttribute("aria-hidden", "true");
-      dot.style.setProperty("--todo-gc", groupColor(options.color));
-      node.append(dot);
-    }
+    if (options.color !== undefined) node.append(todoDot(groupColor(options.color)));
     node.append(document.createTextNode(label));
     if (options.hint) node.title = options.hint;
     node.addEventListener("click", run);
@@ -1299,15 +1313,12 @@ export class TodoTab {
   private fillMenu(view: ReturnType<TodoTab["listView"]>, keepFocus: boolean): void {
     const focused = keepFocus && this.menuEl.contains(document.activeElement) ? focusKeyOf(document.activeElement) : undefined;
     this.menuEl.replaceChildren();
-    const counts = todoDueCounts(this.groupItems(view.group), localDateKey(new Date()));
     this.menuEl.append(...this.menuSection(l10n.t("Due"), l10n.t("Filter by due date"),
-      TODO_DUE_FILTERS.filter(filter => todoDueFilterShown(filter, counts, this.due))
-        .map(filter => this.menuItem(`due:${filter}`, `${DUE_LABELS[filter]()} ${counts[filter]}`, this.due === filter, () => this.setFilters(view.group, filter), { hint: DUE_HINTS[filter]?.() }))));
+      this.dueChoices(view.group)
+        .map(({ filter, label, count, checked, run, hint }) => this.menuItem(`due:${filter}`, `${label} ${count}`, checked, run, { hint }))));
     if (view.groups.length > 0) {
-      this.menuEl.append(...this.menuSection(l10n.t("Group"), l10n.t("Filter by group"), [
-        this.menuItem("group:", l10n.t("All"), view.group === null, () => this.setFilters(null, this.due)),
-        ...view.groups.map(group => this.menuItem(`group:${group.name}`, group.name, view.group === group.name, () => this.setFilters(group.name, this.due), { color: group.color })),
-      ]));
+      this.menuEl.append(...this.menuSection(l10n.t("Group"), l10n.t("Filter by group"),
+        this.groupChoices(view).map(({ key, label, color, checked, run }) => this.menuItem(`group:${key}`, label, checked, run, { color }))));
     }
     this.menuEl.append(...this.menuSection(l10n.t("Done items"), l10n.t("Done items"), [
       this.menuItem("done:fold", l10n.t("Fold"), this.foldDone, () => this.setFoldDone(true)),
@@ -1332,9 +1343,7 @@ export class TodoTab {
     if (!this.menuOpen()) return;
     this.menuEl.hidden = true;
     this.menuEl.replaceChildren();
-    this.filterBtn.setAttribute("aria-expanded", "false");
-    document.removeEventListener("pointerdown", this.closeMenuOutside, true);
-    if (refocus) this.filterBtn.focus();
+    releaseMenuTrigger(this.filterBtn, this.closeMenuOutside, refocus);
   }
 
   private menuItems(): HTMLElement[] {

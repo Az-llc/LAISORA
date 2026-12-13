@@ -32,7 +32,7 @@ export class RootGate {
   };
 
   private mark(id: string): void {
-    for (const [key, expiry] of this.marks) if (expiry <= this.now()) this.marks.delete(key);
+    for (const key of this.marks.keys()) this.live(key);
     this.marks.delete(id);
     this.marks.set(id, this.now() + ROOT_MARK_TTL_MS);
     for (const key of this.marks.keys()) {
@@ -48,8 +48,10 @@ export class RootGate {
     return false;
   }
 
-  hold(id: unknown): void { if (typeof id === "string" && this.live(id)) this.marks.set(id, this.now() + ROOT_MARK_HOLD_MS); }
-  release(id: unknown): void { if (typeof id === "string" && this.live(id)) this.marks.set(id, this.now() + ROOT_MARK_TTL_MS); }
+  private extend(id: unknown, ms: number): void { if (typeof id === "string" && this.live(id)) this.marks.set(id, this.now() + ms); }
+
+  hold(id: unknown): void { this.extend(id, ROOT_MARK_HOLD_MS); }
+  release(id: unknown): void { this.extend(id, ROOT_MARK_TTL_MS); }
   revoke(id: unknown): void { if (typeof id === "string") this.marks.delete(id); }
   clear(): void { this.marks.clear(); }
 

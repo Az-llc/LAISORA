@@ -53,6 +53,21 @@ export function refreshFindCount(): void {
   updateCount(currentMarks.length === 0 ? 0 : currentIndex + 1, currentMarks.length);
 }
 
+function showCurrentMatch(index: number, scroll: boolean): void {
+  currentIndex = index;
+  currentMarks[currentIndex].classList.add("find-match-current");
+  if (scroll) currentMarks[currentIndex].scrollIntoView({ block: "center" });
+  updateCount(currentIndex + 1, currentMarks.length);
+}
+
+function flushPendingSearch(): void {
+  if (debounceTimer !== undefined) {
+    clearTimeout(debounceTimer);
+    debounceTimer = undefined;
+    runSearch(findInputEl.value);
+  }
+}
+
 export function runSearch(query: string, preserveIndex = false, anchor: "start" | "end" = "start"): void {
   if (debounceTimer !== undefined) {
     clearTimeout(debounceTimer);
@@ -142,10 +157,7 @@ export function runSearch(query: string, preserveIndex = false, anchor: "start" 
       const shifted = anchor === "end" ? previousIndex + (total - previousTotal) : previousIndex;
       if (shifted >= 0 && shifted < total) target = shifted;
     }
-    currentIndex = target;
-    currentMarks[currentIndex].classList.add("find-match-current");
-    if (!(preserveIndex && anchor === "end")) currentMarks[currentIndex].scrollIntoView({ block: "center" });
-    updateCount(currentIndex + 1, total);
+    showCurrentMatch(target, !(preserveIndex && anchor === "end"));
   } else {
     findInputEl.classList.add("no-match");
     findInputEl.style.borderColor = "var(--vscode-inputValidation-warningBorder)";
@@ -187,10 +199,7 @@ export function closeFindBar(restoreFocus = true): void {
 export function findNext(dir: 1 | -1): void {
   if (currentMarks.length === 0) return;
   currentMarks[currentIndex].classList.remove("find-match-current");
-  currentIndex = (currentIndex + dir + currentMarks.length) % currentMarks.length;
-  currentMarks[currentIndex].classList.add("find-match-current");
-  currentMarks[currentIndex].scrollIntoView({ block: "center" });
-  updateCount(currentIndex + 1, currentMarks.length);
+  showCurrentMatch((currentIndex + dir + currentMarks.length) % currentMarks.length, true);
 }
 
 export function refreshFind(anchor: "start" | "end" = "start"): void {
@@ -211,11 +220,7 @@ export function initFindBar(): void {
   findInputEl.addEventListener("keydown", (e) => {
     if (e.key === "Enter") {
       e.preventDefault();
-      if (debounceTimer !== undefined) {
-        clearTimeout(debounceTimer);
-        debounceTimer = undefined;
-        runSearch(findInputEl.value);
-      }
+      flushPendingSearch();
       findNext(e.shiftKey ? -1 : 1);
     } else if (e.key === "Escape") {
       e.preventDefault();
@@ -224,19 +229,11 @@ export function initFindBar(): void {
   });
 
   findPrevBtn.addEventListener("click", () => {
-    if (debounceTimer !== undefined) {
-      clearTimeout(debounceTimer);
-      debounceTimer = undefined;
-      runSearch(findInputEl.value);
-    }
+    flushPendingSearch();
     findNext(-1);
   });
   findNextBtn.addEventListener("click", () => {
-    if (debounceTimer !== undefined) {
-      clearTimeout(debounceTimer);
-      debounceTimer = undefined;
-      runSearch(findInputEl.value);
-    }
+    flushPendingSearch();
     findNext(1);
   });
   findCloseBtn.addEventListener("click", () => closeFindBar());

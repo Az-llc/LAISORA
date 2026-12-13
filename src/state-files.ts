@@ -1,9 +1,10 @@
-import { readdir, readFile, stat, unlink } from "node:fs/promises";
+import { readdir, stat, unlink } from "node:fs/promises";
 import * as path from "node:path";
 import { writeFileAtomic } from "./atomic-file";
 import { hasWindowsReservedDeviceName } from "./file-link-target";
-import { errorCode, retryTransient } from "./transient-fs";
+import { errorCode, readIfPresent, retryTransient } from "./transient-fs";
 import { asObjectRecord } from "./object-record";
+import { mapLimit } from "./map-limit";
 
 const STATE_FILE_NAME_MAX_LENGTH = 200;
 const STATE_FILE_NAME_CHAR = /[a-z0-9_-]/;
@@ -68,13 +69,7 @@ class EntryFiles {
 
   async read(id: string): Promise<string | undefined> {
     const file = this.fileOf(id);
-    if (file === undefined) return undefined;
-    try {
-      return await retryTransient(() => readFile(file, "utf8"));
-    } catch (error) {
-      if (errorCode(error) === "ENOENT") return undefined;
-      throw error;
-    }
+    return file === undefined ? undefined : readIfPresent(file);
   }
 
   async has(id: string): Promise<boolean> {
@@ -189,19 +184,14 @@ export async function foldLegacyEntries<T>(
   parallel = 1
 ): Promise<void> {
   let folded = true;
-  let next = 0;
-  const worker = async (): Promise<void> => {
-    while (next < entries.length) {
-      const entry = entries[next++];
-      try {
-        await move(entry);
-      } catch (error) {
-        folded = false;
-        moveFailed(entry, error);
-      }
+  await mapLimit(entries, Math.max(1, parallel), async (entry) => {
+    try {
+      await move(entry);
+    } catch (error) {
+      folded = false;
+      moveFailed(entry, error);
     }
-  };
-  await Promise.all(Array.from({ length: Math.max(1, Math.min(parallel, entries.length)) }, worker));
+  });
   if (folded) await legacy.update(key, undefined);
 }
 

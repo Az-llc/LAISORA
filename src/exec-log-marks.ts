@@ -138,16 +138,15 @@ export function deriveExecLogFindings(marks: readonly ExecLogMark[]): ExecLogFin
     ...(rule.category !== undefined ? { category: rule.category } : {}),
     ...(rule.fixCandidate !== undefined ? { fixCandidate: rule.fixCandidate } : {}),
   });
-  let failureIndex = 0;
-  for (const rule of FAILURE_RULES) {
-    const count = counts.get(rule.anchor);
-    if (count !== undefined) out.push(view(rule, "failure", count, ++failureIndex));
-  }
-  let conventionIndex = 0;
-  for (const rule of CONVENTION_RULES) {
-    const count = counts.get(rule.anchor);
-    if (count !== undefined) out.push(view(rule, "convention", count, ++conventionIndex));
-  }
+  const appendFamily = (rules: readonly (FailureRule | ConventionRule)[], family: ExecLogMarkFamily): void => {
+    let index = 0;
+    for (const rule of rules) {
+      const count = counts.get(rule.anchor);
+      if (count !== undefined) out.push(view(rule, family, count, ++index));
+    }
+  };
+  appendFamily(FAILURE_RULES, "failure");
+  appendFamily(CONVENTION_RULES, "convention");
   return out;
 }
 

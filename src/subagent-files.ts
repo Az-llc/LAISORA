@@ -114,12 +114,12 @@ export function forkCopiedLineCount(lines: readonly string[], fork: ForkLaunch |
   return forkCopiesAt(lines.findIndex((line) => isForkLaunchLine(line, fork.toolUseId)), lines.length, fork);
 }
 
-const FORK_SCAN_CHUNK_BYTES = 1 << 20;
+const LINE_SCAN_CHUNK_BYTES = 1 << 20;
 
-async function* handleLines(handle: FileHandle, byteLength: number): AsyncGenerator<{ line: Buffer; end: number }> {
-  const chunk = Buffer.alloc(FORK_SCAN_CHUNK_BYTES);
+export async function* handleLines(handle: FileHandle, byteLength: number, from = 0): AsyncGenerator<{ line: Buffer; end: number; terminated: boolean }> {
+  const chunk = Buffer.alloc(LINE_SCAN_CHUNK_BYTES);
   let pending: Buffer[] = [];
-  let offset = 0;
+  let offset = from;
   while (offset < byteLength) {
     const { bytesRead } = await handle.read(chunk, 0, Math.min(chunk.length, byteLength - offset), offset);
     if (bytesRead === 0) break;
@@ -129,12 +129,12 @@ async function* handleLines(handle: FileHandle, byteLength: number): AsyncGenera
       const line = pending.length > 0 ? Buffer.concat([...pending, data.subarray(start, newline)]) : data.subarray(start, newline);
       pending = [];
       start = newline + 1;
-      yield { line, end: offset + start };
+      yield { line, end: offset + start, terminated: true };
     }
     if (start < data.length) pending.push(Buffer.from(data.subarray(start)));
     offset += bytesRead;
   }
-  if (pending.length > 0) yield { line: Buffer.concat(pending), end: offset };
+  if (pending.length > 0) yield { line: Buffer.concat(pending), end: offset, terminated: false };
 }
 
 export async function forkOwnStart(handle: FileHandle, byteLength: number, fork: ForkLaunch | undefined):

@@ -119,11 +119,18 @@ export function startTodoDrag(host: TodoDragHost, rowId: string, start: PointerE
     window.addEventListener("click", swallowClick, { capture: true, once: true });
     setTimeout(() => window.removeEventListener("click", swallowClick, true), 0);
   };
+  const sessionListeners = (on: boolean) => {
+    const listen = <K extends keyof WindowEventMap>(type: K, listener: (e: WindowEventMap[K]) => void) => {
+      if (on) window.addEventListener(type, listener, true);
+      else window.removeEventListener(type, listener, true);
+    };
+    listen("pointermove", move);
+    listen("pointerup", up);
+    listen("pointercancel", cancel);
+    listen("keydown", key);
+  };
   const finish = (dropIt: boolean, released: boolean) => {
-    window.removeEventListener("pointermove", move, true);
-    window.removeEventListener("pointerup", up, true);
-    window.removeEventListener("pointercancel", cancel, true);
-    window.removeEventListener("keydown", key, true);
+    sessionListeners(false);
     if (running === session) running = null;
     if (!active) return;
     if (frame) cancelAnimationFrame(frame);
@@ -160,8 +167,5 @@ export function startTodoDrag(host: TodoDragHost, rowId: string, start: PointerE
   };
   const session = { pointerId: start.pointerId, holding: () => active && holder !== null && holder.hasPointerCapture(start.pointerId), abandon: () => finish(false, true) };
   running = session;
-  window.addEventListener("pointermove", move, true);
-  window.addEventListener("pointerup", up, true);
-  window.addEventListener("pointercancel", cancel, true);
-  window.addEventListener("keydown", key, true);
+  sessionListeners(true);
 }

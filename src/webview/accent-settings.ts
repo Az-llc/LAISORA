@@ -1,7 +1,7 @@
 import * as l10n from "@vscode/l10n";
 import { DEFAULT_ACCENT_SETTINGS, isCustomAccent, resolveAccent, THEME_ACCENT, type AccentColor, type AccentSetting, type AccentSettings } from "../accent";
 import { installAccent } from "./accent";
-import { handleSegmentedArrow } from "./segmented-keys";
+import { handleSegmentedArrow, setRovingState } from "./segmented-keys";
 import { onUserLabelChange, userLabel } from "./user-label";
 import { buttonElement, textInput } from "./element";
 
@@ -52,8 +52,7 @@ export function createAccentSettings(root: HTMLElement, write: (setting: AccentS
   onUserLabelChange(() => { accentDescriptionEl.textContent = accentDescription(); });
   const markChecked = (value: AccentColor): void => {
     for (const { value: candidate, button } of swatches) {
-      button.setAttribute("aria-checked", String(candidate === value));
-      button.tabIndex = candidate === value ? 0 : -1;
+      setRovingState(button, "aria-checked", candidate === value);
     }
   };
   const choose = (value: AccentColor): void => {

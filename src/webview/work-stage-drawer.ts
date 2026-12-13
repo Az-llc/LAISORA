@@ -52,9 +52,11 @@ const stageModuleOf = (location: StageLocation): StageModulePort | undefined => 
   return typeof module?.mountStage === "function" ? module : undefined;
 };
 
-let stageLoad: Promise<{ module: StageModulePort; dataLoaded: boolean }> | null = null;
+type LoadedStage = { module: StageModulePort; dataLoaded: boolean };
 
-function loadStage(location: StageLocation): Promise<{ module: StageModulePort; dataLoaded: boolean }> {
+let stageLoad: Promise<LoadedStage> | null = null;
+
+function loadStage(location: StageLocation): Promise<LoadedStage> {
   if (stageLoad) return stageLoad;
   const loading = (async () => {
     const dataScript = globalOf(location.dataGlobal) === undefined ? await addScript(location.data).catch(() => undefined) : undefined;
@@ -252,14 +254,22 @@ export class WorkStageDrawer implements DrawerOccupant {
     }
   }
 
-  private fail(): void {
+  private releaseStage(tolerateDisposeError: boolean): void {
     this.unsubscribe?.();
     this.unsubscribe = undefined;
     clearTimeout(this.staleTimer);
     this.staleTimer = undefined;
-    try { this.handle?.dispose(); } catch { }
+    if (tolerateDisposeError) {
+      try { this.handle?.dispose(); } catch { }
+    } else {
+      this.handle?.dispose();
+    }
     this.handle = null;
     this.lastSent = null;
+  }
+
+  private fail(): void {
+    this.releaseStage(true);
     this.state = "failed";
     this.ensureDrawer().body.replaceChildren(el("p", "work-stage-error", l10n.t("The work stage could not be loaded.")));
   }
@@ -273,13 +283,7 @@ export class WorkStageDrawer implements DrawerOccupant {
   private disposeStage(): void {
     this.mountToken += 1;
     this.state = "none";
-    this.unsubscribe?.();
-    this.unsubscribe = undefined;
-    clearTimeout(this.staleTimer);
-    this.staleTimer = undefined;
-    this.handle?.dispose();
-    this.handle = null;
-    this.lastSent = null;
+    this.releaseStage(false);
     this.drawer?.body.replaceChildren();
   }
 

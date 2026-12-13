@@ -1,6 +1,8 @@
 import type { AssistantUsage } from "./protocol";
 import type { TokenUsage } from "./orchestration-executors";
 import type { RequestBlockRecord } from "./time-buckets";
+import { lastIndexAtOrBefore } from "./sorted-search";
+import { isNonNegativeNumber } from "./number-guards";
 
 export interface PlanTokenTotal { tokens: number; cacheRead: number; outputTokens?: number }
 export interface PlanUsageSlice extends PlanTokenTotal { start: number; end: number }
@@ -49,7 +51,7 @@ export function foldPlanUsage(state: PlanUsageAccumulator | undefined, messageId
   const merged = { ...previous?.usage };
   for (const key of ["inputTokens", "cacheCreationInputTokens", "cacheReadInputTokens", "outputTokens", "cacheCreation5mInputTokens", "cacheCreation1hInputTokens"] as const) {
     const value = usage[key];
-    if (value !== undefined && Number.isFinite(value) && value >= 0) merged[key] = Math.max(merged[key] ?? 0, value);
+    if (isNonNegativeNumber(value)) merged[key] = Math.max(merged[key] ?? 0, value);
   }
   return accumulator.withMessage(messageId, { at: previous?.at ?? at, usage: merged });
 }
@@ -59,14 +61,7 @@ export function projectPlanUsage(state: PlanUsageAccumulator | undefined, blocks
   const slices = blocks.map(() => new Map<number, PlanUsageSlice>());
   for (const { at, usage } of state?.values() ?? []) {
     if (usage.inputTokens === undefined && usage.cacheCreationInputTokens === undefined && usage.outputTokens === undefined) continue;
-    let low = 0;
-    let high = blocks.length;
-    while (low < high) {
-      const middle = (low + high) >>> 1;
-      if (blocks[middle].start <= at) low = middle + 1;
-      else high = middle;
-    }
-    const index = low - 1;
+    const index = lastIndexAtOrBefore(blocks, at, (block) => block.start);
     if (index < 0) continue;
     const block = result.blocks[index];
     const start = Math.max(blocks[index].start, Math.floor(at / 1000) * 1000);

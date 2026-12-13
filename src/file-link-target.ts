@@ -14,6 +14,16 @@ function positiveSafeInteger(value: string | undefined): number | undefined {
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined;
 }
 
+function splitLocation(
+  value: string,
+  match: RegExpMatchArray
+): { resource: string; line: number; column: number | undefined } | null {
+  const line = positiveSafeInteger(match[1]);
+  const column = positiveSafeInteger(match[2]);
+  if (line === undefined || (match[2] !== undefined && column === undefined)) return null;
+  return { resource: value.slice(0, -match[0].length), line, column };
+}
+
 function hasUriScheme(value: string): boolean {
   return /^[A-Za-z][A-Za-z0-9+.-]*:/.test(value);
 }
@@ -42,6 +52,10 @@ export function hasWindowsReservedDeviceName(value: string): boolean {
         segment.replace(/^[A-Za-z]:/, "").split(".")[0].replace(/ +$/, "")
       )
     );
+}
+
+export function isWindowsDriveAbsolutePath(value: string): boolean {
+  return /^[A-Za-z]:[\\/]/.test(value);
 }
 
 export function isWindowsDriveRelativePath(value: string): boolean {
@@ -85,10 +99,9 @@ export function parseFileLinkTarget(target: string, platform: FileLinkPlatform):
 
   const hashLocation = resource.match(/#L(\d+)(?:C(\d+))?$/);
   if (hashLocation) {
-    line = positiveSafeInteger(hashLocation[1]);
-    column = positiveSafeInteger(hashLocation[2]);
-    if (line === undefined || (hashLocation[2] !== undefined && column === undefined)) return null;
-    resource = resource.slice(0, -hashLocation[0].length);
+    const location = splitLocation(resource, hashLocation);
+    if (!location) return null;
+    ({ resource, line, column } = location);
     if (
       resource.includes("#") ||
       /:\d+(?::\d+)?$/.test(resource) ||
@@ -100,10 +113,9 @@ export function parseFileLinkTarget(target: string, platform: FileLinkPlatform):
     if (resource.includes("#") || hasNegativeColonLocation(resource)) return null;
     const colonLocation = resource.match(/:(\d+)(?::(\d+))?$/);
     if (colonLocation) {
-      line = positiveSafeInteger(colonLocation[1]);
-      column = positiveSafeInteger(colonLocation[2]);
-      if (line === undefined || (colonLocation[2] !== undefined && column === undefined)) return null;
-      resource = resource.slice(0, -colonLocation[0].length);
+      const location = splitLocation(resource, colonLocation);
+      if (!location) return null;
+      ({ resource, line, column } = location);
     }
   }
 
@@ -158,8 +170,7 @@ export function parseFileLinkTarget(target: string, platform: FileLinkPlatform):
     return null;
   }
 
-  const windowsAbsolute = /^[A-Za-z]:[\\/]/.test(decodedResource);
-  if (!windowsAbsolute && hasUriScheme(decodedResource)) return null;
+  if (!isWindowsDriveAbsolutePath(decodedResource) && hasUriScheme(decodedResource)) return null;
   if (decodedResource === "." || decodedResource === "..") return null;
 
   return {

@@ -32,6 +32,7 @@ import {
   waitNotificationMessage,
   waitNotifyBell,
   waitNotifyLine,
+  waitNotifyPending,
   waitNotifyRewakeText,
   waitNotifyStep,
   waitNotifyStopHook,
@@ -201,7 +202,7 @@ function evaluate(s: Session): void {
     items,
   });
   tab.episode = episode;
-  setArmed(tab, settings.enabled && items.length > 0 && !episode.notified && remoteControl !== "refused");
+  setArmed(tab, waitNotifyPending(episode, settings.enabled, remoteControl, items.length));
   const need = inputNeedStep(settings.enabled ? [...tab.pendingInputs.values()] : [], tab.laisoraInputAt, now, remoteControl);
   const wakeAts = [
     ...(action.kind === "arm" ? [action.at] : []),

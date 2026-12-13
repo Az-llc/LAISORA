@@ -1,6 +1,5 @@
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
-import { claudeConfigDir } from "./claude-env";
+import { claudeUserSettingsFile } from "./claude-env";
 import { listenerSet } from "./listener-set";
 
 type ClaudeCodeSettings = { model?: string; defaultMode?: string; autoContinueAtUsageLimit?: boolean; cleanupPeriodDays?: unknown; env?: unknown };
@@ -18,7 +17,7 @@ export function invalidateClaudeCodeSettingsCache(): void {
 
 function readClaudeCodeSettingsUncached(): ClaudeCodeSettings {
   try {
-    const raw = JSON.parse(readFileSync(join(claudeConfigDir(), "settings.json"), "utf8"));
+    const raw = JSON.parse(readFileSync(claudeUserSettingsFile(), "utf8"));
     return {
       autoContinueAtUsageLimit: raw.autoContinueAtUsageLimit !== false,
       cleanupPeriodDays: raw.cleanupPeriodDays,

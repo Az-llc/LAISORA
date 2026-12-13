@@ -29,8 +29,10 @@ export function decodeAskResolution(entry: string): AskResolutionRecord | undefi
   }
 }
 
+const askContentKey = (content: string): string => `content:${content}`;
+
 export function askResolutionKey(record: AskResolutionRecord): string {
-  return record.identity.message ?? `content:${record.identity.content}`;
+  return record.identity.message ?? askContentKey(record.identity.content);
 }
 
 export function mergeAskResolutions(old: readonly string[], updates: readonly AskResolutionRecord[], withdrawn: readonly AskResolutionRecord[] = []): string[] {
@@ -41,7 +43,7 @@ export function mergeAskResolutions(old: readonly string[], updates: readonly As
   }
   for (const record of withdrawn) entries.delete(askResolutionKey(record));
   for (const record of updates) {
-    if (record.identity.message) entries.delete(`content:${record.identity.content}`);
+    if (record.identity.message) entries.delete(askContentKey(record.identity.content));
     entries.set(askResolutionKey(record), encodeAskResolution(record));
   }
   return [...entries.values()].slice(-ASK_MARKS_MAX);
@@ -76,6 +78,9 @@ const decodedResolutions = (entries: readonly string[]): AskResolutionRecord[] =
 const sameStrings = (a: readonly string[], b: readonly string[]): boolean =>
   a.length === b.length && a.every((entry, index) => entry === b[index]);
 
+const unionDismissed = (old: readonly string[], added: readonly string[]): string[] =>
+  [...new Set([...old, ...added])].slice(-ASK_MARKS_MAX);
+
 function unionAskMarks(kept: AskMarks, old: AskMarks): AskMarks {
   const checked = Object.fromEntries([...Object.entries(old.checked).filter(([message]) => !(message in kept.checked)), ...Object.entries(kept.checked)].slice(-ASK_MARKS_MAX));
   const checkedTags: Record<string, string> = {};
@@ -86,7 +91,7 @@ function unionAskMarks(kept: AskMarks, old: AskMarks): AskMarks {
     if (kept.checkedPosted[message] === true || old.checkedPosted[message] === true) checkedPosted[message] = true;
   }
   return {
-    dismissed: [...new Set([...old.dismissed, ...kept.dismissed])].slice(-ASK_MARKS_MAX),
+    dismissed: unionDismissed(old.dismissed, kept.dismissed),
     resolved: mergeAskResolutions(old.resolved, decodedResolutions(kept.resolved)),
     checked, checkedTags, checkedPosted,
   };
@@ -106,7 +111,7 @@ export function applyAskMarkEdit(marks: AskMarks, edit: AskMarkEdit): AskMarks {
     case "dismiss": {
       const known = new Set(marks.dismissed);
       if (edit.messages.every((message) => known.has(message))) return marks;
-      return { ...marks, dismissed: [...new Set([...marks.dismissed, ...edit.messages])].slice(-ASK_MARKS_MAX) };
+      return { ...marks, dismissed: unionDismissed(marks.dismissed, edit.messages) };
     }
     case "resolve": {
       const resolved = mergeAskResolutions(marks.resolved, decodedResolutions(edit.records), decodedResolutions(edit.withdrawn));

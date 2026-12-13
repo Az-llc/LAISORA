@@ -1,5 +1,6 @@
 import * as l10n from "@vscode/l10n";
 import { summarizeToolInput } from "../protocol";
+import { UNMEASURED_LABEL } from "../plan-steps";
 
 export function toolSummary(ev: { toolName: string; inputPreview: string; inputSummary?: string }): string {
   if (ev.inputSummary) return ev.inputSummary;
@@ -41,6 +42,10 @@ export function approxTitle(title: string, approximate: unknown): string {
 
 export function approxDuration(ms: number, approximate: unknown): string {
   return approx(formatDuration(ms), approximate);
+}
+
+export function measuredDurationText(ms: number | null, approximate: unknown): string {
+  return ms === null ? UNMEASURED_LABEL : approxDuration(ms, approximate);
 }
 
 export function clock(ms: number): string {

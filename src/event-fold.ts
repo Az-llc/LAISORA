@@ -2,6 +2,7 @@ import { fallbackTakesOverModel, foldModelFallback, isHistoryEvent, stampFallbac
 import type { ModelFallbackState, ModelInfo, RestoredAgent } from "./protocol";
 import type { ClaudeConversation } from "./claudeHost";
 import type { HostArtifactAccess } from "./artifact-access";
+import type { HydrationJournalEntry } from "./resume-hydration";
 import { applyActivityEvent, type BackgroundActivityState } from "./background-activity";
 import { attachTimeBucketRequestNumbers, foldTimeBuckets, inProgressStepOfDelegation } from "./time-buckets";
 import { clearCancelledFirstHumanMessage, foldEvidence, type SemanticEvidenceIndex } from "./evidence-index";
@@ -149,9 +150,66 @@ export function dropLogLine(title: string, drop: ConversationDrop, kind: string)
   return `[${title}] [drop] ${drop === "detached" ? "detached conversation event" : "stale event from old conversation"}: ${kind}`;
 }
 
+export function missingTimestampLogLine(title: string, kind: string): string {
+  return `[${title}] [contract] ${kind} に timestamp が無い（実時計で補完しない・破棄）`;
+}
+
+export function envelopeEvent(
+  source: { conversation?: ClaudeConversation | null; generation: number },
+  partial: NormalizedEventBody & { provenance?: EventProvenance },
+  conversationId: string | undefined,
+  seq: number,
+  timestamp: number
+): NormalizedEvent {
+  return {
+    ...partial,
+    backendId: "claude",
+    conversationId: conversationId ?? source.conversation?.conversationId ?? "pending",
+    generation: source.generation,
+    seq,
+    timestamp,
+  } as NormalizedEvent;
+}
+
 function droppedEvent(draft: EventFoldDraft, effects: FoldEffect[], drop: ConversationDrop, kind: string): FoldEventResult {
   effects.push({ type: "log", message: dropLogLine(draft.title, drop, kind) });
   return { draft, normalizedEvent: null, effects };
+}
+
+export function replayJournalEntries(
+  draft: EventFoldDraft,
+  journal: readonly HydrationJournalEntry[],
+  from: number,
+  to: number,
+  accept: (entry: HydrationJournalEntry, fold: () => FoldEventResult) => void
+): number {
+  let dropped = 0;
+  for (let i = from; i < to; i++) {
+    const entry = journal[i];
+    if (entry.verdict !== "accepted") {
+      if (entry.meta?.gapBoundaries !== undefined && entry.meta.gapBoundaries.length > 0) {
+        draft.carriedGapBoundaries.push(...entry.meta.gapBoundaries);
+      }
+      if (entry.verdict === "dropped-timestamp") dropped += 1;
+      continue;
+    }
+    accept(entry, () => foldEventState(draft, entry.partial, entry.conversationId, {
+      ...(entry.meta ?? {}),
+      suppressPost: true,
+      arrivalJudged: true,
+    }));
+  }
+  return dropped;
+}
+
+export function foldStatusEvent(
+  target: { auth: AuthStatus | null; commands: SlashCommandInfo[]; lastContextTotalTokens: number | null },
+  event: NormalizedEventBody
+): void {
+  if (event.kind === "auth_status") target.auth = event.auth;
+  else if (event.kind === "commands_changed") {
+    target.commands = event.commands.filter((command) => !isInternalSlashCommand(command));
+  } else if (event.kind === "context_usage") target.lastContextTotalTokens = event.totalTokens;
 }
 
 export function foldEventState(
@@ -171,14 +229,7 @@ export function foldEventState(
   const stamped = eventTime(partial, meta?.timestamp, draft.lastEventTimestamp, Date.now());
   const at = stamped ?? draft.lastEventTimestamp ?? UNOBSERVED_TIME;
   if (isGuardrailOnlyEventKind(partial.kind)) {
-    const ev = {
-      ...partial,
-      backendId: "claude",
-      conversationId: conversationId ?? draft.conversation?.conversationId ?? "pending",
-      generation: draft.generation,
-      seq: draft.seq,
-      timestamp: at,
-    } as NormalizedEvent;
+    const ev = envelopeEvent(draft, partial, conversationId, draft.seq, at);
     const timeBuckets = draft.evidenceIndex.timeBuckets;
     foldReaders(draft, ev, true, undefined, effects);
     effects.push({ type: "schedule_guardrail_refresh" });
@@ -188,7 +239,6 @@ export function foldEventState(
     return { draft, normalizedEvent: null, effects };
   }
   if (partial.kind === "commands_changed") {
-    const visible = partial.commands.filter((command) => !isInternalSlashCommand(command));
     const hidden = partial.commands.filter((command) => isInternalSlashCommand(command));
     if (hidden.length > 0) {
       effects.push({
@@ -196,11 +246,11 @@ export function foldEventState(
         message: `[${draft.title}] internal slash commands filtered from suggest: ${hidden.map((command) => command.name).join(", ")}`,
       });
     }
-    draft.commands = visible;
+    foldStatusEvent(draft, partial);
     effects.push({
       type: "post_commands",
       tabId: draft.tabId,
-      commands: visible,
+      commands: draft.commands,
     });
     return { draft, normalizedEvent: null, effects };
   }
@@ -211,35 +261,23 @@ export function foldEventState(
     draft.timestampContractViolations += 1;
     effects.push({
       type: "log",
-      message: `[${draft.title}] [contract] ${partial.kind} に timestamp が無い（実時計で補完しない・破棄）`,
+      message: missingTimestampLogLine(draft.title, partial.kind),
     });
     return { draft, normalizedEvent: null, effects };
   }
   if (isObservedTime(meta?.timestamp) || partial.provenance?.path === "live") draft.lastEventTimestamp = Math.max(draft.lastEventTimestamp ?? at, at);
   draft.seq += 1;
   const previousFallback = draft.modelFallback;
-  const ev = stampFallbackTurnOriginal(previousFallback, {
-    ...partial,
-    backendId: "claude",
-    conversationId: conversationId ?? draft.conversation?.conversationId ?? "pending",
-    generation: draft.generation,
-    seq: draft.seq,
-    timestamp: at,
-  } as NormalizedEvent);
+  const ev = stampFallbackTurnOriginal(previousFallback, envelopeEvent(draft, partial, conversationId, draft.seq, at));
   draft.modelFallback = foldModelFallback(previousFallback, ev, draft.models);
   adoptFallbackModel(draft, previousFallback, draft.modelFallback);
-  if (ev.kind === "auth_status") {
-    draft.auth = ev.auth;
-    if (ev.auth?.sessionId) {
-      effects.push({
-        type: "resolve_owner",
-        sessionId: ev.auth.sessionId,
-        logicalGeneration: draft.logicalGeneration,
-      });
-    }
-  }
-  if (ev.kind === "context_usage") {
-    draft.lastContextTotalTokens = ev.totalTokens;
+  foldStatusEvent(draft, ev);
+  if (ev.kind === "auth_status" && ev.auth?.sessionId) {
+    effects.push({
+      type: "resolve_owner",
+      sessionId: ev.auth.sessionId,
+      logicalGeneration: draft.logicalGeneration,
+    });
   }
   if (ev.kind === "tool_call_finished" && !ev.isError && ev.provenance?.path === "live") {
     for (const agentId of [ev.asyncLaunchedAgentId, ev.resumedAgentId, ev.backgroundTaskId]) {
@@ -307,6 +345,10 @@ function noteCancelledUserMessages(draft: EventFoldDraft, uuids: readonly string
   }
 }
 
+function guardrailFoldFailed(draft: EventFoldDraft, error: unknown): FoldEffect {
+  return { type: "log", message: `[${draft.title}] Guardrail fold failed: ${String(error)}` };
+}
+
 function foldReaders(draft: EventFoldDraft, ev: NormalizedEvent, guardrailOnly: boolean,
   hostArtifacts: HostArtifactAccess[] | undefined, effects: FoldEffect[]): void {
   draft.sessionFacts = foldSessionFacts(draft.sessionFacts, ev);
@@ -323,10 +365,7 @@ function foldReaders(draft: EventFoldDraft, ev: NormalizedEvent, guardrailOnly: 
         for (const id of touchedSignalIds(before, draft.guardrail)) draft.liveGuardrailSignalIds.add(id);
       }
     } catch (error) {
-      effects.push({
-        type: "log",
-        message: `[${draft.title}] Guardrail fold failed: ${String(error)}`,
-      });
+      effects.push(guardrailFoldFailed(draft, error));
     }
     return;
   }
@@ -386,10 +425,7 @@ function foldReaders(draft: EventFoldDraft, ev: NormalizedEvent, guardrailOnly: 
     }
     pruneRetractedLiveIds(draft.liveGuardrailSignalIds, before, draft.guardrail);
   } catch (error) {
-    effects.push({
-      type: "log",
-      message: `[${draft.title}] Guardrail fold failed: ${String(error)}`,
-    });
+    effects.push(guardrailFoldFailed(draft, error));
   }
   if (draft.guardrailLiveSince === undefined && ev.provenance?.path === "live") {
     draft.guardrailLiveSince = ev.timestamp;

@@ -1,4 +1,5 @@
 import { isObjectRecord } from "./object-record";
+import { uiLanguage } from "./ui-language";
 
 export const REPLY_SHAPE_STYLE = "low-load-report";
 export const REPLY_SHAPE_TEMPLATE = ["media", "reply-shape.md"] as const;
@@ -19,7 +20,7 @@ const REPLY_SHAPE_WORDS: Record<ReplyShapeLocale, Record<string, string>> = {
 const REPLY_SHAPE_LOCALES = Object.keys(REPLY_SHAPE_WORDS) as ReplyShapeLocale[];
 
 export function replyShapeLocale(language: string): ReplyShapeLocale {
-  return language.toLowerCase().startsWith("ja") ? "ja" : "en";
+  return uiLanguage(language);
 }
 
 export function renderReplyShape(template: string, locale: ReplyShapeLocale): string {

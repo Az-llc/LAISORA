@@ -1,8 +1,12 @@
 import { redactAbsolutePaths } from "./path-redaction";
 import { configurationBound, configurationDefault } from "./configuration-defaults";
 import { claudeModelParts, withoutExtendedContext } from "./model-display-name";
+import { isNonNegativeNumber } from "./number-guards";
 
 export const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
+export const CLAUDE_ALIASES = ["haiku", "sonnet", "opus"] as const;
+const claudeModelTakesEffort = (model: string): boolean => model !== "haiku";
+const claudeModelEfforts = (model: string): readonly string[] => claudeModelTakesEffort(model) ? CLAUDE_EFFORTS : [];
 export type OrchestrationEffort = typeof CLAUDE_EFFORTS[number];
 export function isOrchestrationEffort(value: unknown): value is OrchestrationEffort { return (CLAUDE_EFFORTS as readonly unknown[]).includes(value); }
 export const CODEX_EFFORTS = ["low", "medium", "high", "xhigh", "max", "ultra"] as const;
@@ -123,11 +127,12 @@ function legacyEntries(value: unknown): Record<string, unknown>[] {
   return (Array.isArray(value) ? value : value ? [value] : []).filter((row) => row && typeof row === "object");
 }
 function legacyEfforts(value: unknown): string[] { return Array.isArray(value) ? value.filter((effort): effort is string => typeof effort === "string") : []; }
+export const PROBE_REASON = { timeout: "timeout", emptyOutput: "empty-output", exitPrefix: "exit:", spawnErrorPrefix: "spawn-error:" } as const;
 async function detectVersion(probe: ExecutorProbe): Promise<ExternalDetection> {
   const result = await probe.capture(["--version"]);
-  const reason = result.timeout ? "timeout" : result.spawnCode ? `spawn-error:${result.spawnCode}`
-    : result.code !== 0 ? `exit:${result.code ?? -1}` : !result.output.trim() ? "empty-output" : undefined;
-  if (result.spawnCode) return { state: "failed", path: probe.path, reason: `spawn-error:${result.spawnCode}` };
+  const reason = result.timeout ? PROBE_REASON.timeout : result.spawnCode ? `${PROBE_REASON.spawnErrorPrefix}${result.spawnCode}`
+    : result.code !== 0 ? `${PROBE_REASON.exitPrefix}${result.code ?? -1}` : !result.output.trim() ? PROBE_REASON.emptyOutput : undefined;
+  if (result.spawnCode) return { state: "failed", path: probe.path, reason: `${PROBE_REASON.spawnErrorPrefix}${result.spawnCode}` };
   return reason ? { state: "found", path: probe.path, versionNote: reason } : { state: "found", path: probe.path, version: result.output.trim() };
 }
 export const EXTERNAL_TIMEOUT_SETTING_KEY = "orchestration.externalTimeoutMinutes";
@@ -198,13 +203,14 @@ export function codexCommandSandboxState(item: CodexCommandItem | undefined): "s
   if (output.startsWith(CODEX_SANDBOX_EXEC_FAILED) && (output.includes(CODEX_SANDBOX_SETUP_ERROR) || output.includes(CODEX_SANDBOX_PROCESS_REJECTED))) return "sandbox-failed";
   return typeof item.exit_code === "number" ? "ran" : undefined;
 }
-export const USAGE_KEYS: readonly string[] = ["input_tokens", "cached_input_tokens", "output_tokens", "reasoning_output_tokens",
-  "cache_read_input_tokens", "cache_creation_input_tokens", "total_tokens", "thinking_tokens", "cache_read_tokens"];
+export const CACHE_READ_KEYS: readonly string[] = ["cache_read_input_tokens", "cache_read_tokens", "cached_input_tokens"];
+export const USAGE_KEYS: readonly string[] = ["input_tokens", "output_tokens", "reasoning_output_tokens",
+  "cache_creation_input_tokens", "total_tokens", "thinking_tokens", ...CACHE_READ_KEYS];
 export function tokenUsage(raw: unknown): TokenUsage | undefined {
   if (!raw || typeof raw !== "object") return undefined;
   const entries = Object.entries(raw).filter(([key, value]) =>
     USAGE_KEYS.includes(key)
-    && typeof value === "number" && Number.isFinite(value) && value >= 0);
+    && isNonNegativeNumber(value));
   return entries.length ? Object.freeze(Object.fromEntries(entries)) as TokenUsage : undefined;
 }
 
@@ -244,15 +250,15 @@ export const EXECUTORS: Record<ExecutorId, ExecutorDefinition> = {
   claude: {
     id: "claude", writable: true, displayName: "Claude", kind: "agent", efforts: CLAUDE_EFFORTS,
     models: (list) => list?.state === "ok"
-      ? list.models.map(({ id, label }) => ({ model: id, label, efforts: id === "haiku" ? [] : CLAUDE_EFFORTS }))
-      : ["haiku", "sonnet", "opus"].map((model) => ({ model, efforts: model === "haiku" ? [] : CLAUDE_EFFORTS })),
-    fallbackEfforts: (model) => model === "haiku" ? [] : CLAUDE_EFFORTS,
-    normalize: (row) => ({ ...row, efforts: row.model === "haiku" ? [] : row.efforts }),
+      ? list.models.map(({ id, label }) => ({ model: id, label, efforts: claudeModelEfforts(id) }))
+      : CLAUDE_ALIASES.map((model) => ({ model, efforts: claudeModelEfforts(model) })),
+    fallbackEfforts: claudeModelEfforts,
+    normalize: (row) => ({ ...row, efforts: claudeModelTakesEffort(row.model) ? row.efforts : [] }),
     legacy: (entry) => [
       ...(entry.haiku === true ? [{ executor: "claude" as const, model: "haiku", efforts: [] }] : []),
       ...["sonnet", "opus"].filter((model) => legacyEfforts(entry[model]).length).map((model) => ({ executor: "claude" as const, model, efforts: legacyEfforts(entry[model]) })),
-      ...(typeof entry.model === "string" && ["haiku", "sonnet", "opus"].includes(entry.model)
-        ? [{ executor: "claude" as const, model: entry.model, efforts: entry.model === "haiku" ? [] : typeof entry.effort === "string" ? [entry.effort] : [] }] : []),
+      ...(typeof entry.model === "string" && (CLAUDE_ALIASES as readonly string[]).includes(entry.model)
+        ? [{ executor: "claude" as const, model: entry.model, efforts: claudeModelTakesEffort(entry.model) && typeof entry.effort === "string" ? [entry.effort] : [] }] : []),
     ],
     targetKey: (role, model, effort) => `${ORCHESTRATION_PLUGIN_NAME}:${claudeAgentName(role, model)}${effort ? `-${effort}` : ""}`,
   },

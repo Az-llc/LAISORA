@@ -1,5 +1,6 @@
 import { open } from "node:fs/promises";
 import { splitCompleteLines } from "./session-display-title";
+import { RELOCATED_RECORD_TYPE, type RelocatedRecord } from "./relocated-record";
 
 export const RESUME_CWD_SCAN_BYTES = 64 * 1024;
 
@@ -29,7 +30,7 @@ export function lastRelocatedCwd(
   let cwd: string | undefined;
   let malformedLines = 0;
   for (const line of lines) {
-    if (!line.text.includes('"relocated"')) continue;
+    if (!line.text.includes(JSON.stringify(RELOCATED_RECORD_TYPE))) continue;
     let record: unknown;
     try {
       record = JSON.parse(line.text);
@@ -38,8 +39,8 @@ export function lastRelocatedCwd(
       continue;
     }
     if (typeof record !== "object" || record === null) continue;
-    const fields = record as { type?: unknown; relocatedCwd?: unknown };
-    if (fields.type !== "relocated") continue;
+    const fields = record as Partial<Record<keyof RelocatedRecord, unknown>>;
+    if (fields.type !== RELOCATED_RECORD_TYPE) continue;
     if (typeof fields.relocatedCwd === "string" && fields.relocatedCwd.length > 0) {
       cwd = fields.relocatedCwd;
     }

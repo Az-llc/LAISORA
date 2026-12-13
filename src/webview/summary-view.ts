@@ -1,10 +1,10 @@
 import * as l10n from "@vscode/l10n";
 import type { SummaryBlock, SummaryWait } from "../summary-block";
 import { element as part, markJapanese, textElement } from "./element";
+import { youKindLabel } from "./you-list";
 
 export type SummaryInlineRenderer = (text: string, target: HTMLElement) => void;
 
-const waitKindLabel = (wait: SummaryWait): string => wait.kind === "approve" ? l10n.t("Approval") : wait.kind === "check" ? l10n.t("Machine check") : l10n.t("Decision");
 
 export function renderSummary(summary: SummaryBlock, inline?: SummaryInlineRenderer): HTMLElement {
   const rich = (tag: "div" | "span" | "li", cls: string, text: string): HTMLElement => {
@@ -48,7 +48,7 @@ export function renderSummary(summary: SummaryBlock, inline?: SummaryInlineRende
     for (const wait of summary.waiting) {
       const li = part("li", "summary-wait");
       li.dataset.waitKind = wait.kind;
-      li.append(part("span", "summary-wait-square"), part("span", `summary-wait-kind summary-wait-${wait.kind}`, waitKindLabel(wait)), textElement("span", "summary-wait-title", wait.title));
+      li.append(part("span", "summary-wait-square"), part("span", `summary-wait-kind summary-wait-${wait.kind}`, youKindLabel(wait)), textElement("span", "summary-wait-title", wait.title));
       ul.append(li);
     }
     row(l10n.t("Waiting on you"), ul);

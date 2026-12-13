@@ -45,7 +45,6 @@ import { pendingAttachments } from "./pending-attachments";
 import { buildHandoffNoticeEnvelope, handoffContinueMessage, handoffNoticeTitle } from "./steering-envelope";
 import { continuedWorkSummaryAfterSend } from "./closing-summary";
 import {
-  CACHE_EXPIRY_MIN_TOTAL_TOKENS,
   HANDED_OFF_SOURCES_KEY,
   autoHandoffPermitted,
   autoHandoffGateOpen,
@@ -60,6 +59,7 @@ import {
   noteNoticeTurnInterrupted,
   cacheExpiryAutoStart,
   cacheExpiryDeadline,
+  cacheExpiryWindow,
   continueAfterHandoff,
   continueMissedLineShown,
   decisionPendingSinceUserSend,
@@ -433,9 +433,12 @@ async function runHandoff(st: SessionStore, sender: vscode.Webview | null, targe
     st.post({ ...done, tabId: target.tabId });
     st.post({ ...done, tabId: forkSession.tabId });
     const generation = forkSession.logicalGeneration;
+    const repostDoneToFork = (): void => {
+      if (forkSession.logicalGeneration === generation && !forkSession.closed) st.post({ ...done, tabId: forkSession.tabId });
+    };
     void settleHandoffContextUsage(startMeasurement, contextUsage).then(async () => {
       if (!target.closed) st.post({ ...done, tabId: target.tabId });
-      if (forkSession.logicalGeneration === generation && !forkSession.closed) st.post({ ...done, tabId: forkSession.tabId });
+      repostDoneToFork();
       const saveFinal = async (): Promise<void> => {
         await handoffContextUsage().write(outcome.forkSessionId, { ...contextUsage });
       };
@@ -446,7 +449,7 @@ async function runHandoff(st: SessionStore, sender: vscode.Webview | null, targe
       await saveFinal();
     }).catch((error) => {
       output.appendLine("[handoff] context snapshot could not be saved: " + String(error));
-      if (forkSession.logicalGeneration === generation && !forkSession.closed) st.post({ ...done, tabId: forkSession.tabId });
+      repostDoneToFork();
     });
     const carried = waitNotifyCarryOf(target);
     carry = carried;
@@ -921,9 +924,8 @@ function evaluateAutoHandoff(s: Session, tab: AutoHandoffTab, usage: Extract<Nor
 }
 
 function armCacheExpiryTimer(s: Session, tab: AutoHandoffTab, totalTokens: number): void {
-  const settings = readAutoHandoffSettings();
-  const deadline = cacheExpiryDeadline(tab.response);
-  if (!settings.cacheExpiryEnabled || deadline === undefined || totalTokens < CACHE_EXPIRY_MIN_TOTAL_TOKENS || tab.timer !== undefined) return;
+  const window = cacheExpiryWindow(readAutoHandoffSettings(), tab.response, totalTokens);
+  if (window === undefined || tab.timer !== undefined) return;
   tab.timer = setTimeout(() => {
     tab.timer = undefined;
     if (s.closed || autoHandoffTabs.get(s) !== tab || s.logicalGeneration !== tab.memory.generation) return;
@@ -938,7 +940,7 @@ function armCacheExpiryTimer(s: Session, tab: AutoHandoffTab, totalTokens: numbe
     if (start === undefined) return;
     tab.candidate = start;
     tryAutoHandoff(s);
-  }, Math.max(0, deadline.at - Date.now()));
+  }, Math.max(0, window.at - Date.now()));
 }
 
 function noteNoticeTurnEnded(s: Session, tab: AutoHandoffTab, turnId: string | undefined, interrupted: boolean): void {

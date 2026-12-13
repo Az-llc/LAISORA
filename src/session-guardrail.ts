@@ -1,4 +1,4 @@
-import { getLaisoraConfiguration } from "./claude-settings";
+import { laisoraSettingOr } from "./laisora-setting";
 
 import type { ClaudeConversation } from "./claudeHost";
 import {
@@ -52,12 +52,12 @@ export interface SessionGuardrailHost {
 export class SessionGuardrail {
   private guardrailRefreshTimer: ReturnType<typeof setTimeout> | null = null;
   private guardrailTickTimer: ReturnType<typeof setTimeout> | null = null;
-  notifiedGuardrailSignalIds = new Set<string>();
-  guardrailLedger: GuardrailActionLedger = {};
+  readonly notifiedGuardrailSignalIds = new Set<string>();
+  guardrailLedger!: GuardrailActionLedger;
   reportedSignalIds = new Set<string>();
-  pendingReportSignalIds: string[] = [];
-  lastReportedDroppedSignalCount = 0;
-  undeliveredReports: UndeliveredReports = NO_UNDELIVERED_REPORTS;
+  pendingReportSignalIds!: string[];
+  lastReportedDroppedSignalCount!: number;
+  undeliveredReports!: UndeliveredReports;
   readonly guardrailExecutor: GuardrailExecutor = {
     warn: (decision, signals) => {
       for (const signal of signals) {
@@ -79,18 +79,25 @@ export class SessionGuardrail {
           divergenceReport?: DivergenceReport;
         }
       | undefined
-  ) {}
+  ) {
+    this.reset();
+  }
+
+  reset(): void {
+    this.notifiedGuardrailSignalIds.clear();
+    this.guardrailLedger = {};
+    this.reportedSignalIds.clear();
+    this.pendingReportSignalIds = [];
+    this.lastReportedDroppedSignalCount = 0;
+    this.undeliveredReports = NO_UNDELIVERED_REPORTS;
+    this.clearGuardrailRefreshTimer();
+    this.clearGuardrailTickTimer();
+  }
 
   guardrailPolicy(): GuardrailPolicy {
-    let raw: unknown = 1;
-    try {
-      raw = getLaisoraConfiguration().get<unknown>("guardrail.autoMaxLevel");
-    } catch {
-      raw = 1;
-    }
     return {
       ...DEFAULT_GUARDRAIL_POLICY,
-      autoMaxLevel: normalizeAutoMaxLevel(raw, DEFAULT_GUARDRAIL_POLICY.autoMaxLevel),
+      autoMaxLevel: normalizeAutoMaxLevel(laisoraSettingOr("guardrail.autoMaxLevel", 1), DEFAULT_GUARDRAIL_POLICY.autoMaxLevel),
     };
   }
 
@@ -185,11 +192,7 @@ export class SessionGuardrail {
       this.host.guardrail
     );
     this.pendingReportSignalIds = batch.pending;
-    if (batch.droppedPendingCount > 0) {
-      output.appendLine(
-        `[${this.host.title}] [guardrail] report pending overflow: dropped ${batch.droppedPendingCount} oldest signals (cap=${MAX_PENDING_REPORT_SIGNALS})`
-      );
-    }
+    this.logPendingOverflow(batch.droppedPendingCount);
     if (batch.send.length === 0) return;
     const sendSummaries = batch.send;
     const sendIds = sendSummaries.map((s) => s.signalId);
@@ -222,13 +225,17 @@ export class SessionGuardrail {
     );
     this.reportedSignalIds = settled.reportedSignalIds;
     this.pendingReportSignalIds = settled.pendingSignalIds;
-    if (settled.droppedPendingCount > 0) {
-      output.appendLine(
-        `[${this.host.title}] [guardrail] report pending overflow: dropped ${settled.droppedPendingCount} oldest signals (cap=${MAX_PENDING_REPORT_SIGNALS})`
-      );
-    }
+    this.logPendingOverflow(settled.droppedPendingCount);
     if (settled.logLine) {
       output.appendLine(`[${this.host.title}] ${settled.logLine}`);
+    }
+  }
+
+  private logPendingOverflow(droppedPendingCount: number): void {
+    if (droppedPendingCount > 0) {
+      output.appendLine(
+        `[${this.host.title}] [guardrail] report pending overflow: dropped ${droppedPendingCount} oldest signals (cap=${MAX_PENDING_REPORT_SIGNALS})`
+      );
     }
   }
 

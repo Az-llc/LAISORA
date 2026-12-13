@@ -1,7 +1,8 @@
 import * as l10n from "@vscode/l10n";
-import { closeGlyphButton } from "./close-button";
+import { inspectorDialog } from "./inspector-dialog";
 import { IMPROVEMENT_VERDICTS_FENCE } from "../improvement-brief";
-import { buttonElement } from "./element";
+import { buttonElement, decorativeSvg, setTitleAndAriaLabel, svgElement, togglePressed } from "./element";
+import { setNewest } from "../evict-oldest";
 
 export const PREVIEW_LINE_COUNT = 8;
 export const COLLAPSE_LINE_LIMIT = PREVIEW_LINE_COUNT;
@@ -65,12 +66,6 @@ export interface CodeBlockOptions {
   key: string | undefined;
 }
 
-const SVG_NS = "http://www.w3.org/2000/svg";
-
-export function svgElement<K extends keyof SVGElementTagNameMap>(name: K): SVGElementTagNameMap[K] {
-  return document.createElementNS(SVG_NS, name);
-}
-
 const CODE_ACTION_ICONS = {
   copy: "M6 5V2.5h7.5V10H11M2.5 5.5H10v8H2.5z",
   check: "M3 8l3 3 7-7",
@@ -84,10 +79,7 @@ const CODE_ACTION_ICONS = {
 };
 
 export function codeActionIcon(kind: keyof typeof CODE_ACTION_ICONS): SVGSVGElement {
-  const svg = svgElement("svg");
-  svg.setAttribute("viewBox", "0 0 16 16");
-  svg.setAttribute("aria-hidden", "true");
-  svg.setAttribute("focusable", "false");
+  const svg = decorativeSvg(svgElement("svg"), "0 0 16 16");
   const path = svgElement("path");
   path.setAttribute("d", CODE_ACTION_ICONS[kind]);
   svg.appendChild(path);
@@ -134,35 +126,37 @@ export function forgetCodeBlockStates(tabId: string, replyId?: string): void {
   }
 }
 
-function rememberWrap(key: string, wrapped: boolean): void {
-  blockWraps.delete(key);
-  blockWraps.set(key, wrapped);
-  if (blockWraps.size > MAX_REMEMBERED_CODE_WRAPS) blockWraps.delete(blockWraps.keys().next().value!);
-}
+export const CODE_CONTROL_CLASSES = {
+  wrap: "code-wrap-button",
+  copy: "code-copy-button",
+  open: "codeblock-open",
+  preview: "artifact-preview-button",
+} as const;
+
+const KEYED_CODE_BLOCK = "pre.codeblock[data-code-key]";
 
 function wrapToggle(pre: HTMLElement, deps: CodeBlockDeps, key: string | undefined): HTMLButtonElement {
-  const button = buttonElement("code-wrap-button");
+  const button = buttonElement(CODE_CONTROL_CLASSES.wrap);
   button.setAttribute("aria-label", l10n.t("Wrap lines"));
   const apply = (wrapped: boolean): void => {
-    pre.classList.toggle("is-wrapped", wrapped);
-    button.setAttribute("aria-pressed", String(wrapped));
+    togglePressed(pre, "is-wrapped", button, wrapped);
     button.title = wrapped ? l10n.t("Disable line wrapping") : l10n.t("Wrap lines");
     button.replaceChildren(codeActionIcon(wrapped ? "wrap" : "nowrap"));
   };
   button.addEventListener("click", () => {
     const wrapped = !pre.classList.contains("is-wrapped");
     apply(wrapped);
-    if (key !== undefined) rememberWrap(key, wrapped);
+    if (key !== undefined) setNewest(blockWraps, key, wrapped, MAX_REMEMBERED_CODE_WRAPS);
     deps.wrapDefault.set(wrapped);
   });
   const remembered = key === undefined ? undefined : blockWraps.get(key);
   const initial = remembered ?? deps.wrapDefault.get();
-  if (key !== undefined && remembered === undefined) rememberWrap(key, initial);
+  if (key !== undefined && remembered === undefined) setNewest(blockWraps, key, initial, MAX_REMEMBERED_CODE_WRAPS);
   apply(initial);
   return button;
 }
 
-const FOCUSABLE_CODE_CONTROLS = ["code-wrap-button", "code-copy-button", "codeblock-open", "artifact-preview-button"];
+const FOCUSABLE_CODE_CONTROLS: readonly string[] = Object.values(CODE_CONTROL_CLASSES);
 
 export interface CodeFocus {
   key: string;
@@ -170,13 +164,13 @@ export interface CodeFocus {
 }
 
 function findCodeBlock(root: ParentNode, key: string): HTMLElement | undefined {
-  return Array.from(root.querySelectorAll<HTMLElement>("pre.codeblock[data-code-key]")).find((pre) => pre.dataset.codeKey === key);
+  return Array.from(root.querySelectorAll<HTMLElement>(KEYED_CODE_BLOCK)).find((pre) => pre.dataset.codeKey === key);
 }
 
 export function captureCodeFocus(container: HTMLElement): CodeFocus | undefined {
   const active = document.activeElement;
   if (!(active instanceof HTMLElement) || !container.contains(active)) return undefined;
-  const pre = active.closest<HTMLElement>("pre.codeblock[data-code-key]");
+  const pre = active.closest<HTMLElement>(KEYED_CODE_BLOCK);
   if (!pre?.dataset.codeKey) return undefined;
   return { key: pre.dataset.codeKey, control: active === pre ? undefined : FOCUSABLE_CODE_CONTROLS.find((c) => active.classList.contains(c)) };
 }
@@ -217,9 +211,8 @@ export function assembleCodeBlock(
   const wrap = wrapToggle(pre, deps, options.key);
 
   const openTitle = l10n.t("Open full view");
-  const open = buttonElement("codeblock-open");
-  open.title = openTitle;
-  open.setAttribute("aria-label", openTitle);
+  const open = buttonElement(CODE_CONTROL_CLASSES.open);
+  setTitleAndAriaLabel(open, openTitle);
   open.setAttribute("aria-haspopup", "dialog");
   const show = (): void => openCodeReader(collapsed ? pre : open, options.key, lang, content, deps, pre.classList.contains("is-wrapped"));
   open.addEventListener("click", show);
@@ -275,59 +268,28 @@ class CodeReader {
   private openerKey: string | undefined;
 
   constructor(private readonly deps: CodeBlockDeps) {
-    this.root = document.createElement("section");
-    this.root.className = "work-inspector code-reader";
-    this.root.hidden = true;
-    const scrim = document.createElement("div");
-    scrim.className = "wi-scrim";
-    scrim.addEventListener("click", () => this.hide());
-    this.pop = document.createElement("div");
-    this.pop.className = "wi-pop";
-    this.pop.setAttribute("role", "dialog");
-    this.pop.setAttribute("aria-modal", "true");
-    this.pop.setAttribute("aria-labelledby", "code-reader-label");
-    this.pop.addEventListener("keydown", (e) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        this.hide();
-      }
-    });
-
-    const head = document.createElement("header");
-    head.className = "wi-head";
-    const line = document.createElement("div");
-    line.className = "wi-head-line";
+    const dialog = inspectorDialog("work-inspector code-reader", "code-reader-label", () => this.hide());
+    this.root = dialog.root;
+    this.pop = dialog.pop;
+    this.max = dialog.max;
+    this.close = dialog.close;
     this.label = document.createElement("span");
     this.label.className = "l-label code-reader-label";
     this.label.id = "code-reader-label";
-    const actions = document.createElement("div");
-    actions.className = "wi-actions code-reader-actions";
+    dialog.actions.classList.add("code-reader-actions");
     this.copySlot = document.createElement("span");
     this.copySlot.className = "code-reader-copy";
     this.wrap = buttonElement("wi-act", l10n.t("Wrap lines"));
     this.wrap.addEventListener("click", () => this.setWrapped(!this.code.classList.contains("is-wrapped")));
-    this.max = buttonElement("wi-act wi-max");
-    this.max.title = l10n.t("Maximize / restore");
-    this.max.setAttribute("aria-label", this.max.title);
-    const maxIcon = document.createElement("span");
-    maxIcon.className = "wi-max-icon";
-    this.max.append(maxIcon);
-    this.max.addEventListener("click", () => this.setMaximized(!this.pop.classList.contains("max")));
-    this.close = buttonElement("wi-act wi-close");
-    this.close.setAttribute("aria-keyshortcuts", "Escape");
-    closeGlyphButton(this.close, l10n.t("Close (Esc)"));
-    this.close.addEventListener("click", () => this.hide());
-    actions.append(this.copySlot, this.wrap, this.max, this.close);
-    line.append(this.label, actions);
-    head.appendChild(line);
+    dialog.actions.prepend(this.copySlot, this.wrap);
+    dialog.line.prepend(this.label);
 
     const body = document.createElement("div");
     body.className = "wi-body code-reader-body";
     this.code = document.createElement("code");
     this.code.className = "code-reader-code";
     body.appendChild(this.code);
-    this.pop.append(head, body);
-    this.root.append(scrim, this.pop);
+    this.pop.append(body);
     document.body.appendChild(this.root);
   }
 
@@ -360,12 +322,10 @@ class CodeReader {
   }
 
   private setWrapped(wrapped: boolean): void {
-    this.code.classList.toggle("is-wrapped", wrapped);
-    this.wrap.setAttribute("aria-pressed", String(wrapped));
+    togglePressed(this.code, "is-wrapped", this.wrap, wrapped);
   }
 
   private setMaximized(maximized: boolean): void {
-    this.pop.classList.toggle("max", maximized);
-    this.max.setAttribute("aria-pressed", String(maximized));
+    togglePressed(this.pop, "max", this.max, maximized);
   }
 }

@@ -6,7 +6,7 @@ import { appearanceSectionTitle } from "./accent-settings";
 import { isConvMessageEvent } from "../conv-renderable";
 import { GREETING_SLOTS, welcomeGreetings, welcomeNews, welcomeTips, type GreetingSlot, type GreetingSpecialDay, type WelcomeGreetings, type WelcomeNewsItem, type WelcomeTip } from "../welcome-content";
 import type { NormalizedEvent, SettingsRevealTarget, WebviewToHost, WelcomeState, WelcomeTab } from "../protocol";
-import { element, buttonElement, labelledElement } from "./element";
+import { element, buttonElement, inlineCodeElement, labelledElement } from "./element";
 
 declare const __LAISORA_WELCOME_MARK__: string;
 
@@ -113,7 +113,7 @@ function historyIcon(): HTMLElement {
 function appendInline(target: HTMLElement, text: string): void {
   for (const part of inlineParts(text)) {
     if (part.kind === "text") target.append(part.text);
-    else if (part.kind === "code") target.appendChild(element("code", "inline-code", part.text));
+    else if (part.kind === "code") target.appendChild(inlineCodeElement(part.text));
     else target.appendChild(historyIcon());
   }
 }
@@ -198,6 +198,11 @@ export class WelcomeView {
     return link;
   }
 
+  private appendTextWithSetting(parent: HTMLElement, text: string, setting: SettingsRevealTarget | undefined): void {
+    appendInline(parent, text);
+    if (setting) parent.append(" ", this.settingLink(setting));
+  }
+
   private buildNewsCard(version: string): HTMLElement {
     const close = closeGlyphButton(buttonElement("welcome-close"), l10n.t("Close the news"), l10n.t("Close the news"));
     close.addEventListener("click", () => {
@@ -209,8 +214,7 @@ export class WelcomeView {
     for (const item of welcomeNews()[version] ?? []) {
       const row = element("li", "welcome-news-row");
       const text = element("span", "welcome-news-text");
-      appendInline(text, item.text);
-      if (item.setting) text.append(" ", this.settingLink(item.setting));
+      this.appendTextWithSetting(text, item.text, item.setting);
       row.append(element("span", "l-label welcome-news-kind", NEWS_KIND_LABELS[item.kind]), text);
       list.appendChild(row);
     }
@@ -229,8 +233,7 @@ export class WelcomeView {
       const title = element("div", "welcome-tip-title");
       title.append(element("span", "welcome-tip-number", String(index + 1).padStart(2, "0")), tip.title);
       const body = element("div", "welcome-tip-body");
-      appendInline(body, tip.body);
-      if (tip.setting) body.append(" ", this.settingLink(tip.setting));
+      this.appendTextWithSetting(body, tip.body, tip.setting);
       item.append(title, body);
       stack.appendChild(item);
       return item;

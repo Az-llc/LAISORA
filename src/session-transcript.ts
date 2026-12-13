@@ -1,13 +1,14 @@
 import { captureToolIntentInput } from "./tool-intent";
 import { escapeRegExp } from "./regexp-escape";
 import type { RosterSource } from "./roster-evidence";
-import { apiRetryEvent, localCommandOutput, taskNotificationDisplayFields, taskNotificationPreview, toolResultPreview } from "./transcript-display";
+import { apiRetryEvent, localCommandOutput, nextTaskNotificationFields, taskNotificationDisplayFields, toolResultPreview } from "./transcript-display";
 import type { HostArtifactAccess } from "./artifact-access";
 import type { AssistantUsage, AskUserQuestionSpec, EventProvenance, ImageRefInfo, NormalizedEventBody, RestoredAgent, RestoredApprovalCard, ResumePreviewMessage, TaskNotificationInfo } from "./protocol";
 import type { ConversationMessage } from "./conversation-history";
 import { assistantUsageFromRaw, CONVERSATION_TEXT_MAX, isObservedTime, RESUME_PREVIEW_MESSAGE_MAX, summarizeToolInput } from "./protocol";
 import { surrogateSafeEnd } from "./text-clip";
 import type { WorkCoverage } from "./work-model";
+import { addTranscriptGapCount, type TranscriptGapCount } from "./transcript-gap-count";
 import { compactBoundaryTime } from "./time-buckets";
 import { extractResumeSignals, extractStage0ToolFields, isResumeSignalToolName, parseTaskNotification, type Stage0ToolFields } from "./tool-observation";
 import { redactAbsolutePaths, redactOptional } from "./path-redaction";
@@ -18,7 +19,8 @@ import { fileIdentityOf, sameFileIdentity, type FileIdentity } from "./path-cont
 import {
   formatRefusalMessage,
   extractAssistantTextBlocks,
-  isApiErrorFrame,
+  isRefusalErrorProse,
+  assistantMessageIdOf,
   isReplacedErrorProse,
   recordedModelOf,
   accountErrorEvent,
@@ -27,7 +29,7 @@ import {
   parseRefusalStop,
   isRemoteHumanRecord,
 } from "./claude-normalizer";
-import { HANDOFF_TAG, parseHandoffEnvelope, type HandoffEnvelopeV2, type HandoffParseResult } from "./handoff-envelope";
+import { HANDOFF_TAG, parseHandoffEnvelope, type HandoffEnvelopeV2, type HandoffParseResult, type HandoffUtterance } from "./handoff-envelope";
 import { capVerbatimText } from "./verbatim-cap";
 import { isLaisoraInputText, laisoraInputLine, parseLaisoraInput } from "./laisora-input";
 import { continuedWorkSummaryIn } from "./closing-summary";
@@ -43,6 +45,7 @@ import {
   extractHumanUserText,
   extractImageRefs,
   extractQueuedPromptRecord,
+  readInputSource,
 } from "./human-input-vocabulary";
 export { extractCliInsertedUserText, extractHumanUserText, extractImageRefs, extractQueuedPromptRecord } from "./human-input-vocabulary";
 import { isCliRejectionText, isLaisoraDenialText } from "./tool-result-signals";
@@ -50,8 +53,10 @@ import { TASK_NOTIFICATION_ORIGIN_KIND } from "./task-notification-origin";
 import { handoffNoticeCardText, handoffNoticeOf, type HandoffNoticeFacts } from "./steering-envelope";
 import { PUSH_NOTIFICATION_TOOL, isWaitNotifyRewake, waitNotifyLine, wakeLineAfterCall, type WakeLine } from "./wait-notify";
 import { toolInputPreview } from "./tool-input-preview";
-import { agentIdOfMetaName, agentIdOfTranscriptName, forkCopiedCount, forkCopiedLineCount, forkLaunchOf, forkOwnStart, withoutForkLaunchAnswer, type ForkLaunch, isSubagentMetaName, readSubagentMeta, subagentDirOf, subagentLaunchToolUseId, subagentMetaName, subagentTranscriptName, SUBAGENTS_DIR_NAME } from "./subagent-files";
+import { agentIdOfMetaName, agentIdOfTranscriptName, forkCopiedCount, forkCopiedLineCount, forkLaunchOf, forkOwnStart, handleLines, withoutForkLaunchAnswer, type ForkLaunch, isSubagentMetaName, readSubagentMeta, subagentDirOf, subagentLaunchToolUseId, subagentMetaName, subagentTranscriptName, SUBAGENTS_DIR_NAME } from "./subagent-files";
 import { isObjectRecord } from "./object-record";
+import { parsedTimestamp } from "./parsed-timestamp";
+import { isNonNegativeSafeInteger } from "./number-guards";
 
 export interface HistoryEvent {
   body: NormalizedEventBody & { provenance: EventProvenance };
@@ -121,6 +126,18 @@ function mergeReadInputs(into: ReadInputs, from: ReadInputs): void {
   for (const [p, value] of from.allowed) into.allowed.set(p, value);
 }
 
+async function recordFileStamp(inputs: ReadInputs, filePath: string): Promise<FileStamp | undefined> {
+  const current = await fileStamp(filePath).catch(() => undefined);
+  if (current !== undefined) inputs.files.set(filePath, current);
+  return current;
+}
+
+async function readStampedSubagentMeta(metaPath: string, stamp: (p: string) => Promise<unknown>, readFile: typeof import("node:fs/promises").readFile): Promise<{ meta: Record<string, unknown> | null; toolUseId: string | undefined }> {
+  await stamp(metaPath);
+  const meta = await readSubagentMeta(metaPath, (p) => readFile(p, "utf8"));
+  return { meta, toolUseId: subagentLaunchToolUseId(meta) };
+}
+
 async function fileStamp(filePath: string): Promise<FileStamp> {
   const { stat } = await import("node:fs/promises");
   try {
@@ -184,28 +201,17 @@ const USAGE_MARKER_BYTES = Buffer.from(USAGE_MARKER);
 
 async function scanUsageLines(handle: import("node:fs/promises").FileHandle, from: number, byteLength: number,
   visit: (line: string) => void): Promise<{ complete: number; partial?: string }> {
-  const chunk = Buffer.alloc(1 << 20);
-  let offset = from;
   let complete = from;
-  let pending: Buffer[] = [];
   const marked = (line: Buffer): boolean => line.indexOf(USAGE_MARKER_BYTES) !== -1;
-  while (offset < byteLength) {
-    const { bytesRead } = await handle.read(chunk, 0, Math.min(chunk.length, byteLength - offset), offset);
-    if (bytesRead === 0) break;
-    const data = chunk.subarray(0, bytesRead);
-    let start = 0;
-    for (let end = data.indexOf(10); end !== -1; end = data.indexOf(10, start)) {
-      const line = pending.length > 0 ? Buffer.concat([...pending, data.subarray(start, end)]) : data.subarray(start, end);
+  for await (const { line, end, terminated } of handleLines(handle, byteLength, from)) {
+    if (terminated) {
       if (marked(line)) visit(line.toString("utf8"));
-      pending = [];
-      start = end + 1;
-      complete = offset + start;
+      complete = end;
+    } else if (marked(line)) {
+      return { complete, partial: line.toString("utf8") };
     }
-    if (start < data.length) pending.push(Buffer.from(data.subarray(start)));
-    offset += bytesRead;
   }
-  const partial = pending.length > 0 ? Buffer.concat(pending) : undefined;
-  return partial !== undefined && marked(partial) ? { complete, partial: partial.toString("utf8") } : { complete };
+  return { complete };
 }
 
 const CHILD_USAGE_HASH_BYTES = 4096;
@@ -233,9 +239,11 @@ export function openUsageScanOwner(): UsageScanOwner {
 export function releaseUsageScanOwner(owner: UsageScanOwner): void {
   const files = usageScanOwners.get(owner);
   usageScanOwners.delete(owner);
-  for (const file of files ?? []) {
-    if (![...usageScanOwners.values()].some(held => held.has(file))) childUsageScans.delete(file);
-  }
+  for (const file of files ?? []) dropUnheldUsageScan(file);
+}
+
+function dropUnheldUsageScan(file: string): void {
+  if (![...usageScanOwners.values()].some(held => held.has(file))) childUsageScans.delete(file);
 }
 
 export function heldChildUsageScans(filePath: string): boolean {
@@ -258,7 +266,7 @@ function retainUsageScans(owner: UsageScanOwner | undefined, read: ReadonlySet<s
   for (const file of [...files ?? []]) {
     if (read.has(file)) continue;
     files!.delete(file);
-    if (![...usageScanOwners.values()].some(held => held.has(file))) childUsageScans.delete(file);
+    dropUnheldUsageScan(file);
   }
 }
 
@@ -325,15 +333,7 @@ function largeChildGap({ usageRead, malformedLineCount }: LargeChildUsageOutcome
   return !usageRead ? "unread" : malformedLineCount > 0 ? "malformed" : undefined;
 }
 
-type LargeChildCount = "usagePendingTranscriptCount" | "usageOnlyTranscriptCount" | "unreadableAgentCount";
-
-function countLargeChild(coverage: WorkCoverage, key: LargeChildCount, by = 1): void {
-  const count = (coverage[key] ?? 0) + by;
-  if (count > 0) coverage[key] = count;
-  else delete coverage[key];
-}
-
-function readLargeChildCount(usageRead: boolean): LargeChildCount {
+function readLargeChildCount(usageRead: boolean): TranscriptGapCount {
   return usageRead ? "usageOnlyTranscriptCount" : "unreadableAgentCount";
 }
 
@@ -359,8 +359,8 @@ export function foldDeferredChildCoverage(coverage: WorkCoverage,
   for (const outcome of outcomes) {
     if (outcome.item.through === undefined) {
       malformedLineCount += outcome.malformedLineCount;
-      countLargeChild(next, "usagePendingTranscriptCount", -1);
-      countLargeChild(next, readLargeChildCount(outcome.usageRead));
+      addTranscriptGapCount(next, "usagePendingTranscriptCount", -1);
+      addTranscriptGapCount(next, readLargeChildCount(outcome.usageRead));
     }
     const cause = largeChildGap(outcome);
     if (cause === undefined || outcome.item.ancestorGap === undefined) continue;
@@ -390,8 +390,7 @@ function childUsageEvents(records: readonly Record<string, unknown>[], parentToo
   const copies = forkCopiedCount(records, fork, (record) => record);
   for (const obj of records.slice(copies.copied)) {
     if (!accept(obj)) continue;
-    const rawTs = typeof obj.timestamp === "string" ? Date.parse(obj.timestamp) : NaN;
-    const recordTime = Number.isFinite(rawTs) ? rawTs : lastTimestamp;
+    const recordTime = parsedTimestamp(obj.timestamp) ?? lastTimestamp;
     lastTimestamp = recordTime;
     const event = childUsageEvent(obj, parentToolUseId, recordTime, () => turnOf(recordTime), sourcePriority, events.length);
     if (event) events.push(event as ChildUsageItem);
@@ -439,12 +438,6 @@ async function readUtf8Prefix(filePath: string, byteLength: number): Promise<str
   } finally {
     await handle.close();
   }
-}
-
-function parsedTimestamp(value: unknown): number | undefined {
-  if (typeof value !== "string") return undefined;
-  const parsed = Date.parse(value);
-  return Number.isFinite(parsed) ? parsed : undefined;
 }
 
 async function captureParentBoundary(
@@ -541,12 +534,15 @@ export async function captureResumeReadSet(parentPath: string): Promise<ResumeRe
   return { ...boundary, subagents };
 }
 
+const PARSE_YIELD_RECORDS = 500;
+const PARSE_YIELD_MS = 8;
+
 export function createParseYielder(): () => Promise<void> | undefined {
   let recordCount = 0;
   let startedAt = Date.now();
   return () => {
     recordCount++;
-    if (recordCount < 500 && Date.now() - startedAt < 8) return;
+    if (recordCount < PARSE_YIELD_RECORDS && Date.now() - startedAt < PARSE_YIELD_MS) return;
     return new Promise<void>((resolve) => setImmediate(() => {
       recordCount = 0;
       startedAt = Date.now();
@@ -1165,6 +1161,16 @@ export async function readSessionHistory(
   return read.history;
 }
 
+function completeTranscriptCoverage(): WorkCoverage {
+  return {
+    summary: "complete",
+    details: "complete",
+    source: "provider-transcript",
+    phaseHistory: "complete",
+    compactedPhaseCount: 0,
+  };
+}
+
 interface HistoryReadOutcome {
   history: SessionHistoryRead;
   launchedAt: ReadonlyMap<string, number>;
@@ -1189,19 +1195,12 @@ async function readHistory(
     return ok;
   };
   const stamp = async (p: string): Promise<FileStamp | undefined> => {
-    const current = await fileStamp(p).catch(() => undefined);
+    const current = await recordFileStamp(inputs, p);
     if (current === undefined) reusable = false;
-    else inputs.files.set(p, current);
     return current;
   };
   const launchedAt = new Map<string, number>();
-  const coverage: WorkCoverage = {
-    summary: "complete",
-    details: "complete",
-    source: "provider-transcript",
-    phaseHistory: "complete",
-    compactedPhaseCount: 0,
-  };
+  const coverage = completeTranscriptCoverage();
   let malformedLineCount = 0;
   let readError: string | undefined;
   let subagentsReadError: string | undefined;
@@ -1266,13 +1265,7 @@ async function readHistory(
       droppedTaskNotificationCount++;
       return null;
     }
-    const ordinal = (notificationOrdinals.get(notification.agentId) ?? 0) + 1;
-    notificationOrdinals.set(notification.agentId, ordinal);
-    return {
-      toolUseId: `task-notification:${notification.agentId}:${ordinal}`,
-      resultPreview: taskNotificationPreview(notification),
-      taskNotification: notification,
-    };
+    return nextTaskNotificationFields(notificationOrdinals, notification);
   };
   const collectNotificationTexts = (content: unknown): string[] => {
     if (typeof content === "string") return [content];
@@ -1428,10 +1421,10 @@ async function readHistory(
       }
       if (!usageOnly) runRoot = advanceRunRoot(runRoot, obj);
 
-      const rawTs = typeof obj.timestamp === "string" ? Date.parse(obj.timestamp) : NaN;
-      const recordTime = Number.isFinite(rawTs) ? rawTs : lastParentTimestamp;
+      const ownTime = parsedTimestamp(obj.timestamp);
+      const recordTime = ownTime ?? lastParentTimestamp;
       lastParentTimestamp = recordTime;
-      if (earlierTurnOpen && Number.isFinite(rawTs)) {
+      if (earlierTurnOpen && ownTime !== undefined) {
         earlierTurnOpen = false;
         lastTurnActivityTimestamp = recordTime;
         rawEvents.push({
@@ -1477,9 +1470,7 @@ async function readHistory(
       if (obj.type === "assistant") turnEndedByInterrupt = false;
       else if (obj.type === "user" && currentTurnId !== null && isInterruptMarker(content)) turnEndedByInterrupt = true;
       const assistantMessageId =
-        obj.type === "assistant" && typeof message?.id === "string" && message.id.length > 0
-          ? message.id
-          : null;
+        obj.type === "assistant" ? assistantMessageIdOf(message) : null;
       if (pendingUsage && pendingUsage.messageId !== assistantMessageId) {
         flushPendingUsage();
       }
@@ -1622,10 +1613,10 @@ async function readHistory(
         openPendingSilentTurn(recordTime);
         const { text, narration } = assistantRecordText(content, obj.narration_block_indexes);
         const refusalStop = parseRefusalStop(message);
-        const refusalIsErrorProse = refusalStop !== null && isApiErrorFrame(obj);
+        const refusalIsErrorProse = isRefusalErrorProse(obj, message);
         const turnId = currentTurnId ?? "replay-turn-1";
         const accountError = accountErrorEvent(obj, turnId);
-        const messageId = typeof message?.id === "string" && message.id.length > 0 ? message.id : null;
+        const messageId = assistantMessageIdOf(message);
         if (messageId && !seenAssistantUsageMessageIds.has(messageId)) {
           if (typeof message?.usage === "object" && message.usage !== null) {
             seenAssistantUsageMessageIds.add(messageId);
@@ -1746,7 +1737,7 @@ async function readHistory(
           const fields = makeNotificationFields({ agentId: obj.task_id,
             ...(typeof obj.tool_use_id === "string" && obj.tool_use_id ? { toolUseId: obj.tool_use_id } : {}),
             ...(typeof obj.status === "string" && obj.status ? { status: obj.status } : {}),
-            ...(typeof tokens === "number" && Number.isSafeInteger(tokens) && tokens >= 0 ? { tokens } : {}),
+            ...(isNonNegativeSafeInteger(tokens) ? { tokens } : {}),
             ...taskNotificationDisplayFields(obj.summary, obj.result) });
           if (fields) rawEvents.push({ body: { kind: "tool_call_finished", turnId: currentTurnId ?? "replay-turn-1",
             isError: false, ...fields, provenance: { path: "history" } },
@@ -1851,9 +1842,7 @@ async function readHistory(
         for (const metaName of entries) {
           const agentId = agentIdOfMetaName(metaName);
           if (agentId === undefined) continue;
-          await stamp(`${subagentsDir}/${metaName}`);
-          const meta = await readSubagentMeta(`${subagentsDir}/${metaName}`, (p) => readFile(p, "utf8"));
-          const toolUseId = subagentLaunchToolUseId(meta);
+          const { meta, toolUseId } = await readStampedSubagentMeta(`${subagentsDir}/${metaName}`, stamp, readFile);
           if (toolUseId !== undefined) metaMap.set(agentId, toolUseId);
           const forkLaunch = forkLaunchOf(meta);
           if (forkLaunch !== undefined) forkLaunches.set(agentId, forkLaunch);
@@ -1864,6 +1853,11 @@ async function readHistory(
           .sort();
 
         let childFileIndex = 0;
+        const markSubagentUnread = (agentId: string, parentToolUseId: string | null): void => {
+          coverage.details = "prefix-truncated";
+          unreadSubagents.add(agentId);
+          if (parentToolUseId !== null) subagentGaps.push({ toolUseId: parentToolUseId, cause: "unread" });
+        };
         for (const jsonlName of agentJsonlFiles) {
           childFileIndex++;
           const agentId = agentIdOfTranscriptName(jsonlName)!;
@@ -1882,9 +1876,7 @@ async function readHistory(
           } else if (childStamp) {
             fileSize = childStamp.size;
           } else {
-            coverage.details = "prefix-truncated";
-            unreadSubagents.add(agentId);
-            if (parentToolUseId !== null) subagentGaps.push({ toolUseId: parentToolUseId, cause: "unread" });
+            markSubagentUnread(agentId, parentToolUseId);
             continue;
           }
 
@@ -1925,9 +1917,7 @@ async function readHistory(
             if (parentToolUseId !== null) usageReadSubagents.add(agentId);
           } catch {
             reusable = false;
-            coverage.details = "prefix-truncated";
-            unreadSubagents.add(agentId);
-            if (parentToolUseId !== null) subagentGaps.push({ toolUseId: parentToolUseId, cause: "unread" });
+            markSubagentUnread(agentId, parentToolUseId);
             continue;
           }
 
@@ -1967,8 +1957,7 @@ async function readHistory(
 
             if (!acceptChildRecord(obj)) continue;
 
-            const rawTs = typeof obj.timestamp === "string" ? Date.parse(obj.timestamp) : NaN;
-            const recordTime = Number.isFinite(rawTs) ? rawTs : childLastTimestamp;
+            const recordTime = parsedTimestamp(obj.timestamp) ?? childLastTimestamp;
             childLastTimestamp = recordTime;
 
             let recordTurnId: string | undefined;
@@ -2505,13 +2494,7 @@ export async function readSessionTranscript(
   let lastTimestamp = 0;
   let claudeCodeVersion: string | undefined;
   let recordedModel: string | undefined;
-  const coverage: WorkCoverage = {
-    summary: "complete",
-    details: "complete",
-    source: "provider-transcript",
-    phaseHistory: "complete",
-    compactedPhaseCount: 0,
-  };
+  const coverage = completeTranscriptCoverage();
   let title = "";
   let malformedLineCount = 0;
   let boundaryPartialExcludedCount = 0;
@@ -2684,9 +2667,7 @@ export async function readSubagentAgents(
   const inputs = createReadInputs();
   let reusable = true;
   const stamp = async (p: string): Promise<void> => {
-    const current = await fileStamp(p).catch(() => undefined);
-    if (current === undefined) reusable = false;
-    else inputs.files.set(p, current);
+    if (await recordFileStamp(inputs, p) === undefined) reusable = false;
   };
   const finish = (): SubagentRestore => {
     result.elapsedMs = Date.now() - startedAt;
@@ -2721,9 +2702,7 @@ export async function readSubagentAgents(
       result.unreadAgentIds.push(`meta:${name}`);
       continue;
     }
-    await stamp(`${dir}/${name}`);
-    const meta = await readSubagentMeta(`${dir}/${name}`, (p) => readFile(p, "utf8"));
-    const toolUseId = subagentLaunchToolUseId(meta);
+    const { meta, toolUseId } = await readStampedSubagentMeta(`${dir}/${name}`, stamp, readFile);
     if (!meta || toolUseId === undefined || typeof meta.spawnDepth !== "number") {
       result.malformedMetaCount++;
       result.unreadAgentIds.push(agentId);
@@ -3055,12 +3034,10 @@ function assistantRecordText(content: unknown, narrationBlockIndexes?: unknown):
 }
 
 function sentUserUuidOf(obj: Record<string, unknown>): string | undefined {
-  const attachment = asRecord(obj.attachment);
-  const queued = obj.type === "attachment" && attachment?.type === QUEUED_COMMAND_TYPE;
+  const { queued, human } = readInputSource(obj);
   if (obj.type !== "user" && !queued) return undefined;
-  const origin = asRecord(attachment?.origin) ?? asRecord(obj.origin);
-  if (origin && origin.kind !== "human") return undefined;
-  const uuid = queued ? attachment?.source_uuid : obj.uuid;
+  if (!human) return undefined;
+  const uuid = queued ? queued.source_uuid : obj.uuid;
   return typeof uuid === "string" && uuid.length > 0 ? uuid : undefined;
 }
 
@@ -3100,14 +3077,7 @@ function queuedPromptSources(lines: readonly string[]): Map<string, string | und
   return sources;
 }
 
-export interface VerbatimUtterance {
-  n: number;
-  at: string;
-  kind: "typed" | "answer";
-  text: string;
-  questions?: string[];
-  imageRefs?: ImageRefInfo[];
-}
+export type VerbatimUtterance = HandoffUtterance;
 
 export function verbatimTextOf(record: Record<string, unknown>): string {
   const message = record.message;

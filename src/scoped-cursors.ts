@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { evictOldestOver } from "./evict-oldest";
+import { evictOldestOver, setNewest } from "./evict-oldest";
+
+export const CURSOR_ENTRY_BYTES = 160;
 
 export interface CursorPosition<P> {
   scopeKey: string;
@@ -15,7 +17,28 @@ export interface ScopedCursors<R, P extends string | number> {
   touch(scopeKey: string): R;
   cursorFor(scopeKey: string, position: P): string;
   cursorAt(token: string): CursorPosition<P> | undefined;
+  resume(
+    scopeKey: string,
+    token: string,
+    count: number,
+    rejected: (reason: "invalid-request" | "invalid-cursor") => Error
+  ): { registration: R; position: P };
   clear(): void;
+}
+
+export function olderPage<T>(all: readonly T[], start: number, end: number, cursorForStart: () => string) {
+  const items = all.slice(start, end);
+  const hasMore = start > 0;
+  return {
+    items,
+    nextCursor: hasMore ? cursorForStart() : undefined,
+    hasMore,
+    coverage: {
+      returnedCount: items.length,
+      remainingOlderCount: start,
+      oldestReached: !hasMore,
+    },
+  };
 }
 
 export function createScopedCursors<R, P extends string | number>(cursorMax: number, unavailable: () => Error): ScopedCursors<R, P> {
@@ -41,23 +64,22 @@ export function createScopedCursors<R, P extends string | number>(cursorMax: num
     scopes.delete(scopeKey);
     dropScopeCursors(scopeKey);
   };
+  const touch = (scopeKey: string): R => {
+    const registration = scopes.get(scopeKey);
+    if (registration === undefined) throw unavailable();
+    scopes.delete(scopeKey);
+    scopes.set(scopeKey, registration);
+    return registration;
+  };
   return {
     scopes,
     cursorCount: () => cursors.size,
     register(scopeKey, registration, scopeMax) {
-      scopes.delete(scopeKey);
-      scopes.set(scopeKey, registration);
-      evictOldestOver(scopes, scopeMax, dropScopeCursors);
+      setNewest(scopes, scopeKey, registration, scopeMax, dropScopeCursors);
     },
     release: dropScope,
     has: (scopeKey) => scopes.has(scopeKey),
-    touch(scopeKey) {
-      const registration = scopes.get(scopeKey);
-      if (registration === undefined) throw unavailable();
-      scopes.delete(scopeKey);
-      scopes.set(scopeKey, registration);
-      return registration;
-    },
+    touch,
     cursorFor(scopeKey, position) {
       const key = dedupeKey(scopeKey, position);
       const existing = cursorTokens.get(key);
@@ -69,6 +91,13 @@ export function createScopedCursors<R, P extends string | number>(cursorMax: num
       return token;
     },
     cursorAt: (token) => cursors.get(token),
+    resume(scopeKey, token, count, rejected) {
+      if (!Number.isInteger(count) || count < 1) throw rejected("invalid-request");
+      const registration = touch(scopeKey);
+      const state = cursors.get(token);
+      if (state === undefined || state.scopeKey !== scopeKey) throw rejected("invalid-cursor");
+      return { registration, position: state.position };
+    },
     clear() {
       scopes.clear();
       cursors.clear();

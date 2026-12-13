@@ -1,4 +1,5 @@
 export const DISPLAY_NAME_MAX = 20;
+export const DISPLAY_NAME_SETTING_KEY = "appearance.displayName";
 
 function displayNameChars(value: string): string[] {
   return Array.from(value.trim());

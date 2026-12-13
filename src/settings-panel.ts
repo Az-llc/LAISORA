@@ -1,6 +1,7 @@
 import * as vscode from "vscode";
 import * as l10n from "@vscode/l10n";
-import { randomBytes } from "node:crypto";
+import { webviewPageAssets } from "./webview-document";
+import { uiLanguage } from "./ui-language";
 import { updateClaudeCodeSettings } from "./claude-settings";
 import { installReplyShape, removeReplyShape } from "./reply-shape-host";
 import { output } from "./host-context";
@@ -60,10 +61,8 @@ export function openSettingsPanel(context: vscode.ExtensionContext, detect?: Par
   panel.webview.onDidReceiveMessage((raw: unknown) => void handleSettingsPageMessage(panel.webview, raw, detect));
   panel.webview.html = settingsPageHtml({
     cspSource: panel.webview.cspSource,
-    nonce: randomBytes(16).toString("base64"),
-    scriptUri: String(panel.webview.asWebviewUri(vscode.Uri.joinPath(context.extensionUri, "dist", "settings.js"))),
-    cssUri: String(panel.webview.asWebviewUri(vscode.Uri.joinPath(context.extensionUri, "media", "settings.css"))),
-    lang: String(vscode.env.language ?? "").toLowerCase().startsWith("ja") ? "ja" : "en",
+    ...webviewPageAssets(context, panel.webview, "settings.js", "settings.css"),
+    lang: uiLanguage(vscode.env.language),
   });
   panel.onDidChangeViewState(() => { if (panel.visible) postSettingsState(); });
   const busyWatch = onMigrationBusyChange(() => void panel.webview.postMessage({ type: "migrationState", busy: migrationBusy() }));

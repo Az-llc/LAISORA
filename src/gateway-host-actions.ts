@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { redactAbsolutePaths } from "./path-redaction";
 import { conductorInstruction, estimateTokens, resolveOrchestrationRoster, orchestrationExternalTargets } from "./orchestration-roster";
 import { listClaudeModels, detectClaudeExecutor, relabelRememberedClaudeModels } from "./orchestration-claude";
-import { EXECUTORS, EXTERNAL_TIMEOUT_DEFAULT_MINUTES, EXTERNAL_TIMEOUT_SETTING_KEY, executorMap, type ExecutorId } from "./orchestration-executors";
+import { EXECUTORS, EXTERNAL_TIMEOUT_DEFAULT_MINUTES, EXTERNAL_TIMEOUT_SETTING_KEY, executorMap, PROBE_REASON, type ExecutorId } from "./orchestration-executors";
 import { systemAppExtensions } from "./file-link-open-mode";
 import { CLI_AUTO_UPDATE_SETTINGS, cliAutoUpdateEnabled } from "./cli-update-policy";
 import { compareSemVer, parseSemVer } from "./semver";
@@ -48,7 +48,7 @@ import { MCP_ELICITATION_SETTING_KEY, mcpElicitationEnabled } from "./elicitatio
 import { WRITES_LOST_NOTICE_SETTING_KEY } from "./session-writes-lost";
 import { invalidConfigOpenPath, type InvalidConfigEventRef, type InvalidConfigOpenTarget } from "./invalid-config-file";
 import { CLOSING_SUMMARY_SETTING_KEY, closingSummaryEnabled } from "./closing-summary";
-import { isDisplayName } from "./display-name";
+import { DISPLAY_NAME_SETTING_KEY, isDisplayName } from "./display-name";
 import { extensionContext, output, store } from "./host-context";
 import { ADDITIONAL_MODELS_KEY, additionalClaudeModelIds, isClaudeVersionId, recomputeModelRows, modelsMessage } from "./gateway-models";
 import { restoreTabsOnStartupEnabled } from "./session-list-wiring";
@@ -64,6 +64,7 @@ import { GUARD_ENABLED_SETTING, MEMORY_BLOCK_PROJECT_TYPE_SETTING, placementOf, 
 import { welcomeNews, welcomeTips } from "./welcome-content";
 import { laterWelcomeVersion, nextWelcomeTip, welcomeNewsVersion } from "./welcome-rules";
 import { enabledUnlessFalse } from "./setting-enabled";
+import { errorText } from "./error-text";
 
 export function editSummarySettingEnabled(): boolean {
   return getLaisoraConfiguration().get<boolean>(EDIT_SUMMARY_SETTING) === true;
@@ -182,21 +183,27 @@ export async function writeAccentSetting(setting: AccentSetting, value: string):
 }
 
 export async function writeDisplayName(value: string): Promise<SettingWriteFailure | undefined> {
-  return isDisplayName(value) ? updateUserSetting("appearance.displayName", value) : undefined;
+  return isDisplayName(value) ? updateUserSetting(DISPLAY_NAME_SETTING_KEY, value) : undefined;
+}
+
+function commonSettingsFields() {
+  return {
+    appearance: accentSettings(),
+    displayName: configuredDisplayName(),
+    composerSendKey: normalizeComposerSendKey(getLaisoraConfiguration().get<string>("composer.sendKey")!),
+    editSummaryEnabled: editSummarySettingEnabled(),
+    replyFiguresEnabled: replyFiguresEnabled(),
+    remoteControlCard: remoteControlCardEnabled(),
+    improvementMenu: improvementMenuEnabled(),
+  };
 }
 
 export function userSettingsMessage(): Extract<HostToWebview, { type: "userSettings" }> {
   return {
     type: "userSettings",
-    appearance: accentSettings(),
-    displayName: configuredDisplayName(),
-    composerSendKey: normalizeComposerSendKey(getLaisoraConfiguration().get<string>("composer.sendKey")!),
+    ...commonSettingsFields(),
     askQualityCheck: getLaisoraConfiguration().get<boolean>("claude.askQualityCheck") === true,
-    editSummaryEnabled: editSummarySettingEnabled(),
-    replyFiguresEnabled: replyFiguresEnabled(),
-    remoteControlCard: remoteControlCardEnabled(),
     waitNotify: waitNotifySettings().enabled,
-    improvementMenu: improvementMenuEnabled(),
     welcome: welcomeState(),
     workStage: workStagePresent() && workStageEnabled(),
     ...(workStagePresent() ? { workStageCast: workStageCast() } : {}),
@@ -207,6 +214,7 @@ export const FILE_LINK_SETTING_KEYS: Record<FileLinkSetting, string> = {
   openWithSystemApp: "fileLinks.openWithSystemApp",
   fileLinkInstruction: "claude.fileLinkInstruction",
   planInstruction: "claude.planInstruction",
+  termInstruction: "claude.termInstruction",
   closingSummary: CLOSING_SUMMARY_SETTING_KEY,
   chromeIntegration: CHROME_INTEGRATION_SETTING_KEY,
   mcpElicitation: MCP_ELICITATION_SETTING_KEY,
@@ -294,7 +302,7 @@ export function refreshExternalDetection(detect = detectorOverride ?? detectExte
       const started = Date.now();
       let detected: ExternalDetection;
       try { detected = await (executor === "claude" ? (claudeDetectorOverride ?? detectClaudeExecutor)(configuredPath, policy) : detect(executor, policy)); }
-      catch { detected = { state: "failed", path: "", reason: "spawn-error:UNKNOWN" }; }
+      catch { detected = { state: "failed", path: "", reason: `${PROBE_REASON.spawnErrorPrefix}UNKNOWN` }; }
       const reason = detected.state === "failed" ? detected.reason : detected.state === "found" ? detected.versionNote : undefined;
       if (reason) output.appendLine(`R-ORC-20: ${externalExecutorName(executor)} detection ${reason} elapsed=${Date.now() - started}ms`);
       externalDetection[executor] = detected;
@@ -354,8 +362,7 @@ export function settingsStateMessage(): Extract<HostToSettingsPage, { type: "set
     type: "settingsState",
     conductorPreview: projectConductorPreview(),
     recommendedRosterSame: recommendedRosterPlan().changes.every((change) => change.change === "same"),
-    appearance: accentSettings(),
-    displayName: configuredDisplayName(),
+    ...commonSettingsFields(),
     openWithSystemApp: configuredSystemAppExtensions(),
     externalTimeoutMinutes: isExternalTimeout(timeout) ? timeout : EXTERNAL_TIMEOUT_DEFAULT_MINUTES,
     externalDetection: structuredClone(externalDetection),
@@ -366,11 +373,7 @@ export function settingsStateMessage(): Extract<HostToSettingsPage, { type: "set
     todoEnabled: todoFeatureEnabled(cfg),
     ...(workStagePresent() ? { workStage: { enabled: workStageEnabled(), cast: workStageCast(), characters: [...workStageChoices().characters], rooms: [...workStageChoices().rooms] } } : {}),
     reloadNeeded: settingsReloadNeeded(cfg),
-    editSummaryEnabled: editSummarySettingEnabled(),
-    replyFiguresEnabled: replyFiguresEnabled(),
     replyShape: replyShapeStatus(),
-    remoteControlCard: remoteControlCardEnabled(),
-    improvementMenu: improvementMenuEnabled(),
     welcome: welcomeSettings(),
     handoffAuto: resolveHandoffAutoSettings((key) => cfg.get<unknown>(key)),
     ...waitNotifyState(),
@@ -378,7 +381,6 @@ export function settingsStateMessage(): Extract<HostToSettingsPage, { type: "set
     orchestrationDefaults: readRoster(cfg.inspect("orchestration.agents")?.defaultValue ?? DEFAULT_ORCHESTRATION_ROSTER),
     conductorPolicy: cfg.get<string>("orchestration.conductorPolicy")!,
     conductorPolicyDefault: configurationDefault<string>("orchestration.conductorPolicy"),
-    composerSendKey: normalizeComposerSendKey(cfg.get<string>("composer.sendKey")!),
     apiKeyPolicy: configuredApiKeyPolicy(cfg),
     restoreTabsOnStartup: restoreTabsOnStartupEnabled(),
     cliAutoUpdate: executorMap((id) => cliAutoUpdateEnabled(cfg, id)),
@@ -389,6 +391,7 @@ export function settingsStateMessage(): Extract<HostToSettingsPage, { type: "set
     autoContinueAtUsageLimit: claudeCodeSettings.autoContinueAtUsageLimit !== false,
     fileLinkInstruction: enabledUnlessFalse(cfg.get<boolean>(FILE_LINK_SETTING_KEYS.fileLinkInstruction)),
     planInstruction: enabledUnlessFalse(cfg.get<boolean>(FILE_LINK_SETTING_KEYS.planInstruction)),
+    termInstruction: enabledUnlessFalse(cfg.get<boolean>(FILE_LINK_SETTING_KEYS.termInstruction)),
     closingSummary: closingSummaryEnabled((key) => cfg.get<unknown>(key)),
     chromeIntegration: chromeIntegrationEnabled((key) => cfg.get<unknown>(key)),
     mcpElicitation: mcpElicitationEnabled((key) => cfg.get<unknown>(key)),
@@ -405,7 +408,7 @@ const UNREGISTERED_SETTING_MESSAGE = /is not a registered configuration/i;
 
 function isUnregisteredSetting(key: string, error: unknown): boolean {
   if ((error as { code?: unknown } | undefined)?.code === UNREGISTERED_SETTING_ERROR_CODE) return true;
-  if (UNREGISTERED_SETTING_MESSAGE.test(error instanceof Error ? error.message : String(error))) return true;
+  if (UNREGISTERED_SETTING_MESSAGE.test(errorText(error))) return true;
   try {
     const cfg = getLaisoraConfiguration();
     return typeof cfg.inspect === "function" && !configurationRegistered((k) => cfg.inspect(k), key);
@@ -433,19 +436,25 @@ async function updateUserSetting(key: string, value: unknown): Promise<SettingWr
   }
 }
 
-export async function writeEventLimit(value: number): Promise<SettingWriteFailure | undefined> {
-  if (!isEventLimit(value)) return undefined;
+async function updateScopedSetting(key: string, value: unknown): Promise<SettingWriteFailure | undefined> {
   try {
     const cfg = getLaisoraConfiguration();
-    const inspected = cfg.inspect<number>("history.eventLimit");
+    const inspected = cfg.inspect?.(key);
     const target = inspected?.workspaceFolderValue !== undefined
-      ? vscode.ConfigurationTarget.WorkspaceFolder
-      : inspected?.workspaceValue !== undefined ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
-    await cfg.update("history.eventLimit", value, target);
+      ? vscode.ConfigurationTarget?.WorkspaceFolder ?? 3
+      : inspected?.workspaceValue !== undefined
+        ? vscode.ConfigurationTarget?.Workspace ?? 2
+        : vscode.ConfigurationTarget?.Global ?? 1;
+    await cfg.update(key, value, target);
     return undefined;
   } catch (error) {
-    return reportSettingWriteFailure("history.eventLimit", error);
+    return reportSettingWriteFailure(key, error);
   }
+}
+
+export async function writeEventLimit(value: number): Promise<SettingWriteFailure | undefined> {
+  if (!isEventLimit(value)) return undefined;
+  return updateScopedSetting("history.eventLimit", value);
 }
 
 function transcriptRetentionDaysState(cfg: vscode.WorkspaceConfiguration): { transcriptRetentionDays?: number } {
@@ -568,16 +577,7 @@ export async function writeFileLinkSetting(setting: FileLinkSetting, enabled: bo
 }
 
 export async function writeRestoreTabsOnStartup(enabled: boolean): Promise<SettingWriteFailure | undefined> {
-  try {
-    const cfg = getLaisoraConfiguration();
-    const target = cfg.inspect?.<boolean>("restoreTabsOnStartup")?.workspaceValue !== undefined
-      ? vscode.ConfigurationTarget?.Workspace ?? 2
-      : vscode.ConfigurationTarget?.Global ?? 1;
-    await cfg.update("restoreTabsOnStartup", enabled, target);
-    return undefined;
-  } catch (error) {
-    return reportSettingWriteFailure("restoreTabsOnStartup", error);
-  }
+  return updateScopedSetting("restoreTabsOnStartup", enabled);
 }
 
 async function openInvalidConfigFile(tabId: string, ref: InvalidConfigEventRef, file: InvalidConfigOpenTarget): Promise<void> {

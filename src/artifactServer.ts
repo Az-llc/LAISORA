@@ -7,11 +7,19 @@ import { evictOldestOver } from "./evict-oldest";
 export type ArtifactMime = "text/html" | "image/svg+xml";
 
 const ARTIFACT_MAX_COUNT = 100;
+const RAW_ROUTE = "raw";
+const VERSION_ROUTE = "version";
+const BASE_CSP =
+  "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none';";
 
 interface Artifact {
   content: string;
   mime: ArtifactMime;
   version: number;
+}
+
+function disposedError(): Error {
+  return new Error("ArtifactServer is disposed");
 }
 
 export class ArtifactServer {
@@ -24,9 +32,9 @@ export class ArtifactServer {
   private disposePromise: Promise<void> | null = null;
 
   async register(key: string, content: string, mime: ArtifactMime): Promise<string> {
-    if (this.disposed) throw new Error("ArtifactServer is disposed");
+    if (this.disposed) throw disposedError();
     const port = await this.ensureStarted();
-    if (this.disposed) throw new Error("ArtifactServer is disposed");
+    if (this.disposed) throw disposedError();
 
     let id = this.idsByKey.get(key);
     if (!id) {
@@ -72,7 +80,7 @@ export class ArtifactServer {
   }
 
   private ensureStarted(): Promise<number> {
-    if (this.disposed) return Promise.reject(new Error("ArtifactServer is disposed"));
+    if (this.disposed) return Promise.reject(disposedError());
     if (this.startPromise) return this.startPromise;
     this.startPromise = new Promise<number>((resolve, reject) => {
       const server = createServer((request, response) =>
@@ -88,7 +96,7 @@ export class ArtifactServer {
         server.off("error", onError);
         if (this.disposed) {
           server.closeAllConnections();
-          server.close(() => reject(new Error("ArtifactServer is disposed")));
+          server.close(() => reject(disposedError()));
           return;
         }
         server.on("error", () => {});
@@ -149,14 +157,13 @@ export class ArtifactServer {
       );
       return;
     }
-    if (parts.length === 4 && parts[3] === "raw") {
+    if (parts.length === 4 && parts[3] === RAW_ROUTE) {
       this.send(response, 200, `${artifact.mime}; charset=utf-8`, artifact.content, {
-        "Content-Security-Policy":
-          "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'; sandbox allow-scripts;",
+        "Content-Security-Policy": `${BASE_CSP} sandbox allow-scripts;`,
       });
       return;
     }
-    if (parts.length === 4 && parts[3] === "version") {
+    if (parts.length === 4 && parts[3] === VERSION_ROUTE) {
       this.send(
         response,
         200,
@@ -189,13 +196,13 @@ export class ArtifactServer {
   }
 
   private wrapperPage(url: string, version: number): string {
-    const rawUrl = `${url}/raw`;
-    const versionUrl = `${url}/version`;
+    const rawUrl = `${url}/${RAW_ROUTE}`;
+    const versionUrl = `${url}/${VERSION_ROUTE}`;
     return `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-src 'self'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none';">
+<meta http-equiv="Content-Security-Policy" content="${BASE_CSP} frame-src 'self'; connect-src 'self';">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>LAISORA Artifact Preview</title>
 <style>

@@ -18,6 +18,7 @@
   "config.laisora.history.eventLimit.description": "公式の Claude Code VS Code 拡張は、チャットを約 600 行まで保持します。LAISORA は SUMMARY・ANALYSIS でログを使うため、多めに保持しています。増やすとメモリの使用量が増え、長い会話で動作が重くなります。上限より古いイベントはライブのログから外れます。",
   "config.laisora.restoreTabsOnStartup.description": "ウィンドウを最後に閉じた・再読み込みしたときに開いていた会話タブを、起動時に開き直します。一度も送信していないタブは復元しません。",
   "config.laisora.claude.planInstruction.description": "Claudeに計画を更新させ、判断と実機確認を専用のブロックで表示させます。新しく始めた会話と、再開した会話から有効です。実行中の会話には反映しません。",
+  "config.laisora.claude.termInstruction.description": "返答で、開発者が普段使う用語をそのまま使うよう Claude に指示します。造語・日常語への言い換え・英語の直訳を避けます。新しく始めた会話と、再開した会話から有効です。実行中の会話には反映しません。",
   "config.laisora.claude.closingSummary.description": "会話で頼んだ作業が終わったときや、利用者の返事を待って止まったとき、Claude が最後の返信の終わりに短いまとめ（結果・やったこと・確かめたことと確かめていないこと・残りと利用者を待っていること）を書きます。ToDo の項目に結び付いた会話では、その項目の作業メモにも書きます。自動の引き継ぎの後に Claude が続けた作業は laisora.handoff.auto.closingSummary に従います。新しく始めた会話と、再開した会話から有効です。実行中の会話には反映しません。",
   "config.laisora.claude.askQualityCheck.description": "実行中のターンで Claude が書いた判断を検査します。理由が判断の必要を述べるだけのもの、質問名の繰り返し、選択肢の説明が選択肢名の繰り返しのものは表示せず、Claude に書き直させます。新しく始めた会話と、再開した会話から有効です。計画の指示の設定が必要です。",
   "config.laisora.todo.enabled.description": "ToDo を有効にします。Claude に項目を追加・入れ子にする・更新する道具を渡します。項目はこの PC に保存し、すべてのウィンドウで共有します。新しく始めた会話と、再開した会話から有効です。",

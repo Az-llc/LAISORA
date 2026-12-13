@@ -20,8 +20,12 @@ import { createEvidenceIndex, type SemanticEvidenceIndex } from "./evidence-inde
 import {
   conversationDrop,
   dropLogLine,
+  envelopeEvent,
+  missingTimestampLogLine,
+  foldStatusEvent,
   stampEventMeta,
   foldEventState,
+  replayJournalEntries,
   type EventMeta,
   type FoldEffect,
 } from "./event-fold";
@@ -29,7 +33,6 @@ import { windowEvents } from "./event-window";
 import type { ChildTranscriptSpan } from "./spans";
 import {
   createGuardrailState,
-  NO_UNDELIVERED_REPORTS,
   type GuardrailState,
 } from "./guardrail";
 import {
@@ -276,16 +279,9 @@ export class Session {
     this.backgroundActivity = createBackgroundActivityState();
     this.semantic.clearSemanticModelPostTimer();
     this.guardrail = createGuardrailState();
-    this.guardrailRunner.notifiedGuardrailSignalIds.clear();
     this.guardrailLiveSince = undefined;
     this.liveGuardrailSignalIds.clear();
-    this.guardrailRunner.guardrailLedger = {};
-    this.guardrailRunner.reportedSignalIds.clear();
-    this.guardrailRunner.pendingReportSignalIds = [];
-    this.guardrailRunner.lastReportedDroppedSignalCount = 0;
-    this.guardrailRunner.undeliveredReports = NO_UNDELIVERED_REPORTS;
-    this.guardrailRunner.clearGuardrailRefreshTimer();
-    this.guardrailRunner.clearGuardrailTickTimer();
+    this.guardrailRunner.reset();
   }
 
   beginResumePreparation(): NonNullable<Session["resumePreparation"]> {
@@ -354,12 +350,7 @@ export class Session {
     }
     if (h.semanticPostDirty) {
       h.semanticPostDirty = false;
-      if (semanticViewEnabled()) {
-        const model = this.semantic.semanticModelPostPayload();
-        if (model !== undefined) {
-          this.store.post({ type: "semanticModel", tabId: this.tabId, model });
-        }
-      }
+      this.semantic.postSemanticModel();
     }
   }
 
@@ -443,9 +434,7 @@ export class Session {
       const stamped = stampEventMeta(partial, meta, h.arrivalTimestamp, Date.now());
       if (stamped === undefined) {
         verdict = "dropped-timestamp";
-        output.appendLine(
-          `[${this.title}] [contract] ${partial.kind} に timestamp が無い（実時計で補完しない・破棄）`
-        );
+        output.appendLine(missingTimestampLogLine(this.title, partial.kind));
       } else {
         stampedMeta = stamped;
         h.arrivalTimestamp = Math.max(h.arrivalTimestamp ?? stamped.timestamp, stamped.timestamp);
@@ -471,14 +460,8 @@ export class Session {
     h.acceptedSinceBuffering += 1;
     if (!RESUME_DISPLAY_BYPASS_KINDS.has(partial.kind)) return;
     entry.displayed = true;
-    const ev = {
-      ...partial,
-      backendId: "claude",
-      conversationId: conversationId ?? this.conversation?.conversationId ?? "pending",
-      generation: this.generation,
-      seq: h.liveSeqBase + h.acceptedSinceBuffering,
-      timestamp: stampedMeta?.timestamp ?? h.arrivalTimestamp ?? UNOBSERVED_TIME,
-    } as NormalizedEvent;
+    const ev = envelopeEvent(this, partial, conversationId, h.liveSeqBase + h.acceptedSinceBuffering,
+      stampedMeta?.timestamp ?? h.arrivalTimestamp ?? UNOBSERVED_TIME);
     this.store.post({
       type: "resumeHydrationState",
       tabId: this.tabId,
@@ -598,19 +581,11 @@ export class Session {
     commands: SlashCommandInfo[];
     lastContextTotalTokens: number | null;
   } {
-    let auth = this.auth;
-    let commands = this.commands;
-    let lastContextTotalTokens = this.lastContextTotalTokens;
+    const projected = { auth: this.auth, commands: this.commands, lastContextTotalTokens: this.lastContextTotalTokens };
     for (const entry of h.journal) {
-      if (entry.verdict !== "accepted") continue;
-      if (entry.partial.kind === "auth_status") auth = entry.partial.auth;
-      else if (entry.partial.kind === "commands_changed") {
-        commands = entry.partial.commands.filter((command) => !isInternalSlashCommand(command));
-      } else if (entry.partial.kind === "context_usage") {
-        lastContextTotalTokens = entry.partial.totalTokens;
-      }
+      if (entry.verdict === "accepted") foldStatusEvent(projected, entry.partial);
     }
-    return { auth, commands, lastContextTotalTokens };
+    return projected;
   }
 
   private hydrationSnapshotState(): ResumeHydrationSnapshotState | undefined {
@@ -662,9 +637,15 @@ export class Session {
     };
   }
 
-  restoreSnapshot(): TabSnapshot {
+  private pendingHydrationSnapshot(): TabSnapshot | undefined {
     const h = this.hydration;
-    if (h !== null && h.phase !== "complete") return this.resumePreviewSnapshot(h);
+    if (h === null || h.phase === "complete") return undefined;
+    return this.resumePreviewSnapshot(h);
+  }
+
+  restoreSnapshot(): TabSnapshot {
+    const preview = this.pendingHydrationSnapshot();
+    if (preview !== undefined) return preview;
     const full = this.snapshot();
     if (this.events.length <= RESTORE_TAIL_EVENT_MAX) return full;
     const tail = windowEvents(this.events, RESTORE_TAIL_EVENT_MAX);
@@ -692,9 +673,7 @@ export class Session {
   }
 
   snapshotForSurface(): TabSnapshot {
-    const h = this.hydration;
-    if (h !== null && h.phase !== "complete") return this.resumePreviewSnapshot(h);
-    return this.snapshot();
+    return this.pendingHydrationSnapshot() ?? this.snapshot();
   }
 
   finalizeHydrationFailure(h: ResumeHydration, reason: string, surface: boolean): void {
@@ -703,23 +682,9 @@ export class Session {
     h.failureReason = reason;
     const undisplayed: NormalizedEvent[] = [];
     const withdrawTokens: string[] = [];
-    let droppedByGate = 0;
-    for (let i = h.liveCommitCursor; i < h.journal.length; i++) {
-      const entry = h.journal[i];
-      if (entry.verdict !== "accepted") {
-        if (entry.meta?.gapBoundaries !== undefined && entry.meta.gapBoundaries.length > 0) {
-          this.carriedGapBoundaries.push(...entry.meta.gapBoundaries);
-        }
-        if (entry.verdict === "dropped-timestamp") droppedByGate += 1;
-        continue;
-      }
+    const droppedByGate = replayJournalEntries(this, h.journal, h.liveCommitCursor, h.journal.length, (entry, fold) => {
       try {
-        const { normalizedEvent, effects } = foldEventState(
-          this,
-          entry.partial,
-          entry.conversationId,
-          { ...(entry.meta ?? {}), suppressPost: true, arrivalJudged: true }
-        );
+        const { normalizedEvent, effects } = fold();
         this.executeFoldEffects(effects);
         if (normalizedEvent !== null && !entry.displayed) {
           undisplayed.push(normalizedEvent);
@@ -728,7 +693,7 @@ export class Session {
       } catch (error) {
         output.appendLine(`[${this.title}] hydration failure fold failed: ${String(error)}`);
       }
-    }
+    });
     this.timestampContractViolations += droppedByGate;
     h.liveCommitCursor = h.journal.length;
     this.hydrationCoverageUnconfirmed = true;

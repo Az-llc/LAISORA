@@ -85,11 +85,13 @@ function commitSuggest(idx: number): void {
   }
   const item = suggestState.items[idx];
   if (item === undefined) return;
-  const before = inputEl.value.slice(0, suggestState.triggerIndex);
-  const after = inputEl.value.slice(inputEl.selectionStart ?? inputEl.value.length);
-  const replacement = suggestState.kind === "command" ? `/${item} ` : `@${item} `;
-  const newValue = before + replacement + after;
-  inputEl.value = newValue;
+  replaceInputRange(suggestState.triggerIndex, curCaret, suggestState.kind === "command" ? `/${item} ` : `@${item} `);
+}
+
+function replaceInputRange(start: number, end: number, replacement: string): void {
+  const before = inputEl.value.slice(0, start);
+  const after = inputEl.value.slice(end);
+  inputEl.value = before + replacement + after;
   const caret = before.length + replacement.length;
   inputEl.setSelectionRange(caret, caret);
   closeSuggest();
@@ -100,15 +102,7 @@ function commitSuggest(idx: number): void {
 export function insertFilePaths(paths: readonly string[]): void {
   if (paths.length === 0) return;
   const caret = inputEl.selectionStart ?? inputEl.value.length;
-  const before = inputEl.value.slice(0, caret);
-  const after = inputEl.value.slice(caret);
-  const replacement = paths.map((path) => `@${composerReferenceText(path)} `).join("");
-  inputEl.value = before + replacement + after;
-  const next = before.length + replacement.length;
-  inputEl.setSelectionRange(next, next);
-  closeSuggest();
-  persistState();
-  inputEl.focus();
+  replaceInputRange(caret, caret, paths.map((path) => `@${composerReferenceText(path)} `).join(""));
 }
 
 function updateCommandSuggest(triggerIndex: number, query: string): void {

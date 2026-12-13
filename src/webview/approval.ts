@@ -7,6 +7,23 @@ import { askHeading, askOptionContent } from "./ask-view";
 import { youAnchor } from "./you-items";
 import type { ElicitationSpec } from "../elicitation";
 
+export function buildRawJsonDetails(text: string): HTMLDetailsElement {
+  const raw = document.createElement("details");
+  const heading = document.createElement("summary");
+  heading.textContent = l10n.t("Show raw data (JSON)");
+  const pre = document.createElement("pre");
+  pre.textContent = text;
+  raw.append(heading, pre);
+  return raw;
+}
+
+export function buildApprovalActions(...buttons: HTMLElement[]): HTMLDivElement {
+  const actions = document.createElement("div");
+  actions.className = "approval-actions";
+  actions.append(...buttons);
+  return actions;
+}
+
 export function buildRestoredApprovalCard(card: RestoredApprovalCard, tabId: string): HTMLElement {
   const div = document.createElement("div");
   div.className = "block approval replayed resolved";
@@ -136,6 +153,10 @@ export function approvalLead(text: string): HTMLElement {
   return el;
 }
 
+function genericApprovalLead(toolName: string, inputSummary: string | undefined): HTMLElement {
+  return approvalLead(inputSummary ? `${toolName}: ${inputSummary}` : l10n.t("Allow {0} to run?", toolName));
+}
+
 function withTruncatedMark(text: string): string {
   return `${text}${l10n.t("… (truncated)")}`;
 }
@@ -153,17 +174,21 @@ export function buildApprovalBody(toolName: string, inputJson?: string, inputSum
   const str = (v: unknown): string | null => (typeof v === "string" && v.length > 0 ? v : null);
   const clip = (s: string, n: number): string => (s.length > n ? withTruncatedMark(s.slice(0, n)) : s);
   if (!obj) {
-    return [approvalLead(inputSummary ? `${toolName}: ${inputSummary}` : l10n.t("Allow {0} to run?", toolName))];
+    return [genericApprovalLead(toolName, inputSummary)];
   }
   const out: HTMLElement[] = [];
+  const textField = (label: string, value: unknown, max?: number, mono = false): void => {
+    const text = str(value);
+    if (text) out.push(approvalField(label, max === undefined ? text : clip(text, max), mono));
+  };
+  const clippedField = (label: string, value: unknown, max: number, empty: string, mono = true): void => {
+    if (typeof value === "string") out.push(approvalField(label, clip(value, max) || empty, mono));
+  };
   if (isDelegationTool(toolName)) {
     out.push(approvalLead(l10n.t("Will launch a subagent.")));
-    const type = str(obj.subagent_type);
-    if (type) out.push(approvalField(l10n.t("Type"), type));
-    const desc = str(obj.description);
-    if (desc) out.push(approvalField(l10n.t("Task"), desc));
-    const prompt = str(obj.prompt);
-    if (prompt) out.push(approvalField(l10n.t("Instructions"), clip(prompt, 1500), true));
+    textField(l10n.t("Type"), obj.subagent_type);
+    textField(l10n.t("Task"), obj.description);
+    textField(l10n.t("Instructions"), obj.prompt, 1500, true);
     return out;
   }
   switch (toolName) {
@@ -180,49 +205,36 @@ export function buildApprovalBody(toolName: string, inputJson?: string, inputSum
     }
     case "Bash": {
       out.push(approvalLead(l10n.t("The following command will be executed in the shell.")));
-      const desc = str(obj.description);
-      if (desc) out.push(approvalField(l10n.t("Purpose"), desc));
-      const cmd = str(obj.command);
-      if (cmd) out.push(approvalField(l10n.t("Command"), clip(cmd, 2000), true));
+      textField(l10n.t("Purpose"), obj.description);
+      textField(l10n.t("Command"), obj.command, 2000, true);
       break;
     }
     case "Write": {
       out.push(approvalLead(l10n.t("Will write a file (an existing file will be overwritten).")));
-      const fp = str(obj.file_path);
-      if (fp) out.push(approvalField(l10n.t("File"), fp));
-      if (typeof obj.content === "string") {
-        out.push(approvalField(l10n.t("Content"), clip(obj.content, 1500) || l10n.t("(Empty — the file will be emptied)"), true));
-      }
+      textField(l10n.t("File"), obj.file_path);
+      clippedField(l10n.t("Content"), obj.content, 1500, l10n.t("(Empty — the file will be emptied)"));
       break;
     }
     case "Edit":
     case "NotebookEdit": {
       out.push(approvalLead(l10n.t("Will replace part of a file.")));
-      const fp = str(obj.file_path);
-      if (fp) out.push(approvalField(l10n.t("File"), fp));
+      textField(l10n.t("File"), obj.file_path);
       const newKey = typeof obj.new_string === "string" ? "new_string" : "new_source";
-      if (typeof obj.old_string === "string") {
-        out.push(approvalField(l10n.t("Before"), clip(obj.old_string, 800) || l10n.t("(Empty)"), true));
-      }
-      if (typeof obj[newKey] === "string") {
-        out.push(approvalField(l10n.t("After"), clip(obj[newKey] as string, 800) || l10n.t("(Empty — delete)"), true));
-      }
+      clippedField(l10n.t("Before"), obj.old_string, 800, l10n.t("(Empty)"));
+      clippedField(l10n.t("After"), obj[newKey], 800, l10n.t("(Empty — delete)"));
       if (obj.replace_all === true) out.push(approvalField(l10n.t("Scope"), l10n.t("Replace all matching occurrences")));
       break;
     }
     case "Read": {
       out.push(approvalLead(l10n.t("Will read a file.")));
-      const fp = str(obj.file_path);
-      if (fp) out.push(approvalField(l10n.t("File"), fp));
+      textField(l10n.t("File"), obj.file_path);
       break;
     }
     case "Grep":
     case "Glob": {
       out.push(approvalLead(l10n.t("Will search files.")));
-      const pattern = str(obj.pattern);
-      if (pattern) out.push(approvalField(l10n.t("Pattern"), pattern, true));
-      const path = str(obj.path);
-      if (path) out.push(approvalField(l10n.t("Target"), path));
+      textField(l10n.t("Pattern"), obj.pattern, undefined, true);
+      textField(l10n.t("Target"), obj.path);
       break;
     }
     case "WebFetch":
@@ -230,12 +242,11 @@ export function buildApprovalBody(toolName: string, inputJson?: string, inputSum
       out.push(approvalLead(l10n.t("Will access the external network.")));
       const url = str(obj.url) ?? str(obj.query);
       if (url) out.push(approvalField(str(obj.url) ? "URL" : l10n.t("Search query"), url));
-      const prompt = str(obj.prompt);
-      if (prompt) out.push(approvalField(l10n.t("Fetch purpose"), clip(prompt, 500)));
+      textField(l10n.t("Fetch purpose"), obj.prompt, 500);
       break;
     }
     default: {
-      out.push(approvalLead(inputSummary ? `${toolName}: ${inputSummary}` : l10n.t("Allow {0} to run?", toolName)));
+      out.push(genericApprovalLead(toolName, inputSummary));
       const SECRET_RE = /(key|token|secret|password|passwd|credential|auth)/i;
       let shown = 0;
       const entries = Object.entries(obj);
@@ -245,7 +256,7 @@ export function buildApprovalBody(toolName: string, inputJson?: string, inputSum
         if (SECRET_RE.test(k)) {
           out.push(approvalField(k, l10n.t("(Masked — see raw data)")));
         } else if (typeof v === "string") {
-          out.push(approvalField(k, clip(v, 600) || l10n.t("(Empty)"), v.includes("\n")));
+          clippedField(k, v, 600, l10n.t("(Empty)"), v.includes("\n"));
         } else if (typeof v === "number" || typeof v === "boolean" || v === null) {
           out.push(approvalField(k, String(v)));
         } else {

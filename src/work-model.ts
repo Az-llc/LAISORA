@@ -11,9 +11,10 @@ import { PLAN_FENCE_INFO, parseMarkdown } from "./markdown-ast";
 import { appendRecordPart, findCommitBoundary, joinRecordTexts, type RecordTextPart } from "./commit-boundary";
 import { redactAbsolutePaths, redactOptional } from "./path-redaction";
 import { planStepKey, planWorkTaskKey, TASK_KEY_PREFIX, TASK_PENDING_KEY_PREFIX, TODO_KEY_PREFIX } from "./plan-steps";
-import { childActivity, childUsageCounts, descendantStopAt, isChildCall, launchedUnder, launcherOwning, resumedRunStop, unfinishedCallEnd, closeRun, currentRunStart, delegationRuns, insertSpan, measureSpans, runElapsedMs, runEnd, unionSpans,
+import { childActivity, childUsageCounts, descendantStopAt, isChildCall, launchedUnder, launcherOwning, resumedRunStop, unfinishedCallEnd, closeRun, runStartOrLaunch, delegationRuns, insertSpan, measureSpans, runElapsedMs, runEnd, unionSpans,
   moreRuns, type ChildTranscriptSpan, type RecordedRuns, type RunStop, type Span } from "./spans";
 import { isObjectRecord } from "./object-record";
+import { addTranscriptGapCount, TRANSCRIPT_GAP_COUNTS, type TranscriptGapCount } from "./transcript-gap-count";
 import { capOldest } from "./evict-oldest";
 
 export const MAX_PHASES = 256;
@@ -27,6 +28,7 @@ export const MAX_EVICTED_LAUNCHES = 1024;
 const PLACEMENT_BUCKETS = 64;
 const MAX_TRACKED_APPROVALS = 256;
 export const ENDED_BACKGROUND_COMMANDS_MAX = 32;
+export const MULTIPLE_ACTIVE_TASKS = "multiple-active-tasks";
 
 export type OperationKind = "observe" | "mutate" | "verify" | "delegated" | "neutral" | "unknown";
 export type PhaseOperation = "unknown" | "delegated" | "observe" | "mutate" | "verify";
@@ -284,7 +286,7 @@ export interface WorkModelState {
   unfinishedSince?: number;
   backgroundTasks: Record<string, BackgroundTaskEntry>;
   activeTaskKey?: string;
-  ambiguity?: "multiple-active-tasks";
+  ambiguity?: typeof MULTIPLE_ACTIVE_TASKS;
   omittedActiveTaskCount: number;
   fallbackOperation: FallbackOperation;
   turnActive: boolean;
@@ -321,6 +323,18 @@ function draftRequest(d: Draft, index: number | undefined): WorkRequestTotals | 
   return request;
 }
 
+function requestNumber(index: number): string {
+  return String(index + 1).padStart(2, "0");
+}
+
+function appendRequestTurns(request: WorkRequestTotals, turnIds: readonly string[]): string[] {
+  const all = [...request.turnIds, ...turnIds];
+  const capped = capOldest(all, MAX_PHASE_REFS);
+  if (capped.dropped > 0) request.incomplete = true;
+  request.turnIds = capped.items;
+  return all.slice(0, capped.dropped);
+}
+
 function startRequest(d: Draft, signal: Extract<WorkSignal, { kind: "turn_started" }>): void {
   if (d.next.requests === undefined) return;
   if (d.next.requestByTurn?.[signal.turnId] !== undefined) return;
@@ -334,13 +348,9 @@ function startRequest(d: Draft, signal: Extract<WorkSignal, { kind: "turn_starte
   let dropped: readonly string[] = [];
   if (repeats) {
     const request = draftRequest(d, index)!;
-    request.turnIds = [...request.turnIds, signal.turnId];
-    if (request.turnIds.length > MAX_PHASE_REFS) {
-      request.incomplete = true;
-      dropped = [request.turnIds.shift()!];
-    }
+    dropped = appendRequestTurns(request, [signal.turnId]);
   } else {
-    d.next.requests = [...requests, { requestId: signal.turnId, turnIds: [signal.turnId], number: String(index + 1).padStart(2, "0"),
+    d.next.requests = [...requests, { requestId: signal.turnId, turnIds: [signal.turnId], number: requestNumber(index),
       command, cliInserted: signal.cliInserted, toolCount: 0, agentCount: 0, failCount: 0, revision: d.next.revision }];
     if (d.next.requests.length > MAX_TASKS) {
       dropped = d.next.requests.shift()!.turnIds;
@@ -363,18 +373,15 @@ function reconcileRequestCommands(d: Draft, turnId: string, text: string): void 
     const previous = merged.at(-1);
     if (current.command !== undefined && previous?.command === current.command) {
       previous.mergedRequestIds = [...(previous.mergedRequestIds ?? []), current.requestId].slice(-MAX_PHASE_REFS);
-      previous.turnIds = [...previous.turnIds, ...current.turnIds];
+      appendRequestTurns(previous, current.turnIds);
       previous.toolCount += current.toolCount;
       previous.agentCount += current.agentCount;
       if (current.externalRunCount) previous.externalRunCount = (previous.externalRunCount ?? 0) + current.externalRunCount;
       previous.failCount += current.failCount;
       previous.incomplete ||= current.incomplete;
       previous.revision = d.next.revision;
-      const turnRefs = capOldest(previous.turnIds, MAX_PHASE_REFS);
-      if (turnRefs.dropped > 0) previous.incomplete = true;
-      previous.turnIds = turnRefs.items;
     } else {
-      merged.push({ ...current, number: String(offset + merged.length + 1).padStart(2, "0") });
+      merged.push({ ...current, number: requestNumber(offset + merged.length) });
     }
     indices.set(offset + i, offset + merged.length - 1);
   }
@@ -443,6 +450,28 @@ const SUBAGENT_TOKENS_RE = /subagent_tokens[":\s]*(\d+)/;
 
 function createOperationCounts(): Record<OperationKind, number> {
   return { observe: 0, mutate: 0, verify: 0, delegated: 0, neutral: 0, unknown: 0 };
+}
+
+function createEmptyTotals(revision: number): WorkTotals & Pick<WorkPhase, "toolSpans" | "confirmSpans" | "trimmedToolMs" | "trimmedUntil"> {
+  return {
+    elapsedMs: 0,
+    toolSpans: [],
+    confirmSpans: [],
+    trimmedToolMs: 0,
+    trimmedUntil: 0,
+    toolCount: 0,
+    failCount: 0,
+    operationCounts: createOperationCounts(),
+    taskCount: 0,
+    agentCount: 0,
+    agentTokens: 0,
+    childToolCount: 0,
+    childFailCount: 0,
+    staleCount: 0,
+    runningCount: 0,
+    pendingApprovalCount: 0,
+    revision,
+  };
 }
 
 function createPlacementIndex(): ToolPlacementIndex {
@@ -547,8 +576,7 @@ function hasCommandSeparator(command: string): boolean {
         quote = null;
         continue;
       }
-      if (char === "`") return true;
-      if (char === "$" && command[i + 1] === "(") return true;
+      if (isCommandSubstitutionStart(command, i)) return true;
       continue;
     }
     if (char === "\\") {
@@ -560,10 +588,14 @@ function hasCommandSeparator(command: string): boolean {
       continue;
     }
     if (char === "&" || char === "|" || char === ";" || char === "\n" || char === "\r") return true;
-    if (char === "`") return true;
-    if (char === "$" && command[i + 1] === "(") return true;
+    if (isCommandSubstitutionStart(command, i)) return true;
   }
   return quote !== null;
+}
+
+function isCommandSubstitutionStart(command: string, i: number): boolean {
+  const char = command[i];
+  return char === "`" || (char === "$" && command[i + 1] === "(");
 }
 
 function isVerifyCommand(command: string, vocab: ToolVocabulary): boolean {
@@ -923,7 +955,7 @@ function recomputeActiveTask(d: Draft): void {
   }
   const total = count + d.next.omittedActiveTaskCount;
   d.next.activeTaskKey = total === 1 && count === 1 ? active : undefined;
-  d.next.ambiguity = total > 1 ? "multiple-active-tasks" : undefined;
+  d.next.ambiguity = total > 1 ? MULTIPLE_ACTIVE_TASKS : undefined;
 }
 
 function parseTodoIntent(input: Record<string, unknown>): TaskIntent | undefined {
@@ -1137,23 +1169,7 @@ function compactPhases(d: Draft, removed: WorkPhase[]): void {
       compactedPhaseCount: 0,
       startedAt: removed[0].startedAt,
       endedAt: removed[0].endedAt ?? removed[0].startedAt,
-      elapsedMs: 0,
-      toolSpans: [],
-      confirmSpans: [],
-      trimmedToolMs: 0,
-      trimmedUntil: 0,
-      toolCount: 0,
-      failCount: 0,
-      operationCounts: createOperationCounts(),
-      taskCount: 0,
-      agentCount: 0,
-      agentTokens: 0,
-      childToolCount: 0,
-      childFailCount: 0,
-      staleCount: 0,
-      runningCount: 0,
-      pendingApprovalCount: 0,
-      revision: state.revision,
+      ...createEmptyTotals(state.revision),
     };
     d.rollupCopied = true;
   }
@@ -1249,23 +1265,8 @@ function createPhase(
     turnCount: 0,
     agents: [],
     startedAt: options.timestamp,
-    elapsedMs: 0,
-    toolSpans: [],
-    confirmSpans: [],
-    trimmedToolMs: 0,
-    trimmedUntil: 0,
-    toolCount: 0,
-    failCount: 0,
-    operationCounts: createOperationCounts(),
+    ...createEmptyTotals(state.revision),
     taskCount: options.taskKey === undefined ? 0 : 1,
-    agentCount: 0,
-    agentTokens: 0,
-    childToolCount: 0,
-    childFailCount: 0,
-    staleCount: 0,
-    runningCount: 0,
-    pendingApprovalCount: 0,
-    revision: state.revision,
   };
   addPhase(d, phase);
   state.currentPhaseId = phase.phaseId;
@@ -1491,8 +1492,7 @@ function evictOldestPlacement(d: Draft): void {
     if (entry !== undefined && entry.terminal === undefined) {
       addCoverageCount(d, "untrackedBackgroundCount");
       if (victim.agentId === undefined && victim.stale !== true) {
-        const target = draftTotals(d, victim.phaseRef);
-        if (target) target.totals.backgroundRunningCount = Math.max(0, (target.totals.backgroundRunningCount ?? 0) - 1);
+        decrementBackgroundRunning(d, victim.phaseRef);
       }
     }
     d.next.backgroundTasks = withoutKey(d.next.backgroundTasks, taskId);
@@ -1549,6 +1549,30 @@ function addUnknownLauncher(d: Draft, launcher: UnknownLauncher, at: number, cal
     launchUnknown: true };
   setPlacement(d, placement);
   return placement;
+}
+
+function settleSegmentCall(d: Draft, placement: WorkTool, failed: boolean): void {
+  const segment = draftSegment(d, placement.segmentId);
+  if (segment && placement.counted) {
+    if (placement.stale) segment.staleCount--;
+    else segment.runningCount--;
+    if (failed) segment.failCount++;
+  } else if (segment && placement.ownerAgentId !== undefined && failed) {
+    segment.childFailCount++;
+  }
+}
+
+function countOwnedChildCall(d: Draft, target: TotalsTarget, ownerAgentId: string | undefined, launcherToolUseId: string | null, failed: boolean): void {
+  if (failed) target.totals.childFailCount++;
+  else target.totals.childToolCount++;
+  if (target.phase) {
+    const ownerAgent = draftAgent(d, target.phase, ownerAgentId);
+    if (ownerAgent) {
+      if (failed) ownerAgent.failCount++;
+      else ownerAgent.childCount++;
+    }
+  }
+  if (launcherToolUseId !== null) countUnknownLauncherCall(d, launcherToolUseId, failed);
 }
 
 function countUnknownLauncherCall(d: Draft, ownerToolUseId: string, failed: boolean): void {
@@ -1620,12 +1644,7 @@ function handleToolStart(d: Draft, e: ToolStartedSignal): void {
     target.totals.operationCounts[operation]++;
   }
   if (target && owner) {
-    target.totals.childToolCount++;
-    if (target.phase) {
-      const ownerAgent = draftAgent(d, target.phase, owner.agentId);
-      if (ownerAgent) ownerAgent.childCount++;
-    }
-    countUnknownLauncherCall(d, owner.toolUseId, false);
+    countOwnedChildCall(d, target, owner.agentId, owner.toolUseId, false);
   }
 
   let agentId: string | undefined;
@@ -1721,10 +1740,12 @@ function settleBackgroundStale(d: Draft, placement: WorkTool, endedAt: number): 
   if (entry !== undefined && entry.terminal === undefined) {
     draftBackgroundTasks(d)[taskId] = { toolUseId: entry.toolUseId, kind: entry.kind, terminal: "stale", ...backgroundToolEnd(entry.kind, placement, endedAt) };
   }
-  if (placement.agentId === undefined) {
-    const target = draftTotals(d, placement.phaseRef);
-    if (target) target.totals.backgroundRunningCount = Math.max(0, (target.totals.backgroundRunningCount ?? 0) - 1);
-  }
+  if (placement.agentId === undefined) decrementBackgroundRunning(d, placement.phaseRef);
+}
+
+function decrementBackgroundRunning(d: Draft, phaseRef: WorkTool["phaseRef"]): void {
+  const target = draftTotals(d, phaseRef);
+  if (target) target.totals.backgroundRunningCount = Math.max(0, (target.totals.backgroundRunningCount ?? 0) - 1);
 }
 
 function finishBackground(
@@ -1738,14 +1759,7 @@ function finishBackground(
     const request = draftRequest(d, placement.requestIndex);
     if (request) request.failCount++;
   }
-  const segment = draftSegment(d, placement.segmentId);
-  if (segment && placement.counted) {
-    if (placement.stale) segment.staleCount--;
-    else segment.runningCount--;
-    if (status === "failed") segment.failCount++;
-  } else if (segment && placement.ownerAgentId !== undefined && status === "failed") {
-    segment.childFailCount++;
-  }
+  settleSegmentCall(d, placement, status === "failed");
   const target = draftTotals(d, placement.phaseRef);
   if (target) {
     if (target.phase) target.phase.endedAt = Math.max(target.phase.endedAt ?? 0, timestamp);
@@ -1753,12 +1767,7 @@ function finishBackground(
     if (placement.counted) {
       if (status === "failed") target.totals.failCount++;
     } else if (placement.ownerAgentId !== undefined && status === "failed") {
-      target.totals.childFailCount++;
-      if (target.phase) {
-        const owner = draftAgent(d, target.phase, placement.ownerAgentId);
-        if (owner) owner.failCount++;
-      }
-      if (placement.parentToolUseId !== null) countUnknownLauncherCall(d, placement.parentToolUseId, true);
+      countOwnedChildCall(d, target, placement.ownerAgentId, placement.parentToolUseId, true);
     }
     if (placement.agentId !== undefined) {
       if (placement.stale) target.totals.staleCount--;
@@ -1923,17 +1932,21 @@ function notePendingStale(d: Draft, tasks: ReadonlyArray<{ id: string; ambient?:
   }
 }
 
+function staleBackgroundTask(d: Draft, taskId: string, entry: BackgroundTaskEntry, timestamp: number, stopEventAt = timestamp): void {
+  const placement = findToolPlacement(d.next, entry.toolUseId);
+  if (placement) {
+    markToolStale(d, entry.toolUseId, timestamp, placement.agentId !== undefined, stopEventAt);
+    removeRunningAgent(d, entry.toolUseId);
+    removeRunningTool(d, entry.toolUseId);
+  } else {
+    draftBackgroundTasks(d)[taskId] = { toolUseId: entry.toolUseId, kind: entry.kind, terminal: "stale" };
+  }
+}
+
 function settlePendingStale(d: Draft, timestamp: number): void {
   for (const [taskId, entry] of Object.entries(d.next.backgroundTasks)) {
     if (entry.terminal !== undefined || entry.pendingStale !== true) continue;
-    const placement = findToolPlacement(d.next, entry.toolUseId);
-    if (placement) {
-      markToolStale(d, entry.toolUseId, timestamp, placement.agentId !== undefined, entry.pendingStaleAt ?? timestamp);
-      removeRunningAgent(d, entry.toolUseId);
-      removeRunningTool(d, entry.toolUseId);
-    } else {
-      draftBackgroundTasks(d)[taskId] = { toolUseId: entry.toolUseId, kind: entry.kind, terminal: "stale" };
-    }
+    staleBackgroundTask(d, taskId, entry, timestamp, entry.pendingStaleAt);
   }
 }
 
@@ -2027,7 +2040,7 @@ function addMainCallTime(d: Draft, placement: WorkTool, rejectedBeforeRun: boole
 }
 
 function agentRunStart(agent: WorkAgent): number {
-  return currentRunStart(agent.runStartedAt, agent.startedAt) ?? agent.startedAt;
+  return runStartOrLaunch(agent.runStartedAt, agent.startedAt);
 }
 
 function agentStop(agent: WorkAgent): RunStop {
@@ -2136,16 +2149,7 @@ export function markBackgroundUnconfirmed(state: WorkModelState, timestamp: numb
   if (open.length === 0) return state;
   const d = beginDraft(state);
   d.next.revision = state.revision;
-  for (const [taskId, entry] of open) {
-    const placement = findToolPlacement(d.next, entry.toolUseId);
-    if (placement) {
-      markToolStale(d, entry.toolUseId, timestamp, placement.agentId !== undefined);
-      removeRunningAgent(d, entry.toolUseId);
-      removeRunningTool(d, entry.toolUseId);
-    } else {
-      draftBackgroundTasks(d)[taskId] = { toolUseId: entry.toolUseId, kind: entry.kind, terminal: "stale" };
-    }
-  }
+  for (const [taskId, entry] of open) staleBackgroundTask(d, taskId, entry, timestamp);
   return d.next;
 }
 
@@ -2192,14 +2196,7 @@ function handleToolFinish(d: Draft, e: ToolFinishedSignal): void {
     if (request) request.failCount++;
   }
   addMainCallTime(d, placement, rejectedBeforeRun, e.timestamp);
-  const segment = draftSegment(d, placement.segmentId);
-  if (segment && placement.counted) {
-    if (placement.stale) segment.staleCount--;
-    else segment.runningCount--;
-    if (failed) segment.failCount++;
-  } else if (segment && placement.ownerAgentId !== undefined && failed) {
-    segment.childFailCount++;
-  }
+  settleSegmentCall(d, placement, failed);
   const target = draftTotals(d, placement.phaseRef);
   if (!target) return;
   if (target.phase) target.phase.endedAt = e.timestamp;
@@ -2207,12 +2204,7 @@ function handleToolFinish(d: Draft, e: ToolFinishedSignal): void {
   if (placement.counted) {
     if (failed) target.totals.failCount++;
   } else if (placement.ownerAgentId !== undefined && failed) {
-    target.totals.childFailCount++;
-    if (target.phase) {
-      const ownerAgent = draftAgent(d, target.phase, placement.ownerAgentId);
-      if (ownerAgent) ownerAgent.failCount++;
-    }
-    if (placement.parentToolUseId !== null) countUnknownLauncherCall(d, placement.parentToolUseId, true);
+    countOwnedChildCall(d, target, placement.ownerAgentId, placement.parentToolUseId, true);
   }
   if (isCountedExternalRunCall({ toolName: placement.toolName }) && !isCountedExternalRunCall({ toolName: placement.toolName, rejectedBeforeRun })) {
     target.totals.externalRunCount = Math.max(0, (target.totals.externalRunCount ?? 0) - 1);
@@ -2368,11 +2360,16 @@ function markRunningWorkStale(d: Draft, timestamp: number, includeBackground: bo
   }
 }
 
-function untrackApproval(d: Draft, requestId: string): void {
+function removeApproval(d: Draft, requestId: string): void {
   const phaseRef = d.next.approvalPlacements[requestId];
+  if (phaseRef === undefined) return;
   d.next.approvalPlacements = withoutKey(draftApprovals(d), requestId);
-  const evicted = draftTotals(d, phaseRef);
-  if (evicted) evicted.totals.pendingApprovalCount--;
+  const target = draftTotals(d, phaseRef);
+  if (target) target.totals.pendingApprovalCount--;
+}
+
+function untrackApproval(d: Draft, requestId: string): void {
+  removeApproval(d, requestId);
   markDetailsTruncated(d);
   addCoverageCount(d, "untrackedApprovalCount");
 }
@@ -2389,11 +2386,7 @@ function handleApprovalRequest(d: Draft, e: Extract<NormalizedEvent, { kind: "ap
 }
 
 function handleApprovalResolved(d: Draft, e: Extract<NormalizedEvent, { kind: "approval_resolved" }>): void {
-  const phaseRef = d.next.approvalPlacements[e.requestId];
-  if (phaseRef === undefined) return;
-  d.next.approvalPlacements = withoutKey(draftApprovals(d), e.requestId);
-  const target = draftTotals(d, phaseRef);
-  if (target) target.totals.pendingApprovalCount--;
+  removeApproval(d, e.requestId);
 }
 
 function handleSubagentInfo(d: Draft, e: Extract<NormalizedEvent, { kind: "subagent_info" }>): void {
@@ -2520,25 +2513,26 @@ export function clearCancelledRequestHeadline(state: WorkModelState, uuid: strin
 
 export function markEventLogTrimmed(state: WorkModelState, droppedCount: number): WorkModelState {
   if (droppedCount <= 0) return state;
+  return { ...state, coverage: coverageWithDroppedEvents(state.coverage, droppedCount) };
+}
+
+export function coverageWithDroppedEvents(coverage: WorkCoverage, droppedCount: number): WorkCoverage {
   return {
-    ...state,
-    coverage: {
-      ...state.coverage,
-      details: "prefix-truncated",
-      droppedEventCount: (state.coverage.droppedEventCount ?? 0) + droppedCount,
-    },
+    ...coverage,
+    details: "prefix-truncated",
+    droppedEventCount: (coverage.droppedEventCount ?? 0) + droppedCount,
   };
 }
 
 export function markSubagentGaps(
   state: WorkModelState,
-  gaps: Pick<WorkCoverage, "unreadableAgentCount" | "usagePendingTranscriptCount" | "usageOnlyTranscriptCount">,
+  gaps: Pick<WorkCoverage, TranscriptGapCount>,
   hierarchyIncomplete: boolean
 ): WorkModelState {
-  const counts = (["unreadableAgentCount", "usagePendingTranscriptCount", "usageOnlyTranscriptCount"] as const).filter(key => (gaps[key] ?? 0) > 0);
+  const counts = TRANSCRIPT_GAP_COUNTS.filter(key => (gaps[key] ?? 0) > 0);
   if (counts.length === 0 && !hierarchyIncomplete) return state;
   const coverage: WorkCoverage = { ...state.coverage, details: "prefix-truncated" };
-  for (const key of counts) coverage[key] = (coverage[key] ?? 0) + gaps[key]!;
+  for (const key of counts) addTranscriptGapCount(coverage, key, gaps[key]!);
   if (hierarchyIncomplete) {
     coverage.summary = "prefix-truncated";
     coverage.hierarchyIncomplete = true;

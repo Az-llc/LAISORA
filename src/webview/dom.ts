@@ -36,6 +36,8 @@ declare global {
 export const vscode = acquireVsCodeApi();
 window.__laisoraVscodeApi = vscode;
 
+export const FIND_PLACEHOLDER = l10n.t("Search");
+
 const app = document.getElementById("app")!;
 app.innerHTML = `
   <header id="topbar">
@@ -68,7 +70,7 @@ app.innerHTML = `
     </div>
   </header>
   <div id="findbar" class="find-bar hidden" role="search">
-    <input id="findinput" type="text" placeholder="${l10n.t("Search")}" />
+    <input id="findinput" type="text" placeholder="${FIND_PLACEHOLDER}" />
     <span id="findcount" class="find-count">0 / 0</span>
     <button id="findprev" class="find-btn" type="button" title="${l10n.t("Previous (Shift+F3)")}" aria-label="${l10n.t("Previous (Shift+F3)")}">↑</button>
     <button id="findnext" class="find-btn" type="button" title="${l10n.t("Next (F3 / Enter)")}" aria-label="${l10n.t("Next (F3 / Enter)")}">↓</button>
@@ -117,7 +119,6 @@ export const authPickerEl = document.getElementById("authpicker") as HTMLDivElem
 export const authSubmenuEl = document.getElementById("authsubmenu") as HTMLDivElement;
 export const usageEl = document.getElementById("usage")!;
 export const INPUT_PLACEHOLDER = l10n.t("Type a message (Enter to send / Shift+Enter for a new line)");
-export const FIND_PLACEHOLDER = l10n.t("Search");
 export const CONTEXT_CHIP_EMPTY = l10n.t("ctx not fetched");
 inputEl.placeholder = INPUT_PLACEHOLDER;
 usageEl.textContent = CONTEXT_CHIP_EMPTY;

@@ -83,23 +83,29 @@ function storedDiscoveredModel(value: unknown): DiscoveredModel | undefined {
   } as DiscoveredModel;
 }
 
+function storedDiscoveredModels(values: readonly unknown[]): DiscoveredModel[] {
+  return values.map(storedDiscoveredModel).filter((m): m is DiscoveredModel => m !== undefined);
+}
+
+function setDiscoveredModels(s: Session, models: readonly DiscoveredModel[], fromLastRun: boolean): void {
+  s.discoveredModels = [...models];
+  s.modelsFromLastRun = fromLastRun;
+  recomputeModelRows(s);
+}
+
 export function seedLastDiscoveredModels(s: Session): void {
   const stored = extensionContext?.globalState?.get<unknown>(LAST_DISCOVERED_MODELS_KEY);
   if (!Array.isArray(stored)) return;
-  const models = stored.map(storedDiscoveredModel).filter((m): m is DiscoveredModel => m !== undefined);
+  const models = storedDiscoveredModels(stored);
   if (models.length === 0) return;
-  s.discoveredModels = models;
-  s.modelsFromLastRun = true;
-  recomputeModelRows(s);
+  setDiscoveredModels(s, models, true);
 }
 
 export function applyLiveDiscoveredModels(s: Session, models: readonly DiscoveredModel[]): void {
   if (models.length === 0 && s.modelsFromLastRun) return;
-  s.discoveredModels = [...models];
-  s.modelsFromLastRun = false;
-  recomputeModelRows(s);
+  setDiscoveredModels(s, models, false);
   if (models.length === 0) return;
-  void Promise.resolve(extensionContext?.globalState?.update(LAST_DISCOVERED_MODELS_KEY, models.map(storedDiscoveredModel).filter((m) => m !== undefined)))
+  void Promise.resolve(extensionContext?.globalState?.update(LAST_DISCOVERED_MODELS_KEY, storedDiscoveredModels(models)))
     .catch((error: unknown) => output.appendLine(`[models] could not remember the model list: ${String(error)}`));
 }
 

@@ -8,6 +8,7 @@ import { todoGroupCss, todoItemLabel, todoItemOf, todoLinkHub } from "./todo-lin
 import { todoItemPath } from "./todo-rows";
 import { element as el, liveStatus } from "./element";
 import { todoGroupLabel } from "../todo-labels";
+import { deleteMissing } from "./collections";
 
 type CardCall =
   | { readonly state: "pending"; readonly tidy: boolean }
@@ -227,10 +228,10 @@ function dropUnreferencedViews(): void {
   const turns = new Set([...cards].map(card => turnKey(cardRevisions(card))));
   const keys = new Set([...cards].flatMap(cardAskKeys));
   for (const id of [...views.keys()]) if (!ids.has(id) && !revisions.has(parseTodoChangeId(id).revision)) views.delete(id);
-  for (const revision of [...answeredRevisions]) if (!revisions.has(revision)) answeredRevisions.delete(revision);
-  for (const key of [...turnReverts.keys()]) if (!turns.has(key)) turnReverts.delete(key);
-  for (const key of [...asks.keys()]) if (!keys.has(key)) asks.delete(key);
-  for (const key of [...pendingAsks.keys()]) if (!keys.has(key)) pendingAsks.delete(key);
+  deleteMissing(answeredRevisions, revisions);
+  deleteMissing(turnReverts, turns);
+  deleteMissing(asks, keys);
+  deleteMissing(pendingAsks, keys);
   for (const [requestId, asked] of [...inFlight]) if (!asked.keys.some(key => keys.has(key))) inFlight.delete(requestId);
 }
 
@@ -328,11 +329,15 @@ function renderCard(card: HTMLElement): void {
   card.append(cardStatus(card));
 }
 
+function allReverted(changes: readonly TodoChangeView[]): boolean {
+  return changes.length > 0 && changes.every(change => change.revert === "reverted");
+}
+
 function revertAllEl(card: HTMLElement, changes: readonly TodoChangeView[], legacy: readonly string[]): HTMLElement | null {
   const links = todoLinkHub()!;
   const own = changes.filter(change => change.author === "claude");
   if (own.length === 0) return null;
-  if (own.every(change => change.revert === "reverted")) return el("span", "todo-tool-state", l10n.t("Taken back"));
+  if (allReverted(own)) return el("span", "todo-tool-state", l10n.t("Taken back"));
   const target = legacy.length === 0 ? cardTarget(card) : undefined;
   if (legacy.length > 0 ? cardRefs(card).some(ref => "revision" in ref) : target === undefined) return null;
   const takeAllBack = () => todoButton("todo-link todo-tool-revert", l10n.t("Take all back"),
@@ -366,8 +371,7 @@ function rowEl(row: TodoCardRow<TodoChangeView>): HTMLElement {
   const line = el("div", `edit-summary-row todo-card-row${row.mark ? "" : " todo-card-context"}${row.mark === "-" ? " todo-card-removed" : ""}${row.itemId === undefined ? " todo-card-group" : ""}`);
   line.style.setProperty("--todo-depth", String(row.depth));
   node.append(line);
-  const reverted = row.changes.length > 0 && row.changes.every(change => change.revert === "reverted");
-  line.classList.toggle("undone", reverted);
+  line.classList.toggle("undone", allReverted(row.changes));
   line.append(el("span", "todo-card-num", row.number));
   const live = row.itemId !== undefined && row.mark !== "-" ? todoItemOf(row.itemId) : undefined;
   const label = row.itemId === undefined ? todoGroupLabel(row.group) : row.title;
@@ -417,9 +421,13 @@ export function renderTodoHead(head: HTMLElement, tabId: string, laisoraPurpose:
     const line = el("div", "todo-split-line");
     line.style.setProperty("--todo-gc", todoGroupCss(child));
     line.append(el("span", "todo-split-text", l10n.t("Split {0} into a child conversation; only its brief was passed.", todoItemLabel(child))),
-      todoButton("todo-link", l10n.t("Open"), () => links.openConversation(child.id), l10n.t("Go to the child conversation's tab")));
+      openChildButton(() => links.openConversation(child.id)));
     head.append(line);
   }
+}
+
+function openChildButton(open: () => void): HTMLButtonElement {
+  return todoButton("todo-link", l10n.t("Open"), open, l10n.t("Go to the child conversation's tab"));
 }
 
 function startCard(itemId: string, start: TodoStartView, decisions: string | undefined): HTMLElement {
@@ -485,7 +493,7 @@ function fillSplitActs(acts: HTMLElement, itemId: string): void {
   acts.replaceChildren();
   if (!links || !item) return;
   if (item.talk !== undefined) {
-    acts.append(todoButton("todo-link", l10n.t("Open"), () => links.openConversation(item.id), l10n.t("Go to the child conversation's tab")));
+    acts.append(openChildButton(() => links.openConversation(item.id)));
   } else if (links.splitDeclined(item.id)) {
     acts.append(el("span", "todo-note", l10n.t("Kept in the parent conversation")));
   } else {

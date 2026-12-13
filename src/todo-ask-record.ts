@@ -5,6 +5,8 @@ import { mayHoldAskBlock } from "./markdown-ast";
 import { createConversationMessageParser, extractCliInsertedUserText, extractHumanUserPrompt } from "./session-transcript";
 import { todoAskDecisionTracker, todoAskSourceMessages, todoDecisionKey, type TodoAskDecisionTracker, type TodoDecision, type TodoDecisionAsk, type TodoRecordMessage } from "./todo-model";
 import { isObjectRecord } from "./object-record";
+import { parsedTimestamp } from "./parsed-timestamp";
+import { mapLimit } from "./map-limit";
 
 export interface RecordLineSink<R> {
   push(lines: string[]): Promise<void> | void;
@@ -239,11 +241,7 @@ export class TodoDecisionRecorder {
   }
 
   async sweep(sessions: readonly string[]): Promise<void> {
-    let next = 0;
-    const worker = async (): Promise<void> => {
-      for (let index = next++; index < sessions.length; index = next++) await this.record(sessions[index]);
-    };
-    await Promise.all(Array.from({ length: Math.min(TODO_DECISION_SWEEP_PARALLEL, sessions.length) }, worker));
+    await mapLimit(sessions, TODO_DECISION_SWEEP_PARALLEL, (sessionId) => this.record(sessionId));
   }
 
   dispose(): void {
@@ -367,8 +365,8 @@ export function todoWorkTurnSink(): RecordLineSink<TodoWorkTurns> {
         const compact = compactRecord(record);
         if (compact === "close") close();
         if (compact !== null) continue;
-        const at = typeof record.timestamp === "string" ? Date.parse(record.timestamp) : NaN;
-        if (!Number.isFinite(at)) continue;
+        const at = parsedTimestamp(record.timestamp);
+        if (at === undefined) continue;
         if (turnStart(record) && typeof record.uuid === "string" && record.uuid.length > 0) {
           close();
           current = { uuid: record.uuid, start: at, end: at };

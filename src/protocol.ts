@@ -3,12 +3,13 @@ import { clipText } from "./text-clip";
 import { isToolIntentInput, type ToolIntentInput } from "./tool-intent";
 import { isAccentSettings, isAccentSettingValue, type AccentSettings, type AccentSetting } from "./accent";
 import { isDisplayName } from "./display-name";
+import * as semanticVocabulary from "./semantic-vocabulary";
 import { isWorkStageCast, isWorkStageCastSettingValue, isWorkStageChoice, type WorkStageCast, type WorkStageCastSetting, type WorkStageChoice } from "./work-stage-cast";
 import { isEventLimit } from "./event-limits";
 import { isTranscriptRetentionDays, isTranscriptRetentionFallback, type TranscriptRetentionFallback } from "./transcript-retention";
 import { configurationBound } from "./configuration-defaults";
 import { normalizeSystemAppExtension } from "./file-link-open-mode";
-import { isMigrationCategory, MIGRATION_OPERATIONS, MIGRATION_PROGRESS_PHASES, type MigrationCategory, type MigrationProgress } from "./migration-categories";
+import { isMigrationCategory, MIGRATION_CATEGORIES, MIGRATION_OPERATIONS, MIGRATION_PROGRESS_PHASES, type MigrationCategory, type MigrationProgress } from "./migration-categories";
 import type { MigrationScan } from "./migration";
 import type { MainTokenTotal } from "./plan-usage";
 import type { FailureSummaryView } from "./exec-log-marks";
@@ -18,7 +19,7 @@ import type { AnalysisPlansView, RoleSummaryView } from "./role-summary";
 import { EXECUTORS, externalRunStatus, isExecutorId, isExternalRunOutcome, isOrchestrationEffort, type ExecutorId, type ExternalRunOutcome, type OrchestrationEffort } from "./orchestration-executors";
 import { isDelegationTool } from "./claude-tool-names";
 import { isAskUnansweredKind, type AskUnansweredKind } from "./ask-unanswered";
-import { ELICITATION_CONTENT_LIMITS, elicitationTextLength, type ElicitationAction, type ElicitationSpec, type ElicitationValue } from "./elicitation";
+import { ELICITATION_CONTENT_LIMITS, elicitationKeysFit, elicitationTextFits, type ElicitationAction, type ElicitationSpec, type ElicitationValue } from "./elicitation";
 import { isWritesLostErrorCode, isWritesLostKind, type WritesLostShown } from "./session-writes-lost";
 import { CONFIG_FILE_INVALID, INVALID_CONFIG_OPEN_TARGETS, isInvalidConfigEventRef, isInvalidConfigShown, type InvalidConfigOpenTarget, type InvalidConfigShown } from "./invalid-config-file";
 import { isAccountErrorReason, type AccountErrorReason } from "./account-error";
@@ -29,12 +30,13 @@ export type { OrchestrationView } from "./orchestration-view";
 import * as l10n from "@vscode/l10n";
 import { FILE_LINK_TARGET_MAX_LEN } from "./file-link-target";
 import { isObjectRecord } from "./object-record";
+import { isNonNegativeNumber, isNonNegativeSafeInteger, isRetainedResponseCount } from "./number-guards";
 import { REPLY_SHAPE_STATES, type ReplyShapeState } from "./reply-shape";
 export { FILE_LINK_TARGET_MAX_LEN } from "./file-link-target";
-import { agentRuns, backgroundCommandViews, findToolPlacement, findWorkSegment, phaseStateOf, runningMainPlacement } from "./work-model";
+import { agentRuns, backgroundCommandViews, coverageWithDroppedEvents, findToolPlacement, findWorkSegment, MULTIPLE_ACTIVE_TASKS, phaseStateOf, runningMainPlacement } from "./work-model";
 import { ANALYSIS_TIME_PART_KEYS, MAIN_PROCESSING_BUCKETS, planCurrentSteps, type PlanStepMarks } from "./plan-steps";
 import { BACKGROUND_ACTIVITY_LIST_MAX, type BackgroundActivitySnapshot } from "./background-activity";
-import { isTodoAskIdentity, isTodoGenerationChain, isTodoGenerationId, type TodoGeneration, isTodoTime, isTodoDocLabel, isTodoImageName, isTodoGroupName, isTodoFolderPath, isTodoLinkTarget, TODO_ITEM_SHAPES, TODO_CHANGE_FIELDS, isTodoChangeRecord, isTodoGroupAlias, isTodoBriefText, isTodoDocFields, isTodoGuessReason, isTodoId, isTodoMemoEntry, isTodoMemoText, isTodoSessionId, todoItemFieldValid, TODO_OPERATION_ERRORS, TODO_REVERT_BLOCKS, type TodoPlacementBasis, type TodoChangePlace, type TodoCaptured, TODO_ASK_PLACES, type TodoAskPlace, TODO_ASK_SOURCE_MESSAGES_MAX, TODO_ASK_SOURCE_TEXT_MAX, TODO_BATCH_MAX, type TodoBatchStep, TODO_GROUP_COLOR_COUNT, TODO_TEMPLATE_NAME_MAX, TODO_ACKNOWLEDGE_MAX, TODO_CHANGE_LOG_LIMIT, TODO_IMAGE_EXTENSIONS, TODO_TITLE_MAX, WORK_MEMO_SECTIONS, TODO_START_KINDS, type TodoStartKind, type TodoAuthor, type TodoCompletion, type TodoDocKind, type TodoImageMediaType, type TodoOperationError, type TodoPriority, type TodoRevertBlock, type TodoState, type WorkMemoSection, type TodoDecision, type TodoItemBy, type TodoChange } from "./todo-model";
+import { isTodoAskIdentity, isTodoGenerationChain, isTodoGenerationId, type TodoGeneration, isTodoTime, isTodoDocLabel, isTodoImageName, isTodoGroupName, isTodoFolderPath, isTodoLinkTarget, TODO_ITEM_SHAPES, TODO_CHANGE_FIELDS, isTodoChangeRecord, isTodoGroupAlias, isTodoBriefText, isTodoDocFields, isTodoGuessReason, isTodoId, isTodoMemoEntry, isTodoMemoText, isTodoSessionId, todoItemFieldValid, TODO_OPERATION_ERRORS, TODO_REVERT_BLOCKS, type TodoPlacementBasis, type TodoChangePlace, type TodoCaptured, TODO_ASK_PLACES, type TodoAskPlace, TODO_ASK_SOURCE_MESSAGES_MAX, TODO_ASK_SOURCE_TEXT_MAX, TODO_BATCH_MAX, type TodoBatchStep, TODO_GROUP_COLOR_COUNT, TODO_TEMPLATE_NAME_MAX, TODO_ACKNOWLEDGE_MAX, TODO_CHANGE_LOG_LIMIT, TODO_TITLE_MAX, WORK_MEMO_SECTIONS, isTodoStartFields, type TodoStartKind, type TodoAuthor, type TodoCompletion, type TodoDocKind, type TodoImageMediaType, type TodoOperationError, type TodoPriority, type TodoRevertBlock, type TodoState, type WorkMemoSection, type TodoDecision, type TodoItemBy, type TodoChange, type TodoSessionLink } from "./todo-model";
 export { BACKGROUND_ACTIVITY_LIST_MAX } from "./background-activity";
 export type { BackgroundActivitySnapshot } from "./background-activity";
 import type {
@@ -54,6 +56,7 @@ import type { AgentSpanView, TimeBucket, TimeBucketView } from "./time-buckets";
 import { currentRunStart, launchlessRunSpan, memberRunTimes, runElapsedMs, type ChildTranscriptSpan, type Span } from "./spans";
 import type { AnalysisFactsView, SummaryAnalysisView } from "./analysis-facts-view";
 import type { ExecutionAttemptNode, SemanticModel, SemanticNode } from "./semantic-model";
+import { IMAGE_EXTENSIONS } from "./image-extensions";
 
 export const PROTOCOL_VERSION = 5;
 
@@ -758,7 +761,7 @@ export function isWelcomeText(v: unknown): v is string {
 export function isWelcomeTipMark(v: unknown): v is WelcomeTipMark {
   if (typeof v !== "object" || v === null) return false;
   const m = v as Record<string, unknown>;
-  return isWelcomeText(m.id) && typeof m.index === "number" && Number.isSafeInteger(m.index) && m.index >= 0 && hasOnlyKeys(m, ["id", "index"]);
+  return isWelcomeText(m.id) && isNonNegativeSafeInteger(m.index) && hasOnlyKeys(m, ["id", "index"]);
 }
 
 function isWelcomeSettings(v: unknown, extraKeys: readonly string[] = []): v is WelcomeSettings {
@@ -809,11 +812,7 @@ export function isCurrentAccountUsageRow(row: AccountUsageRow, nowMs: number): b
   return row.resetsAt === null || row.resetsAt > nowMs;
 }
 
-function isRenameRequestId(value: unknown): value is string {
-  return typeof value === "string" && value.length > 0 && value.length <= 100;
-}
-
-function isAccountUsageRequestId(value: unknown): value is string {
+function isRequestId(value: unknown): value is string {
   return typeof value === "string" && value.length > 0 && value.length <= 100;
 }
 
@@ -829,7 +828,7 @@ function isAccountUsageRow(value: unknown): value is AccountUsageRow {
     (row.resetsAt === null || (typeof row.resetsAt === "number" && Number.isFinite(row.resetsAt))) &&
     (row.scope === undefined || (typeof row.scope === "string" && row.scope.length <= 100)) &&
     (row.severity === undefined || (typeof row.severity === "string" && row.severity.length <= 50)) &&
-    Object.keys(row).every((key) => key === "kind" || key === "percent" || key === "resetsAt" || key === "scope" || key === "severity")
+    hasOnlyKeys(row, ["kind", "percent", "resetsAt", "scope", "severity"])
   );
 }
 
@@ -839,7 +838,7 @@ export function normalizeComposerSendKey(v: unknown): ComposerSendKey {
   return v === "shiftEnter" ? "shiftEnter" : "enter";
 }
 
-export const FILE_LINK_BOOLEAN_SETTINGS = ["fileLinkInstruction", "planInstruction", "closingSummary", "chromeIntegration", "mcpElicitation", "writesLostNotice", "revealInExplorer", "allowOutsideWorkspace", "confirmOutsideWorkspace", "openOutsideReadOnly"] as const;
+export const FILE_LINK_BOOLEAN_SETTINGS = ["fileLinkInstruction", "planInstruction", "termInstruction", "closingSummary", "chromeIntegration", "mcpElicitation", "writesLostNotice", "revealInExplorer", "allowOutsideWorkspace", "confirmOutsideWorkspace", "openOutsideReadOnly"] as const;
 export const FILE_LINK_SETTINGS = [...FILE_LINK_BOOLEAN_SETTINGS, "openWithSystemApp"] as const;
 export type FileLinkBooleanSetting = (typeof FILE_LINK_BOOLEAN_SETTINGS)[number];
 export type FileLinkSetting = (typeof FILE_LINK_SETTINGS)[number];
@@ -874,6 +873,8 @@ export interface HandoffAutoSettings {
 
 export type HandoffAutoSettingName = keyof HandoffAutoSettings;
 
+export const HANDOFF_AUTO_BOOLEAN_SETTINGS = ["enabled", "cacheExpiryEnabled", "continueWork", "closingSummary", "closeSourceTab"] as const satisfies readonly HandoffAutoSettingName[];
+
 export function handoffContinuesWork(settings: Pick<HandoffAutoSettings, "enabled" | "continueWork">): boolean {
   return settings.enabled && settings.continueWork;
 }
@@ -883,13 +884,8 @@ export function closingSummaryAfterHandoffOn(settings: Pick<HandoffAutoSettings,
 }
 
 export function isHandoffAutoSettingValue(setting: unknown, value: unknown): boolean {
+  if ((HANDOFF_AUTO_BOOLEAN_SETTINGS as readonly unknown[]).includes(setting)) return typeof value === "boolean";
   switch (setting) {
-    case "enabled":
-    case "cacheExpiryEnabled":
-    case "continueWork":
-    case "closingSummary":
-    case "closeSourceTab":
-      return typeof value === "boolean";
     case "mode":
       return (HANDOFF_AUTO_MODES as readonly unknown[]).includes(value);
     case "percent":
@@ -947,7 +943,7 @@ function isWaitReportItem(value: unknown): value is WaitReportItem {
   if (typeof value !== "object" || value === null) return false;
   const m = value as Record<string, unknown>;
   return hasOnlyKeys(m, ["title", "createdAt"]) && typeof m.title === "string" && m.title.length <= WAIT_REPORT_TITLE_MAX
-    && typeof m.createdAt === "number" && Number.isFinite(m.createdAt) && m.createdAt >= 0;
+    && isNonNegativeNumber(m.createdAt);
 }
 
 export type HandoffAutoStart =
@@ -960,11 +956,10 @@ export const HANDOFF_AUTO_REASON_MAX = 500;
 function isHandoffAutoStart(value: unknown): value is HandoffAutoStart | HandoffAutoNotice {
   if (typeof value !== "object" || value === null) return false;
   const m = value as Record<string, unknown>;
-  const count = (n: unknown): boolean => typeof n === "number" && Number.isFinite(n) && n >= 0;
   if (m.trigger === "notice") return hasOnlyKeys(m, ["trigger", "reason"]) && typeof m.reason === "string" && m.reason.length > 0 && m.reason.length <= HANDOFF_AUTO_REASON_MAX;
   return m.trigger === "size"
-    ? hasOnlyKeys(m, ["trigger", "totalTokens", "threshold"]) && count(m.totalTokens) && count(m.threshold)
-    : m.trigger === "cache_expiry" && hasOnlyKeys(m, ["trigger", "totalTokens", "expiresAt"]) && count(m.totalTokens) && (m.expiresAt === undefined || count(m.expiresAt));
+    ? hasOnlyKeys(m, ["trigger", "totalTokens", "threshold"]) && isNonNegativeNumber(m.totalTokens) && isNonNegativeNumber(m.threshold)
+    : m.trigger === "cache_expiry" && hasOnlyKeys(m, ["trigger", "totalTokens", "expiresAt"]) && isNonNegativeNumber(m.totalTokens) && (m.expiresAt === undefined || isNonNegativeNumber(m.expiresAt));
 }
 
 export type SettingsPageToHost =
@@ -1015,26 +1010,24 @@ function isMigrationNotice(v: unknown): v is MigrationNotice {
 function isMigrationScan(v: unknown): v is MigrationScan {
   if (typeof v !== "object" || v === null) return false;
   const m = v as Record<string, unknown>;
-  const count = (n: unknown) => Number.isSafeInteger(n) && (n as number) >= 0;
   const todo = m.todo as Record<string, unknown> | undefined;
   const env = m.claudeEnv as Record<string, unknown> | undefined;
   const conversations = m.conversations as Record<string, unknown> | undefined;
   const memory = m.memory as Record<string, unknown> | undefined;
-  return hasOnlyKeys(m, ["todo", "laisoraSettings", "claudeEnv", "conversations", "memory"]) && count(m.laisoraSettings)
-    && typeof conversations === "object" && conversations !== null && hasOnlyKeys(conversations, ["sessions", "bytes"]) && count(conversations.sessions) && count(conversations.bytes)
-    && typeof memory === "object" && memory !== null && hasOnlyKeys(memory, ["files", "bytes"]) && count(memory.files) && count(memory.bytes)
-    && (todo === undefined || typeof todo === "object" && todo !== null && hasOnlyKeys(todo, ["items", "bytes"]) && count(todo.items) && count(todo.bytes))
-    && typeof env === "object" && env !== null && hasOnlyKeys(env, ["files", "bytes", "mcpServers", "mcpKeyServers", "settingsKeyFiles"]) && count(env.files) && count(env.bytes) && count(env.mcpServers)
+  return hasOnlyKeys(m, MIGRATION_CATEGORIES) && isNonNegativeSafeInteger(m.laisoraSettings)
+    && typeof conversations === "object" && conversations !== null && hasOnlyKeys(conversations, ["sessions", "bytes"]) && isNonNegativeSafeInteger(conversations.sessions) && isNonNegativeSafeInteger(conversations.bytes)
+    && typeof memory === "object" && memory !== null && hasOnlyKeys(memory, ["files", "bytes"]) && isNonNegativeSafeInteger(memory.files) && isNonNegativeSafeInteger(memory.bytes)
+    && (todo === undefined || typeof todo === "object" && todo !== null && hasOnlyKeys(todo, ["items", "bytes"]) && isNonNegativeSafeInteger(todo.items) && isNonNegativeSafeInteger(todo.bytes))
+    && typeof env === "object" && env !== null && hasOnlyKeys(env, ["files", "bytes", "mcpServers", "mcpKeyServers", "settingsKeyFiles"]) && isNonNegativeSafeInteger(env.files) && isNonNegativeSafeInteger(env.bytes) && isNonNegativeSafeInteger(env.mcpServers)
     && isStringList(env.mcpKeyServers) && isStringList(env.settingsKeyFiles);
 }
 
 function isMigrationProgress(v: unknown): v is MigrationProgress {
   if (typeof v !== "object" || v === null) return false;
   const m = v as Record<string, unknown>;
-  const count = (n: unknown) => Number.isSafeInteger(n) && (n as number) >= 0;
   return hasOnlyKeys(m, ["operation", "phase", "startedAt", "done", "total"]) && (MIGRATION_OPERATIONS as readonly unknown[]).includes(m.operation)
-    && (MIGRATION_PROGRESS_PHASES as readonly unknown[]).includes(m.phase) && count(m.startedAt)
-    && (m.done === undefined || count(m.done)) && (m.total === undefined || count(m.total));
+    && (MIGRATION_PROGRESS_PHASES as readonly unknown[]).includes(m.phase) && isNonNegativeSafeInteger(m.startedAt)
+    && (m.done === undefined || isNonNegativeSafeInteger(m.done)) && (m.total === undefined || isNonNegativeSafeInteger(m.total));
 }
 
 export const SETTING_WRITE_FAILURE_KINDS = ["unregistered", "other"] as const;
@@ -1069,12 +1062,20 @@ function isSettingsRequestId(v: unknown): v is number {
   return typeof v === "number" && Number.isSafeInteger(v) && v > 0;
 }
 
+function isSettingsRequest(m: Record<string, unknown>, payloadKeys: readonly string[]): boolean {
+  return isSettingsRequestId(m.requestId) && hasOnlyKeys(m, ["type", "requestId", ...payloadKeys]);
+}
+
+function isSettingToggle(m: Record<string, unknown>, settings: readonly string[]): boolean {
+  return isSettingsRequest(m, ["setting", "enabled"]) && settings.includes(m.setting as string) && typeof m.enabled === "boolean";
+}
+
 export function isSettingsPageToHost(v: unknown): v is SettingsPageToHost {
   if (typeof v !== "object" || v === null) return false;
   const m = v as Record<string, unknown>;
   const t = m.type as SettingsPageToHost["type"];
   if (t === "settingsPageReady" || t === "recheckExternalExecutors" || t === "openVsCodeSettings" || t === "proposeRecommendedRoster") return hasOnlyKeys(m, ["type"]);
-  if (t === "applyRecommendedRoster") return hasOnlyKeys(m, ["type", "requestId", "revision"]) && isSettingsRequestId(m.requestId) && isRosterRevision(m.revision);
+  if (t === "applyRecommendedRoster") return isSettingsRequest(m, ["revision"]) && isRosterRevision(m.revision);
   if (t === "settingWriteFailureAction") {
     return hasOnlyKeys(m, ["type", "action"]) && (SETTING_WRITE_FAILURE_ACTIONS as readonly string[]).includes(m.action as string);
   }
@@ -1082,65 +1083,34 @@ export function isSettingsPageToHost(v: unknown): v is SettingsPageToHost {
   if (t === "migrationExport") {
     return hasOnlyKeys(m, ["type", "categories"]) && Array.isArray(m.categories) && m.categories.every(isMigrationCategory);
   }
-  if (t === "previewConductorInstruction") return hasOnlyKeys(m, ["type", "requestId", "policy"]) && isSettingsRequestId(m.requestId) && typeof m.policy === "string";
-  if (t === "setAccentSetting") {
-    return isSettingsRequestId(m.requestId) && isAccentSettingValue(m.setting, m.value) && hasOnlyKeys(m, ["type", "requestId", "setting", "value"]);
-  }
-  if (t === "setDisplayName") {
-    return isSettingsRequestId(m.requestId) && isDisplayName(m.value) && hasOnlyKeys(m, ["type", "requestId", "value"]);
-  }
-  if (t === "setEventLimit") {
-    return isSettingsRequestId(m.requestId) && isEventLimit(m.value) && hasOnlyKeys(m, ["type", "requestId", "value"]);
-  }
-  if (t === "setTranscriptRetentionDays") {
-    return isSettingsRequestId(m.requestId) && (m.value === null || isTranscriptRetentionDays(m.value)) && hasOnlyKeys(m, ["type", "requestId", "value"]);
-  }
-  if (t === "setComposerSendKey") {
-    return isSettingsRequestId(m.requestId)
-      && (COMPOSER_SEND_KEYS as readonly string[]).includes(m.sendKey as string) && hasOnlyKeys(m, ["type", "requestId", "sendKey"]);
-  }
+  if (t === "previewConductorInstruction") return isSettingsRequest(m, ["policy"]) && typeof m.policy === "string";
+  if (t === "setAccentSetting") return isSettingsRequest(m, ["setting", "value"]) && isAccentSettingValue(m.setting, m.value);
+  if (t === "setDisplayName") return isSettingsRequest(m, ["value"]) && isDisplayName(m.value);
+  if (t === "setEventLimit") return isSettingsRequest(m, ["value"]) && isEventLimit(m.value);
+  if (t === "setTranscriptRetentionDays") return isSettingsRequest(m, ["value"]) && (m.value === null || isTranscriptRetentionDays(m.value));
+  if (t === "setComposerSendKey") return isSettingsRequest(m, ["sendKey"]) && (COMPOSER_SEND_KEYS as readonly string[]).includes(m.sendKey as string);
   if (t === "setInitialModel") {
-    return isSettingsRequestId(m.requestId) && typeof m.model === "string" && m.model.length <= 200
-      && (m.model === "" || /^[A-Za-z0-9][A-Za-z0-9_.:[\]-]*$/.test(m.model))
-      && hasOnlyKeys(m, ["type", "requestId", "model"]);
+    return isSettingsRequest(m, ["model"]) && typeof m.model === "string" && m.model.length <= 200
+      && (m.model === "" || /^[A-Za-z0-9][A-Za-z0-9_.:[\]-]*$/.test(m.model));
   }
-  if (t === "setApiKeyPolicy") {
-    return isSettingsRequestId(m.requestId)
-      && (API_KEY_POLICIES as readonly string[]).includes(m.policy as string) && hasOnlyKeys(m, ["type", "requestId", "policy"]);
-  }
+  if (t === "setApiKeyPolicy") return isSettingsRequest(m, ["policy"]) && (API_KEY_POLICIES as readonly string[]).includes(m.policy as string);
   if (t === "setAutoContinueAtUsageLimit" || t === "setRestoreTabsOnStartup" || t === "setGuardEnabled" || t === "setMemoryBlockProjectType" || t === "setTodoEnabled" || t === "setWorkStageEnabled" || t === "setEditSummaryEnabled" || t === "setReplyFiguresEnabled" || t === "setRemoteControlCard" || t === "setImprovementMenu") {
-    return isSettingsRequestId(m.requestId) && typeof m.enabled === "boolean" && hasOnlyKeys(m, ["type", "requestId", "enabled"]);
+    return isSettingsRequest(m, ["enabled"]) && typeof m.enabled === "boolean";
   }
-  if (t === "setReplyShape") {
-    return isSettingsRequestId(m.requestId) && typeof m.install === "boolean" && hasOnlyKeys(m, ["type", "requestId", "install"]);
-  }
-  if (t === "setWorkStageCast") {
-    return isSettingsRequestId(m.requestId) && isWorkStageCastSettingValue(m.setting, m.value) && hasOnlyKeys(m, ["type", "requestId", "setting", "value"]);
-  }
-  if (t === "setWelcomeSetting") {
-    return isSettingsRequestId(m.requestId) && (WELCOME_SETTINGS as readonly unknown[]).includes(m.setting) && typeof m.enabled === "boolean"
-      && hasOnlyKeys(m, ["type", "requestId", "setting", "enabled"]);
-  }
-  if (t === "setHandoffAutoSetting") {
-    return isSettingsRequestId(m.requestId) && isHandoffAutoSettingValue(m.setting, m.value) && hasOnlyKeys(m, ["type", "requestId", "setting", "value"]);
-  }
-  if (t === "setWaitNotifySetting") {
-    return isSettingsRequestId(m.requestId) && isWaitNotifySettingValue(m.setting, m.value) && hasOnlyKeys(m, ["type", "requestId", "setting", "value"]);
-  }
-  if (t === "setCliAutoUpdate") {
-    return isSettingsRequestId(m.requestId) && isExecutorId(m.executor) && typeof m.enabled === "boolean" && hasOnlyKeys(m, ["type", "requestId", "executor", "enabled"]);
-  }
+  if (t === "setReplyShape") return isSettingsRequest(m, ["install"]) && typeof m.install === "boolean";
+  if (t === "setWorkStageCast") return isSettingsRequest(m, ["setting", "value"]) && isWorkStageCastSettingValue(m.setting, m.value);
+  if (t === "setWelcomeSetting") return isSettingToggle(m, WELCOME_SETTINGS);
+  if (t === "setHandoffAutoSetting") return isSettingsRequest(m, ["setting", "value"]) && isHandoffAutoSettingValue(m.setting, m.value);
+  if (t === "setWaitNotifySetting") return isSettingsRequest(m, ["setting", "value"]) && isWaitNotifySettingValue(m.setting, m.value);
+  if (t === "setCliAutoUpdate") return isSettingsRequest(m, ["executor", "enabled"]) && isExecutorId(m.executor) && typeof m.enabled === "boolean";
   if (t === "setOrchestrationSetting") {
-    return isSettingsRequestId(m.requestId) && ["enabled", "agents", "conductorPolicy", "externalTimeoutMinutes"].includes(m.setting as string)
-      && Object.hasOwn(m, "value") && hasOnlyKeys(m, ["type", "requestId", "setting", "value"]);
+    return isSettingsRequest(m, ["setting", "value"]) && ["enabled", "agents", "conductorPolicy", "externalTimeoutMinutes"].includes(m.setting as string)
+      && Object.hasOwn(m, "value");
   }
   if (t === "setFileLinkSetting") {
-    return isSettingsRequestId(m.requestId)
-      && (m.setting === "openWithSystemApp"
-        ? Array.isArray(m.value) && m.value.every((item) => typeof item === "string" && normalizeSystemAppExtension(item) === item)
-          && hasOnlyKeys(m, ["type", "requestId", "setting", "value"])
-        : (FILE_LINK_BOOLEAN_SETTINGS as readonly string[]).includes(m.setting as string)
-          && typeof m.enabled === "boolean" && hasOnlyKeys(m, ["type", "requestId", "setting", "enabled"]));
+    return m.setting === "openWithSystemApp"
+      ? isSettingsRequest(m, ["setting", "value"]) && Array.isArray(m.value) && m.value.every((item) => typeof item === "string" && normalizeSystemAppExtension(item) === item)
+      : isSettingToggle(m, FILE_LINK_BOOLEAN_SETTINGS);
   }
   t satisfies never;
   return false;
@@ -1178,6 +1148,12 @@ function isRecommendedRosterChange(v: unknown): v is RecommendedRosterChange {
   );
 }
 
+function hasValidDisplaySettings(m: Record<string, unknown>): boolean {
+  return (m.appearance === undefined || isAccentSettings(m.appearance))
+    && (m.displayName === undefined || isDisplayName(m.displayName))
+    && (COMPOSER_SEND_KEYS as readonly string[]).includes(m.composerSendKey as string);
+}
+
 export function isHostToSettingsPage(v: unknown): v is HostToSettingsPage {
   if (typeof v !== "object" || v === null) return false;
   const m = v as Record<string, unknown>;
@@ -1192,12 +1168,10 @@ export function isHostToSettingsPage(v: unknown): v is HostToSettingsPage {
   }
   if (t === "migrationProgress") return hasOnlyKeys(m, ["type", "progress"]) && isMigrationProgress(m.progress);
   if (t === "settingsState") {
-    return isSettingsProfiles(m) && (m.appearance === undefined || isAccentSettings(m.appearance))
-      && (m.displayName === undefined || isDisplayName(m.displayName))
+    return isSettingsProfiles(m) && hasValidDisplaySettings(m)
       && (m.eventLimit === undefined || isEventLimit(m.eventLimit))
       && (m.transcriptRetentionDays === undefined || isTranscriptRetentionDays(m.transcriptRetentionDays))
       && isTranscriptRetentionFallback(m.transcriptRetentionFallback)
-      && (COMPOSER_SEND_KEYS as readonly string[]).includes(m.composerSendKey as string)
       && (API_KEY_POLICIES as readonly string[]).includes(m.apiKeyPolicy as string)
       && typeof m.restoreTabsOnStartup === "boolean" && isCliAutoUpdate(m.cliAutoUpdate)
       && (m.initialModel === undefined || typeof m.initialModel === "string")
@@ -1820,6 +1794,10 @@ export type HistoryChunkErrorReason =
   | "stale-request"
   | "host-error";
 
+const HISTORY_CHUNK_ERROR_REASONS: readonly HistoryChunkErrorReason[] = [
+  "invalid-cursor", "unknown-anchor", "history-unavailable", "ambiguous-identity", "invalid-request", "stale-request", "host-error",
+];
+
 export interface ConversationHistoryMessagePayload {
   uuid: string;
   role: "user" | "assistant" | "system";
@@ -2062,7 +2040,7 @@ export interface WorkModelPayload {
   revision: number;
   coverage: WorkCoverage;
   currentPhaseId?: string;
-  ambiguity?: "multiple-active-tasks";
+  ambiguity?: typeof MULTIPLE_ACTIVE_TASKS;
   phases: WorkPhaseView[];
   unlinkedAgents: WorkAgentNode[];
   tasks: WorkTaskItemView[];
@@ -2546,14 +2524,7 @@ export function withLocalEventDrop(
   droppedCount: number
 ): WorkModelPayload | undefined {
   if (payload === undefined || droppedCount <= 0) return payload;
-  return {
-    ...payload,
-    coverage: {
-      ...payload.coverage,
-      details: "prefix-truncated",
-      droppedEventCount: (payload.coverage.droppedEventCount ?? 0) + droppedCount,
-    },
-  };
+  return { ...payload, coverage: coverageWithDroppedEvents(payload.coverage, droppedCount) };
 }
 
 const COVERAGE_COMPLETENESS = ["complete", "prefix-truncated"];
@@ -2568,6 +2539,14 @@ const PHASE_STATES = ["approval", "failed", "running", "stale", "done"];
 
 function isNumber(value: unknown): boolean {
   return typeof value === "number" && Number.isFinite(value);
+}
+
+function isNullableNumber(value: unknown): boolean {
+  return value === null || isNumber(value);
+}
+
+function isNullableNonNegativeNumber(value: unknown): boolean {
+  return value === null || isNonNegativeNumber(value);
 }
 
 function isOptionalString(value: unknown): boolean {
@@ -2623,36 +2602,42 @@ function isOperationCounts(v: unknown): boolean {
   );
 }
 
+function workAgentStateChecks(a: Record<string, unknown>): { [K in keyof WorkAgentStateView]-?: () => boolean } {
+  return {
+    toolUseId: () => typeof a.toolUseId === "string",
+    runStartedAt: () => a.runStartedAt === undefined || isNumber(a.runStartedAt),
+    earlierRuns: () => a.earlierRuns === undefined || isSpanList(a.earlierRuns),
+    status: () => WORK_STATUSES.includes(a.status as string),
+    stopped: () => a.stopped === undefined || a.stopped === true,
+    childCount: () => isNumber(a.childCount),
+    failCount: () => isNumber(a.failCount),
+    elapsedMs: () => isNumber(a.elapsedMs),
+    tokens: () => a.tokens === undefined || isNumber(a.tokens),
+    modelMeasured: () => isOptionalString(a.modelMeasured),
+    revision: () => isNumber(a.revision),
+  };
+}
+
 function isWorkAgentNode(v: unknown, depth = 0): v is WorkAgentNode {
   if (depth > AGENT_TREE_MAX_DEPTH) return false;
   if (typeof v !== "object" || v === null) return false;
   const a = v as Record<string, unknown>;
   const checks: { [K in keyof WorkAgentNode]-?: () => boolean } = {
+    ...workAgentStateChecks(a),
     intentInput: () => a.intentInput === undefined || isToolIntentInput(a.intentInput),
     agentId: () => typeof a.agentId === "string",
     parentAgentId: () => a.parentAgentId === null || typeof a.parentAgentId === "string",
-    toolUseId: () => typeof a.toolUseId === "string",
     parentToolUseId: () => a.parentToolUseId === null || typeof a.parentToolUseId === "string",
     spawnDepth: () => isNumber(a.spawnDepth),
     agentType: () => isOptionalString(a.agentType),
     role: () => isOptionalString(a.role),
     description: () => typeof a.description === "string",
     modelDeclared: () => isOptionalString(a.modelDeclared),
-    modelMeasured: () => isOptionalString(a.modelMeasured),
     effortDeclared: () => isOptionalString(a.effortDeclared),
     effortMeasured: () => isOptionalString(a.effortMeasured),
-    status: () => WORK_STATUSES.includes(a.status as string),
-    stopped: () => a.stopped === undefined || a.stopped === true,
-    runStartedAt: () => a.runStartedAt === undefined || isNumber(a.runStartedAt),
-    earlierRuns: () => a.earlierRuns === undefined || isSpanList(a.earlierRuns),
     startedAt: () => a.startedAt === undefined || isNumber(a.startedAt),
     endedAt: () => a.endedAt === undefined || isNumber(a.endedAt),
-    elapsedMs: () => isNumber(a.elapsedMs),
-    tokens: () => a.tokens === undefined || isNumber(a.tokens),
     roleRun: () => a.roleRun === undefined || isWorkAgentRunMeasures(a.roleRun),
-    childCount: () => isNumber(a.childCount),
-    failCount: () => isNumber(a.failCount),
-    revision: () => isNumber(a.revision),
     origin: () => a.origin === "live" || a.origin === "restored",
     launchUnknown: () => a.launchUnknown === undefined || a.launchUnknown === true,
     children: () => (Array.isArray(a.children)) && ((a.children as unknown[]).every((child) => isWorkAgentNode(child, depth + 1))),
@@ -2664,8 +2649,7 @@ function isWorkAgentNode(v: unknown, depth = 0): v is WorkAgentNode {
 function isWorkAgentRunMeasures(v: unknown): boolean {
   if (typeof v !== "object" || v === null) return false;
   const r = v as Record<string, unknown>;
-  const count = (x: unknown) => x === null || isNumber(x) && (x as number) >= 0;
-  return count(r.elapsedMs) && count(r.tokens) && count(r.cacheRead) && count(r.outputTokens)
+  return isNullableNonNegativeNumber(r.elapsedMs) && isNullableNonNegativeNumber(r.tokens) && isNullableNonNegativeNumber(r.cacheRead) && isNullableNonNegativeNumber(r.outputTokens)
     && (r.tokensPartial === undefined || typeof r.tokensPartial === "boolean");
 }
 
@@ -2722,17 +2706,17 @@ export function isWorkModelPayload(v: unknown): v is WorkModelPayload {
     blockTotals: () => isOptionalArrayOf(m.blockTotals, isBlockTokenTotals),
     unknownLaunchers: () => isOptionalArrayOf(m.unknownLaunchers, value => typeof value === "object" && value !== null
       && typeof (value as Record<string, unknown>).turnId === "string" && isArrayOf((value as Record<string, unknown>).toolUseIds, item => typeof item === "string")
-      && ((value as Record<string, unknown>).foldCount === undefined || Number.isSafeInteger((value as Record<string, unknown>).foldCount) && ((value as Record<string, unknown>).foldCount as number) >= 0)),
+      && ((value as Record<string, unknown>).foldCount === undefined || isNonNegativeSafeInteger((value as Record<string, unknown>).foldCount))),
     externalRuns: () => isOptionalArrayOf(m.externalRuns, value => !!value && typeof value === "object"
       && typeof (value as { label?: unknown }).label === "string" && isRoleRunView((value as { run?: unknown }).run)),
-    runningMainTools: () => isOptionalArrayOf(m.runningMainTools, isRunningMainToolView),
+    runningMainTools: () => isOptionalArrayOf(m.runningMainTools, isStartedToolRow),
     planTools: () => isOptionalArrayOf(m.planTools, isPlanToolView),
     backgroundCommands: () => isOptionalArrayOf(m.backgroundCommands, isBackgroundCommandView),
     version: () => isNumber(m.version),
     revision: () => isNumber(m.revision),
     coverage: () => isWorkCoverage(m.coverage),
     currentPhaseId: () => isOptionalString(m.currentPhaseId),
-    ambiguity: () => m.ambiguity === undefined || m.ambiguity === "multiple-active-tasks",
+    ambiguity: () => m.ambiguity === undefined || m.ambiguity === MULTIPLE_ACTIVE_TASKS,
     phases: () => (Array.isArray(m.phases)) && ((m.phases as unknown[]).every(isWorkPhaseView)),
     unlinkedAgents: () => (Array.isArray(m.unlinkedAgents)) && ((m.unlinkedAgents as unknown[]).every((agent) => isWorkAgentNode(agent))),
     tasks: () => isArrayOf(m.tasks, isWorkTaskItemView),
@@ -2759,8 +2743,8 @@ function isPlanContextStep(value: unknown): boolean {
     ...planStepMarkChecks(row),
     status: () => TASK_STATUSES.includes(row.status as string),
     removed: () => typeof row.removed === "boolean",
-    startedAt: () => row.startedAt === null || isNumber(row.startedAt),
-    endedAt: () => row.endedAt === null || isNumber(row.endedAt),
+    startedAt: () => isNullableNumber(row.startedAt),
+    endedAt: () => isNullableNumber(row.endedAt),
     period: () => row.period === undefined || isPlanStepPeriod(row.period),
     tokens: () => row.tokens === undefined || row.tokens === null || isPlanContextTokens(row.tokens),
     work: () => row.work === undefined || isPlanContextWork(row.work),
@@ -2771,31 +2755,30 @@ function isPlanContextStep(value: unknown): boolean {
 function isPlanContextWork(value: unknown): boolean {
   if (!value || typeof value !== "object") return false;
   const row = value as Record<string, unknown>;
-  return (row.ms === null || isNumber(row.ms) && (row.ms as number) >= 0) && (row.partial === undefined || typeof row.partial === "boolean") &&
+  return isNullableNonNegativeNumber(row.ms) && (row.partial === undefined || typeof row.partial === "boolean") &&
     (row.provisional === undefined || typeof row.provisional === "boolean");
 }
 
 function isPlanContextTokens(value: unknown): boolean {
   if (!value || typeof value !== "object") return false;
   const row = value as Record<string, unknown>;
-  return isNumber(row.tokens) && (row.tokens as number) >= 0 && (row.cacheRead === null || isNumber(row.cacheRead) && (row.cacheRead as number) >= 0)
+  return isNonNegativeNumber(row.tokens) && isNullableNonNegativeNumber(row.cacheRead)
     && (row.partial === undefined || typeof row.partial === "boolean");
 }
 
 function isPlanContextExternalRun(value: unknown): boolean {
   if (!value || typeof value !== "object") return false;
   const row = value as Record<string, unknown>;
-  const count = (x: unknown) => x === null || isNumber(x) && (x as number) >= 0;
   const checks: { [K in keyof PlanContextExternalRun]-?: () => boolean } = {
     toolUseId: () => row.toolUseId === undefined || typeof row.toolUseId === "string",
     role: () => typeof row.role === "string",
     title: () => typeof row.title === "string",
-    startedAt: () => row.startedAt === null || isNumber(row.startedAt),
-    durationMs: () => count(row.durationMs),
+    startedAt: () => isNullableNumber(row.startedAt),
+    durationMs: () => isNullableNonNegativeNumber(row.durationMs),
     outcome: () => row.outcome === null || isExternalRunOutcome(row.outcome),
     running: () => typeof row.running === "boolean",
-    tokens: () => count(row.tokens),
-    cacheRead: () => count(row.cacheRead),
+    tokens: () => isNullableNonNegativeNumber(row.tokens),
+    cacheRead: () => isNullableNonNegativeNumber(row.cacheRead),
     stepKey: () => row.stepKey === null || typeof row.stepKey === "string",
   };
   return Object.values(checks).every(check => check());
@@ -2821,7 +2804,7 @@ function isPlanContextPlacement(value: unknown): boolean {
     && isOptionalArrayOf(row.resumes, resume => typeof resume === "object" && resume !== null && isNumber((resume as Record<string, unknown>).at)
       && ((resume as Record<string, unknown>).stepKey === null || typeof (resume as Record<string, unknown>).stepKey === "string"))
     && isOptionalArrayOf(row.runTokens, run => typeof run === "object" && run !== null
-      && ((run as Record<string, unknown>).from === null || isNumber((run as Record<string, unknown>).from))
+      && isNullableNumber((run as Record<string, unknown>).from)
       && ((run as Record<string, unknown>).tokens === null || isPlanContextTokens((run as Record<string, unknown>).tokens)));
 }
 
@@ -2835,7 +2818,7 @@ function isPlanContext(value: unknown): boolean {
     isNumber(row.start) &&
     isNumber(row.end) &&
     (row.workEndedAt === undefined || isNumber(row.workEndedAt)) &&
-    (row.durationMs === undefined || row.durationMs === null || isNumber(row.durationMs)) &&
+    (row.durationMs === undefined || isNullableNumber(row.durationMs)) &&
     (row.provisional === undefined || typeof row.provisional === "boolean") &&
     (row.blockRunning === undefined || typeof row.blockRunning === "boolean") &&
     typeof row.running === "boolean" &&
@@ -2849,28 +2832,21 @@ function isPlanContext(value: unknown): boolean {
   );
 }
 
-const SEMANTIC_MODES = ["recorded", "fallback"];
-const SEMANTIC_NODE_KINDS = ["goal", "stage", "task", "attempt", "agentRun"];
-const SEMANTIC_EDGE_KINDS = [
-  "contains",
-  "executes",
-  "observed_before",
-  "overlaps",
-  "observed_data_dep",
-  "resource_conflict",
-  "reviews",
-];
-const SEMANTIC_COVERAGES = ["complete", "partial", "unavailable"];
-const SEMANTIC_SOURCES = ["observed", "derived", "fallback"];
-const SEMANTIC_CERTAINTIES = ["confirmed", "candidate", "unknown"];
-const SEMANTIC_RECONCILE_STATES = ["consistent", "conflict", "declared_only", "observed_only", "unknown"];
-const SEMANTIC_ATTEMPT_ROLES = ["implement", "research", "review", "fix", "verify", "unknown"];
+const SEMANTIC_MODES: readonly string[] = semanticVocabulary.SEMANTIC_MODES;
+const SEMANTIC_NODE_KINDS: readonly string[] = semanticVocabulary.SEMANTIC_NODE_KINDS;
+const SEMANTIC_EDGE_KINDS: readonly string[] = semanticVocabulary.SEMANTIC_EDGE_KINDS;
+const SEMANTIC_COVERAGES: readonly string[] = semanticVocabulary.SEMANTIC_COVERAGES;
+const SEMANTIC_SOURCES: readonly string[] = semanticVocabulary.SEMANTIC_SOURCES;
+const SEMANTIC_CERTAINTIES: readonly string[] = semanticVocabulary.SEMANTIC_CERTAINTIES;
+const SEMANTIC_RECONCILE_STATES: readonly string[] = semanticVocabulary.RECONCILE_STATES;
+const SEMANTIC_ATTEMPT_ROLES: readonly string[] = semanticVocabulary.ATTEMPT_ROLES;
 const SEMANTIC_ARTIFACT_MODES = ["read", "write", "exec", "unknown"];
-const SEMANTIC_REOPEN_CAUSES = ["user-change", "unknown"];
-const SEMANTIC_IDENTITY_STABILITIES = ["stable", "content-derived", "unknown"];
-const SEMANTIC_OWNER_STATES = ["structural", "active-task", "undetermined"];
-const SEMANTIC_DEFINITION_STATES = ["recorded", "undetermined"];
-const SEMANTIC_DEFINITION_STATUSES = ["planned", "active", "completed", "cancelled", "unknown"];
+const SEMANTIC_REOPEN_CAUSES: readonly string[] = semanticVocabulary.REOPEN_CAUSES;
+const SEMANTIC_IDENTITY_STABILITIES: readonly string[] = semanticVocabulary.IDENTITY_STABILITIES;
+const SEMANTIC_OWNER_STATES: readonly string[] = semanticVocabulary.OWNER_STATES;
+const SEMANTIC_DEFINITION_STATES: readonly string[] = semanticVocabulary.DEFINITION_STATES;
+const SEMANTIC_DEFINITION_STATUSES: readonly string[] = semanticVocabulary.DEFINITION_STATUSES;
+const SEMANTIC_DRILLDOWNS: readonly string[] = semanticVocabulary.DRILLDOWNS;
 
 function isSemanticDerivation(v: unknown): boolean {
   if (typeof v !== "object" || v === null) return false;
@@ -2953,7 +2929,7 @@ function isSemanticNodeView(v: unknown): boolean {
     typeof n.title === "string" &&
     isArrayOf(n.evidence, isSemanticEvidenceRef) &&
     isSemanticDerivation(n.derivation) &&
-    (n.drilldown === "available" || n.drilldown === "aggregate-only");
+    SEMANTIC_DRILLDOWNS.includes(n.drilldown as string);
   if (!baseOk) return false;
   if (n.kind === "goal") return true;
   if (n.kind === "stage") {
@@ -3123,13 +3099,12 @@ export function isSemanticModelPayload(v: unknown): v is SemanticModelPayload {
   return Object.values(checks).every(check => check());
 }
 
-const isNullableNumber = (v: unknown): boolean => v === null || isNumber(v);
 const isNullableString = (v: unknown): boolean => v === null || typeof v === "string";
 
 function isSummaryAnalysisView(v: unknown): boolean {
   if (!isObjectRecord(v)) return false;
   const s = v;
-  const count = (n: unknown) => n === null || (Number.isSafeInteger(n) && (n as number) >= 0);
+  const count = (n: unknown) => n === null || isNonNegativeSafeInteger(n);
   const percent = (n: unknown) => isNumber(n) && (n as number) >= 0 && (n as number) <= 100;
   return (
     count(s.scriptFindingCount) &&
@@ -3186,15 +3161,14 @@ function isTimeBucketsPayload(v: unknown): boolean {
 function isTimeMainView(v: unknown): boolean {
   if (!isObjectRecord(v)) return false;
   const main = v;
-  const duration = (value: unknown) => isNumber(value) && (value as number) >= 0;
   const checks: { [K in keyof TimeBucketView["main"]]-?: () => boolean } = {
-    subagentWaitMs: () => main.subagentWaitMs === undefined || duration(main.subagentWaitMs),
+    subagentWaitMs: () => main.subagentWaitMs === undefined || isNonNegativeNumber(main.subagentWaitMs),
     generateMs: () => true,
     toolMs: () => true,
     confirmMs: () => true,
     replyMs: () => true,
     subOnlyMs: () => true,
-    backgroundOnlyMs: () => main.backgroundOnlyMs === undefined || main.backgroundOnlyMs === null || duration(main.backgroundOnlyMs),
+    backgroundOnlyMs: () => main.backgroundOnlyMs === undefined || isNullableNonNegativeNumber(main.backgroundOnlyMs),
     unmeasuredMs: () => main.unmeasuredMs === undefined,
     spanMs: () => true,
   };
@@ -3265,13 +3239,12 @@ function isTimeBackgroundTaskView(v: unknown): boolean {
 function isTimeRequestBlockView(v: unknown): boolean {
   if (typeof v !== "object" || v === null) return false;
   const block = v as Record<string, unknown>;
-  const duration = (value: unknown) => isNumber(value) && (value as number) >= 0;
   const checks: { [K in keyof TimeBucketView["blocks"][number]]-?: () => boolean } = {
     usageSlices: () => isOptionalArrayOf(block.usageSlices, value => {
       if (typeof value !== "object" || value === null) return false;
       const slice = value as Record<string, unknown>;
-      return duration(slice.start) && duration(slice.end) && (slice.end as number) >= (slice.start as number) &&
-        duration(slice.tokens) && duration(slice.cacheRead) && (slice.outputTokens === undefined || duration(slice.outputTokens));
+      return isNonNegativeNumber(slice.start) && isNonNegativeNumber(slice.end) && (slice.end as number) >= (slice.start as number) &&
+        isNonNegativeNumber(slice.tokens) && isNonNegativeNumber(slice.cacheRead) && (slice.outputTokens === undefined || isNonNegativeNumber(slice.outputTokens));
     }),
     kind: () => {
       if (block.kind !== undefined && !["say", "command", "interrupt", "plan"].includes(block.kind as string)) return false;
@@ -3291,9 +3264,8 @@ function isTimeRequestBlockView(v: unknown): boolean {
     metrics: () => block.metrics === undefined || isPlanBlockMetrics(block.metrics),
     requestNumber: () => block.requestNumber === undefined || block.requestNumber === null ||
       typeof block.requestNumber === "string" && /^\d+$/.test(block.requestNumber),
-    processingMs: () => block.processingMs === undefined || block.processingMs === null ||
-      isNumber(block.processingMs) && (block.processingMs as number) >= 0,
-    subagentWaitMs: () => block.subagentWaitMs === undefined || duration(block.subagentWaitMs),
+    processingMs: () => block.processingMs === undefined || isNullableNonNegativeNumber(block.processingMs),
+    subagentWaitMs: () => block.subagentWaitMs === undefined || isNonNegativeNumber(block.subagentWaitMs),
     blockId: () => true,
     text: () => true,
     start: () => true,
@@ -3316,13 +3288,12 @@ function isTimeRequestBlockView(v: unknown): boolean {
 function isTimeBarsView(v: unknown): boolean {
   if (!isObjectRecord(v)) return false;
   const b = v;
-  const duration = (x: unknown) => isNumber(x) && (x as number) >= 0;
   const { totalMs, mainMs, cumulativeMs } = b;
   const checks: { [K in keyof TimeBucketView["bars"]]-?: () => boolean } = {
-    totalMs: () => totalMs === null || duration(totalMs),
-    mainMs: () => mainMs === null || duration(mainMs),
-    subMs: () => duration(b.subMs),
-    cumulativeMs: () => cumulativeMs === null || duration(cumulativeMs),
+    totalMs: () => isNullableNonNegativeNumber(totalMs),
+    mainMs: () => isNullableNonNegativeNumber(mainMs),
+    subMs: () => isNonNegativeNumber(b.subMs),
+    cumulativeMs: () => isNullableNonNegativeNumber(cumulativeMs),
   };
   return Object.values(checks).every(check => check());
 }
@@ -3330,16 +3301,15 @@ function isTimeBarsView(v: unknown): boolean {
 function isPlanBlockMetrics(v: unknown, withTokens = true): boolean {
   if (!isObjectRecord(v)) return false;
   const m = v;
-  const duration = (x: unknown) => x === null || isNumber(x) && (x as number) >= 0;
   return (
     (m.provisional === undefined || typeof m.provisional === "boolean") &&
-    duration(m.generateMs) &&
-    duration(m.toolMs) &&
-    duration(m.subagentWaitMs) &&
-    duration(m.subagentOnlyMs) &&
-    (m.backgroundOnlyMs === undefined || duration(m.backgroundOnlyMs)) &&
-    duration(m.decisionWaitMs) &&
-    duration(m.replyWaitMs) &&
+    isNullableNonNegativeNumber(m.generateMs) &&
+    isNullableNonNegativeNumber(m.toolMs) &&
+    isNullableNonNegativeNumber(m.subagentWaitMs) &&
+    isNullableNonNegativeNumber(m.subagentOnlyMs) &&
+    (m.backgroundOnlyMs === undefined || isNullableNonNegativeNumber(m.backgroundOnlyMs)) &&
+    isNullableNonNegativeNumber(m.decisionWaitMs) &&
+    isNullableNonNegativeNumber(m.replyWaitMs) &&
     (!withTokens || m.tokens === null || isPlanTokenTotal(m.tokens))
   );
 }
@@ -3347,11 +3317,9 @@ function isPlanBlockMetrics(v: unknown, withTokens = true): boolean {
 function isPlanBlockStep(v: unknown): boolean {
   if (!isPlanBlockMetrics(v, false)) return false;
   const step = v as Record<string, unknown>;
-  const at = (x: unknown) => x === null || isNumber(x) && (x as number) >= 0;
   return (
     typeof step.key === "string" &&
-    Number.isSafeInteger(step.number) &&
-    (step.number as number) >= 0 &&
+    isNonNegativeSafeInteger(step.number) &&
     typeof step.title === "string" &&
     Object.values(planStepMarkChecks(step)).every(check => check()) &&
     ["unknown", "pending", "in_progress", "completed"].includes(step.status as string) &&
@@ -3359,11 +3327,11 @@ function isPlanBlockStep(v: unknown): boolean {
     typeof step.longest === "boolean" &&
     (step.parallel === undefined || typeof step.parallel === "boolean") &&
     isOptionalArrayOf(step.conductorIntervals, isTimeIntervalView) &&
-    (step.conductorTail === undefined || at(step.conductorTail)) &&
-    at(step.startedAt) &&
-    at(step.endedAt) &&
-    at(step.end) &&
-    at(step.durationMs) &&
+    (step.conductorTail === undefined || isNullableNonNegativeNumber(step.conductorTail)) &&
+    isNullableNonNegativeNumber(step.startedAt) &&
+    isNullableNonNegativeNumber(step.endedAt) &&
+    isNullableNonNegativeNumber(step.end) &&
+    isNullableNonNegativeNumber(step.durationMs) &&
     isOptionalArrayOf(step.activeSpans, isPlanSpan) &&
     isOptionalArrayOf(step.settles, change => typeof change === "object" && change !== null && isNumber((change as Record<string, unknown>).at)
       && ((change as Record<string, unknown>).settled === undefined || (change as Record<string, unknown>).settled === true)) &&
@@ -3805,13 +3773,21 @@ export interface TodoSplitView {
   readonly at: number;
 }
 
-export type TodoSessionLinkView = { readonly sessionId: string; readonly itemId: string } | { readonly sessionId: string; readonly deleted: string };
+export type TodoSessionLinkView = TodoSessionLink;
 export const TODO_CHANGES_REQUEST_MAX = 200;
 export const TODO_REORDER_MAX = 200;
 export const TAB_ID_MAX = 200;
 
+function isTabId(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && value.length <= TAB_ID_MAX;
+}
+
+function isPageCursor(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && value.length <= 512;
+}
+
 function isTabOrder(order: unknown): order is string[] {
-  return Array.isArray(order) && order.length <= TODO_REORDER_MAX && order.every(id => typeof id === "string" && id.length > 0 && id.length <= TAB_ID_MAX) && new Set(order).size === order.length;
+  return Array.isArray(order) && order.length <= TODO_REORDER_MAX && order.every(isTabId) && new Set(order).size === order.length;
 }
 
 export const TODO_ASK_WHERE = ["here", "elsewhere", "closed"] as const;
@@ -3944,7 +3920,7 @@ export function isWebviewToHost(v: unknown): v is WebviewToHost {
   }
   if (t === "todoFromReply") {
     const m = v as Record<string, unknown>;
-    return hasOnlyKeys(m, ["type", "tabId", "replyId", "start"]) && typeof tabId === "string" && tabId.length > 0 && tabId.length <= 200
+    return hasOnlyKeys(m, ["type", "tabId", "replyId", "start"]) && isTabId(tabId)
       && isTodoSessionId(m.replyId) && typeof m.start === "boolean";
   }
   if (t === "todoAskSourceRequest") {
@@ -3987,8 +3963,7 @@ export function isWebviewToHost(v: unknown): v is WebviewToHost {
   }
   if (t === "youWaiting") {
     const m = v as Record<string, unknown>;
-    const count = (n: unknown): boolean => Number.isSafeInteger(n) && (n as number) >= 0;
-    return hasOnlyKeys(m, ["type", "tabId", "generation", "seq", "items"]) && typeof tabId === "string" && count(m.generation) && count(m.seq)
+    return hasOnlyKeys(m, ["type", "tabId", "generation", "seq", "items"]) && typeof tabId === "string" && isNonNegativeSafeInteger(m.generation) && isNonNegativeSafeInteger(m.seq)
       && Array.isArray(m.items) && m.items.length <= WAIT_REPORT_ITEMS_MAX && m.items.every(isWaitReportItem);
   }
   if (t === "setMode") {
@@ -4011,7 +3986,7 @@ export function isWebviewToHost(v: unknown): v is WebviewToHost {
   if (t === "renameSession") {
     const message = v as Record<string, unknown>;
     return hasOnlyKeys(message, ["type", "sessionId", "filePath", "title", "requestId"]) &&
-      (message.requestId === undefined || isRenameRequestId(message.requestId)) &&
+      (message.requestId === undefined || isRequestId(message.requestId)) &&
       typeof message.sessionId === "string" && SESSION_ID_RE.test(message.sessionId) &&
       typeof message.filePath === "string" && message.filePath.length > 0 && !message.filePath.includes("\0") &&
       typeof message.title === "string" && message.title.trim().length > 0 && message.title.length <= RENAME_TITLE_MAX;
@@ -4024,13 +3999,10 @@ export function isWebviewToHost(v: unknown): v is WebviewToHost {
   }
   if (t === "openFile" || t === "copyFilePath") {
     const message = v as Record<string, unknown>;
-    const allowed = new Set(t === "openFile" ? ["type", "tabId", "target"] : ["type", "tabId", "target", "reqId"]);
     return (
       (t === "openFile" || Number.isSafeInteger(message.reqId)) &&
-      Object.keys(message).every((key) => allowed.has(key)) &&
-      typeof message.tabId === "string" &&
-      message.tabId.length > 0 &&
-      message.tabId.length <= TAB_ID_MAX &&
+      hasOnlyKeys(message, t === "openFile" ? ["type", "tabId", "target"] : ["type", "tabId", "target", "reqId"]) &&
+      isTabId(message.tabId) &&
       typeof message.target === "string" &&
       message.target.length > 0 &&
       message.target.length <= FILE_LINK_TARGET_MAX_LEN &&
@@ -4040,7 +4012,7 @@ export function isWebviewToHost(v: unknown): v is WebviewToHost {
   if (t === "openEditDiff") {
     const message = v as Record<string, unknown>;
     return hasOnlyKeys(message, ["type", "tabId", "firstToolUseId", "lastToolUseId"]) &&
-      typeof message.tabId === "string" && message.tabId.length > 0 && message.tabId.length <= 200 &&
+      isTabId(message.tabId) &&
       isToolUseIdRef(message.firstToolUseId) && isToolUseIdRef(message.lastToolUseId);
   }
   if (t === "exportTab") return typeof tabId === "string";
@@ -4054,7 +4026,7 @@ export function isWebviewToHost(v: unknown): v is WebviewToHost {
     return typeof tabId === "string" && typeof title === "string" && title.trim().length > 0 && title.length <= RENAME_TITLE_MAX;
   }
   if (t === "suggestSessionName") return typeof tabId === "string" &&
-    Object.keys(v).every(key => key === "type" || key === "tabId");
+    hasOnlyKeys(v as Record<string, unknown>, ["type", "tabId"]);
   if (t === "summarizeSession") return typeof tabId === "string";
   if (t === "openThemePicker") return true;
   if (t === "runHostAction") {
@@ -4062,7 +4034,7 @@ export function isWebviewToHost(v: unknown): v is WebviewToHost {
     const action = m.action;
     if (!(HOST_ACTIONS as readonly string[]).includes(action as string)) return false;
     if (action === "addClaudeModel" || action === "signInAgain") return typeof tabId === "string" && tabId.length > 0
-      && Object.keys(m).every((key) => key === "type" || key === "action" || key === "tabId");
+      && hasOnlyKeys(m, ["type", "action", "tabId"]);
     if (action === "openInvalidConfigFile") return typeof tabId === "string" && tabId.length > 0
       && isInvalidConfigEventRef(m.generation, m.seq) && (INVALID_CONFIG_OPEN_TARGETS as readonly unknown[]).includes(m.file)
       && hasOnlyKeys(m, ["type", "action", "tabId", "generation", "seq", "file"]);
@@ -4073,69 +4045,39 @@ export function isWebviewToHost(v: unknown): v is WebviewToHost {
     if (m.action === "dismissNews") return isWelcomeText(m.version) && hasOnlyKeys(m, ["type", "action", "version"]);
     return m.action === "hideTips" && hasOnlyKeys(m, ["type", "action"]);
   }
-  if (t === "accountUsagePanelClosed") return Object.keys(v).every((key) => key === "type");
+  if (t === "accountUsagePanelClosed") return hasOnlyKeys(v as Record<string, unknown>, ["type"]);
   if (t === "requestAccountUsage") {
     return (
-      Object.keys(v).every((key) => key === "type" || key === "tabId" || key === "requestId") &&
-      isAccountUsageRequestId((v as { requestId?: unknown }).requestId) &&
-      (tabId === undefined || (typeof tabId === "string" && tabId.length > 0 && tabId.length <= TAB_ID_MAX))
+      hasOnlyKeys(v as Record<string, unknown>, ["type", "tabId", "requestId"]) &&
+      isRequestId((v as { requestId?: unknown }).requestId) &&
+      (tabId === undefined || isTabId(tabId))
     );
   }
   if (t === "agentInspectorRequest") {
     const message = v as Record<string, unknown>;
-    const allowed = new Set(["type", "tabId", "agentId", "section", "requestId", "cursor"]);
     return (
-      Object.keys(message).every((key) => allowed.has(key)) &&
-      typeof message.tabId === "string" && message.tabId.length > 0 && message.tabId.length <= TAB_ID_MAX &&
+      hasOnlyKeys(message, ["type", "tabId", "agentId", "section", "requestId", "cursor"]) &&
+      isTabId(message.tabId) &&
       typeof message.agentId === "string" && message.agentId.length > 0 && message.agentId.length <= 200 &&
       ["overview", "tools", "messages", "report"].includes(message.section as string) &&
-      typeof message.requestId === "string" && message.requestId.length > 0 && message.requestId.length <= 100 &&
-      (message.cursor === undefined ||
-        (typeof message.cursor === "string" && message.cursor.length > 0 && message.cursor.length <= 512))
+      isRequestId(message.requestId) &&
+      (message.cursor === undefined || isPageCursor(message.cursor))
     );
   }
   if (t === "historyChunkRequest") {
     const message = v as Record<string, unknown>;
-    const allowed = new Set(["type", "tabId", "requestId", "cursor", "anchor"]);
-    if (!Object.keys(message).every((key) => allowed.has(key))) return false;
-    if (typeof message.tabId !== "string" || message.tabId.length === 0 || message.tabId.length > TAB_ID_MAX) {
-      return false;
-    }
-    if (
-      typeof message.requestId !== "string" ||
-      message.requestId.length === 0 ||
-      message.requestId.length > 100
-    ) {
-      return false;
-    }
+    if (!hasOnlyKeys(message, ["type", "tabId", "requestId", "cursor", "anchor"])) return false;
+    if (!isTabId(message.tabId) || !isRequestId(message.requestId)) return false;
     if ((message.cursor === undefined) === (message.anchor === undefined)) return false;
-    if (message.cursor !== undefined) {
-      return (
-        typeof message.cursor === "string" && message.cursor.length > 0 && message.cursor.length <= 512
-      );
-    }
+    if (message.cursor !== undefined) return isPageCursor(message.cursor);
     return isHistoryRequestAnchor(message.anchor);
   }
   if (t === "worklogTranscriptRequest") {
     const message = v as Record<string, unknown>;
-    const allowedKeys = new Set(["type", "tabId", "requestId", "cursor", "anchor"]);
-    if (!Object.keys(message).every((key) => allowedKeys.has(key))) return false;
-    if (typeof message.tabId !== "string" || message.tabId.length === 0 || message.tabId.length > TAB_ID_MAX) {
-      return false;
-    }
-    if (
-      typeof message.requestId !== "string" ||
-      message.requestId.length === 0 ||
-      message.requestId.length > 100
-    ) {
-      return false;
-    }
+    if (!hasOnlyKeys(message, ["type", "tabId", "requestId", "cursor", "anchor"])) return false;
+    if (!isTabId(message.tabId) || !isRequestId(message.requestId)) return false;
     if (message.cursor !== undefined && message.anchor !== undefined) return false;
-    if (message.cursor !== undefined) {
-      return (
-        typeof message.cursor === "string" && message.cursor.length > 0 && message.cursor.length <= 512
-      );
-    }
+    if (message.cursor !== undefined) return isPageCursor(message.cursor);
     if (message.anchor !== undefined) {
       return isHistoryRequestAnchor(message.anchor);
     }
@@ -4143,72 +4085,40 @@ export function isWebviewToHost(v: unknown): v is WebviewToHost {
   }
   if (t === "conversationHistoryRequest") {
     const message = v as Record<string, unknown>;
-    const allowed = new Set(["type", "tabId", "requestId", "cursor", "anchorUuids"]);
-    if (!Object.keys(message).every((key) => allowed.has(key))) return false;
-    if (typeof message.tabId !== "string" || message.tabId.length === 0 || message.tabId.length > TAB_ID_MAX) {
-      return false;
-    }
-    if (
-      typeof message.requestId !== "string" ||
-      message.requestId.length === 0 ||
-      message.requestId.length > 100
-    ) {
-      return false;
-    }
+    if (!hasOnlyKeys(message, ["type", "tabId", "requestId", "cursor", "anchorUuids"])) return false;
+    if (!isTabId(message.tabId) || !isRequestId(message.requestId)) return false;
     if (message.cursor !== undefined && message.anchorUuids !== undefined) return false;
-    if (
-      message.cursor !== undefined &&
-      !(typeof message.cursor === "string" && message.cursor.length > 0 && message.cursor.length <= 512)
-    ) {
-      return false;
-    }
+    if (message.cursor !== undefined && !isPageCursor(message.cursor)) return false;
     return (
       message.anchorUuids === undefined ||
       (Array.isArray(message.anchorUuids) &&
         message.anchorUuids.length > 0 &&
         message.anchorUuids.length <= CONVERSATION_ANCHOR_UUIDS_MAX &&
-        message.anchorUuids.every((uuid) => typeof uuid === "string" && uuid.length > 0 && uuid.length <= 100))
+        message.anchorUuids.every(isConversationUuid))
     );
   }
   if (t === "conversationMessageTextRequest") {
     const message = v as Record<string, unknown>;
     return (
       hasOnlyKeys(message, ["type", "tabId", "requestId", "uuid", "offset"]) &&
-      typeof message.tabId === "string" &&
-      message.tabId.length > 0 &&
-      message.tabId.length <= TAB_ID_MAX &&
-      typeof message.requestId === "string" &&
-      message.requestId.length > 0 &&
-      message.requestId.length <= 100 &&
+      isTabId(message.tabId) &&
+      isRequestId(message.requestId) &&
       isConversationUuid(message.uuid) &&
       isTextOffset(message.offset)
     );
   }
   if (t === "sessionImageRequest") {
     const message = v as Record<string, unknown>;
-    const allowed = new Set(["type", "tabId", "requestId", "ref"]);
     return (
-      Object.keys(message).every((key) => allowed.has(key)) &&
-      typeof message.tabId === "string" &&
-      message.tabId.length > 0 &&
-      message.tabId.length <= TAB_ID_MAX &&
-      typeof message.requestId === "string" &&
-      message.requestId.length > 0 &&
-      message.requestId.length <= 100 &&
+      hasOnlyKeys(message, ["type", "tabId", "requestId", "ref"]) &&
+      isTabId(message.tabId) &&
+      isRequestId(message.requestId) &&
       isSessionImageRef(message.ref)
     );
   }
   if (t === "openSessionImage") {
     const message = v as Record<string, unknown>;
-    const allowed = new Set(["type", "tabId", "ref", "inline"]);
-    if (
-      !Object.keys(message).every((key) => allowed.has(key)) ||
-      typeof message.tabId !== "string" ||
-      message.tabId.length === 0 ||
-      message.tabId.length > TAB_ID_MAX
-    ) {
-      return false;
-    }
+    if (!hasOnlyKeys(message, ["type", "tabId", "ref", "inline"]) || !isTabId(message.tabId)) return false;
     const hasRef = message.ref !== undefined;
     const hasInline = message.inline !== undefined;
     if (hasRef === hasInline) return false;
@@ -4231,9 +4141,8 @@ export function isWebviewToHost(v: unknown): v is WebviewToHost {
   }
   if (t === "resumeSession") {
     const message = v as Record<string, unknown>;
-    const allowed = new Set(["type", "sessionId", "filePath", "intoTabId"]);
     return (
-      Object.keys(message).every((key) => allowed.has(key)) &&
+      hasOnlyKeys(message, ["type", "sessionId", "filePath", "intoTabId"]) &&
       typeof message.sessionId === "string" &&
       SESSION_ID_RE.test(message.sessionId) &&
       typeof message.filePath === "string" &&
@@ -4291,9 +4200,8 @@ export function isWebviewToHost(v: unknown): v is WebviewToHost {
   }
   if (t === "openHandoffSource") {
     const message = v as Record<string, unknown>;
-    const allowed = new Set(["type", "tabId", "sourceSessionId"]);
     return (
-      Object.keys(message).every((key) => allowed.has(key)) &&
+      hasOnlyKeys(message, ["type", "tabId", "sourceSessionId"]) &&
       typeof tabId === "string" &&
       typeof message.sourceSessionId === "string" &&
       SESSION_ID_RE.test(message.sourceSessionId)
@@ -4301,9 +4209,8 @@ export function isWebviewToHost(v: unknown): v is WebviewToHost {
   }
   if (t === "send") {
     const message = v as Record<string, unknown>;
-    const allowed = new Set(["type", "tabId", "text", "clientToken"]);
     return (
-      Object.keys(message).every((key) => allowed.has(key)) &&
+      hasOnlyKeys(message, ["type", "tabId", "text", "clientToken"]) &&
       typeof tabId === "string" &&
       typeof message.text === "string" &&
       message.text.length <= SEND_TEXT_MAX_LEN &&
@@ -4312,9 +4219,8 @@ export function isWebviewToHost(v: unknown): v is WebviewToHost {
   }
   if (t === "attachImage") {
     const message = v as Record<string, unknown>;
-    const allowed = new Set(["type", "tabId", "mediaType", "data"]);
     return (
-      Object.keys(message).every((key) => allowed.has(key)) &&
+      hasOnlyKeys(message, ["type", "tabId", "mediaType", "data"]) &&
       typeof tabId === "string" &&
       ALLOWED_IMAGE_MEDIA_TYPES.includes(message.mediaType as ImageAttachment["mediaType"]) &&
       typeof message.data === "string" &&
@@ -4324,9 +4230,8 @@ export function isWebviewToHost(v: unknown): v is WebviewToHost {
   }
   if (t === "removeAttachment") {
     const message = v as Record<string, unknown>;
-    const allowed = new Set(["type", "tabId", "attachmentId"]);
     return (
-      Object.keys(message).every((key) => allowed.has(key)) &&
+      hasOnlyKeys(message, ["type", "tabId", "attachmentId"]) &&
       typeof tabId === "string" &&
       typeof message.attachmentId === "string" &&
       ATTACHMENT_ID_RE.test(message.attachmentId)
@@ -4454,9 +4359,7 @@ export function isSessionImageRef(v: unknown): v is SessionImageRef {
   if (typeof r.index !== "number" || !Number.isInteger(r.index) || r.index < 0) return false;
   if (r.kind === "record") {
     return (
-      typeof r.uuid === "string" &&
-      r.uuid.length > 0 &&
-      r.uuid.length <= 100 &&
+      isConversationUuid(r.uuid) &&
       /^[A-Za-z0-9_-]+$/.test(r.uuid) &&
       Object.keys(r).length === 3
     );
@@ -4492,7 +4395,7 @@ export const CONVERSATION_ANCHOR_UUIDS_MAX = 32;
 const CONVERSATION_ITEMS_MAX = 500;
 const isConversationUuid = (value: unknown): value is string => typeof value === "string" && value.length > 0 && value.length <= 100;
 const isConversationText = (value: unknown, max = CONVERSATION_TEXT_MAX): value is string => typeof value === "string" && value.length <= max;
-const isTextOffset = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+const isTextOffset = (value: unknown): value is number => isNonNegativeSafeInteger(value);
 const CONVERSATION_HISTORY_ERROR_REASONS: readonly ConversationHistoryErrorReason[] = [
   "invalid-cursor", "unknown-anchor", "history-unavailable", "invalid-request", "session-unavailable",
   "session-scan-failed", "read-failed", "stale-request", "response-too-large", "host-error",
@@ -4500,12 +4403,10 @@ const CONVERSATION_HISTORY_ERROR_REASONS: readonly ConversationHistoryErrorReaso
 
 function isElicitationContentMessage(value: unknown): boolean {
   if (!isObjectRecord(value)) return false;
-  const entries = Object.entries(value);
-  const limits = ELICITATION_CONTENT_LIMITS;
-  const shortText = (item: unknown): boolean => typeof item === "string" && elicitationTextLength(item) <= limits.textLength;
-  return entries.length <= limits.fields && entries.every(([key, item]) => key.length > 0 && key.length <= limits.keyLength && (
+  const shortText = (item: unknown): boolean => typeof item === "string" && elicitationTextFits(item);
+  return elicitationKeysFit(Object.keys(value)) && Object.values(value).every((item) =>
     shortText(item) || typeof item === "boolean" || (typeof item === "number" && Number.isFinite(item))
-    || (Array.isArray(item) && item.length <= limits.picks && item.every(shortText))));
+    || (Array.isArray(item) && item.length <= ELICITATION_CONTENT_LIMITS.picks && item.every(shortText)));
 }
 
 function isRestoredApprovalCard(value: unknown): boolean {
@@ -4716,7 +4617,7 @@ function isTodoChangePlace(value: unknown): value is TodoChangePlace {
 function isTodoListItem(value: unknown): value is TodoListItem {
   if (!isObjectRecord(value)) return false;
   const item = value;
-  return hasOnlyKeys(item, ["id", "parentId", "title", "state", "completion", "group", "due", "start", "priority", "waiting", "by", "guess", "marks", "markInfo", "captured", "talk"])
+  return hasOnlyKeys(item, [...TODO_LIST_ITEM_FIELDS, "guess", "marks", "markInfo", "talk"])
     && TODO_LIST_ITEM_FIELDS.every(field => todoItemFieldValid(item, field))
     && (item.talk === undefined || (TODO_TALKS as readonly unknown[]).includes(item.talk))
     && (item.guess === undefined || isTodoGuessView(item.guess))
@@ -4763,7 +4664,7 @@ const isOptionalText = (value: unknown, max: number) => value === undefined || v
 function isTodoTabItem(value: unknown): value is TodoTabItem {
   if (!isObjectRecord(value)) return false;
   const entry = value;
-  return hasOnlyKeys(entry, ["tabId", "itemId", "start", "decisions", "splits"]) && typeof entry.tabId === "string" && entry.tabId.length > 0 && entry.tabId.length <= TAB_ID_MAX && isTodoId(entry.itemId)
+  return hasOnlyKeys(entry, ["tabId", "itemId", "start", "decisions", "splits"]) && isTabId(entry.tabId) && isTodoId(entry.itemId)
     && (entry.start === undefined || isTodoStartView(entry.start)) && (entry.decisions === undefined || isTodoMemoText(entry.decisions))
     && isOptionalArrayOf(entry.splits, split => typeof split === "object" && split !== null
       && hasOnlyKeys(split as Record<string, unknown>, ["itemId", "at"]) && isTodoId((split as Record<string, unknown>).itemId) && isTodoTime((split as Record<string, unknown>).at));
@@ -4772,9 +4673,7 @@ function isTodoTabItem(value: unknown): value is TodoTabItem {
 function isTodoStartView(value: unknown): value is TodoStartView {
   if (!isObjectRecord(value)) return false;
   const start = value;
-  return hasOnlyKeys(start, ["at", "kind", "brief", "current", "next", "stale"]) && isTodoTime(start.at) && (TODO_START_KINDS as readonly unknown[]).includes(start.kind)
-    && isTodoBriefText(start.brief) && (start.current === undefined || isTodoMemoText(start.current)) && (start.next === undefined || isTodoMemoText(start.next))
-    && (start.stale === undefined || start.stale === true);
+  return hasOnlyKeys(start, ["at", "kind", "brief", "current", "next", "stale"]) && isTodoStartFields(start);
 }
 
 function isTodoSessionLinkView(value: unknown): value is TodoSessionLinkView {
@@ -4797,12 +4696,12 @@ function isTodoAskSourceMessage(value: unknown): value is TodoAskSourceMessage {
   const m = value;
   return hasOnlyKeys(m, ["uuid", "role", "text", "timestamp", "remote"]) && (m.role === "user" || m.role === "assistant") && isConversationHistoryMessage(m, TODO_ASK_SOURCE_TEXT_MAX);
 }
-const isRevision = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+const isRevision = (value: unknown) => isNonNegativeSafeInteger(value);
 const isTodoTitle = (value: unknown) => typeof value === "string" && value.trim().length > 0 && value.length <= TODO_TITLE_MAX;
 const isTodoSectionOrder = (value: unknown) => Array.isArray(value) && value.length === TODO_DETAIL_SECTIONS.length
   && TODO_DETAIL_SECTIONS.every(section => value.includes(section));
 
-const isTodoImageMediaType = (value: unknown): value is TodoImageMediaType => typeof value === "string" && value in TODO_IMAGE_EXTENSIONS;
+const isTodoImageMediaType = (value: unknown): value is TodoImageMediaType => typeof value === "string" && value in IMAGE_EXTENSIONS;
 
 function isTodoDocView(value: unknown): value is TodoDocView {
   if (!isObjectRecord(value)) return false;
@@ -4905,8 +4804,8 @@ function isTodoDetailItem(value: unknown): value is TodoDetailItem {
   if (!isObjectRecord(value)) return false;
   const item = value;
   const memo = item.workMemo;
-  return hasOnlyKeys(item, ["id", "parentId", "title", "state", "completion", "group", "due", "start", "priority", "userMemo", "workMemo", "docs", "createdAt", "updatedAt", "changes", "memoStaleSince",
-    "waiting", "repeat", "estimate", "tags", "by", "guesses", "startedAt", "doneAt", "conversations", "briefs", "totals", "source", "decisionLog"])
+  return hasOnlyKeys(item, [...TODO_DETAIL_ITEM_FIELDS.filter(field => field !== "captured"), "workMemo", "docs", "createdAt", "updatedAt", "changes", "memoStaleSince",
+    "guesses", "conversations", "briefs", "totals", "source"])
     && (item.source === undefined || (typeof item.source === "object" && item.source !== null && hasOnlyKeys(item.source as Record<string, unknown>, ["sessionId", "title"])
       && isTodoSessionId((item.source as Record<string, unknown>).sessionId) && isOptionalText((item.source as Record<string, unknown>).title, RENAME_TITLE_MAX)))
     && Array.isArray(item.docs) && item.docs.every(isTodoDocView)
@@ -4940,7 +4839,7 @@ function isTodoTotalsView(value: unknown): boolean {
 function isTodoDeletedView(value: unknown): value is TodoDeletedView {
   if (!isObjectRecord(value)) return false;
   const item = value;
-  return hasOnlyKeys(item, ["id", "title", "group", "deletedAt", "expiresAt", "descendants"]) && TODO_DELETED_ITEM_FIELDS.every(field => todoItemFieldValid(item, field))
+  return hasOnlyKeys(item, [...TODO_DELETED_ITEM_FIELDS, "expiresAt", "descendants"]) && TODO_DELETED_ITEM_FIELDS.every(field => todoItemFieldValid(item, field))
     && item.deletedAt !== undefined && isTodoTime(item.expiresAt) && isRevision(item.descendants);
 }
 
@@ -5066,7 +4965,7 @@ export function isIsoTimestamp(value: unknown): value is string {
 export function isHandoffContextMeasurement(value: unknown): value is HandoffContextMeasurement {
   if (!isObjectRecord(value)) return false;
   const item = value;
-  return typeof item.totalTokens === "number" && Number.isFinite(item.totalTokens) && item.totalTokens >= 0 &&
+  return isNonNegativeNumber(item.totalTokens) &&
     isIsoTimestamp(item.measuredAt);
 }
 
@@ -5085,11 +4984,9 @@ function isHandoffCompactStats(value: unknown): value is HandoffCompactStats | u
   if (value === undefined) return true;
   if (!isObjectRecord(value)) return false;
   const compact = value;
-  const tokens = (n: unknown): boolean => n === undefined || (typeof n === "number" && Number.isFinite(n) && n >= 0);
+  const tokens = (n: unknown): boolean => n === undefined || isNonNegativeNumber(n);
   return tokens(compact.preTokens) && tokens(compact.postTokens) &&
-    (compact.retainedResponseCount === undefined ||
-      (typeof compact.retainedResponseCount === "number" && Number.isSafeInteger(compact.retainedResponseCount) &&
-        compact.retainedResponseCount >= 2));
+    (compact.retainedResponseCount === undefined || isRetainedResponseCount(compact.retainedResponseCount));
 }
 
 function isUnreadableLineCount(v: unknown): boolean {
@@ -5103,7 +5000,7 @@ function isHandoffSource(v: unknown): boolean {
     (h.title === undefined || typeof h.title === "string") &&
     (h.detailRunId === undefined || typeof h.detailRunId === "string") &&
     (h.utteranceCount === undefined ||
-      (typeof h.utteranceCount === "number" && Number.isSafeInteger(h.utteranceCount) && h.utteranceCount >= 0)) &&
+      isNonNegativeSafeInteger(h.utteranceCount)) &&
     isUnreadableLineCount(h.unreadableLineCount) &&
     (h.contextUsage === undefined || isHandoffContextUsage(h.contextUsage)) &&
     isHandoffCompactStats(h.compact);
@@ -5120,6 +5017,10 @@ function isSessionScanDegradation(v: unknown): boolean {
     typeof d.resolveFailed === "number" &&
     typeof d.unresolvedCandidates === "number"
   );
+}
+
+function isPagedReply(tabId: unknown, message: Record<string, unknown>): boolean {
+  return typeof tabId === "string" && typeof message.requestId === "string" && typeof message.generation === "number";
 }
 
 export function isHostToWebview(v: unknown): v is HostToWebview {
@@ -5328,7 +5229,7 @@ export function isHostToWebview(v: unknown): v is HostToWebview {
   if (t === "sessionRenamed") {
     const m = v as Record<string, unknown>;
     return hasOnlyKeys(m, ["type", "sessionId", "title", "requestId"]) && typeof m.sessionId === "string" && typeof m.title === "string" &&
-      (m.requestId === undefined || isRenameRequestId(m.requestId));
+      (m.requestId === undefined || isRequestId(m.requestId));
   }
   if (t === "sessionHiddenChanged") {
     const m = v as Record<string, unknown>;
@@ -5339,7 +5240,7 @@ export function isHostToWebview(v: unknown): v is HostToWebview {
     const m = v as Record<string, unknown>;
     return hasOnlyKeys(m, ["type", "sessionId", "action", "reason", "requestId"]) && typeof m.sessionId === "string" &&
       (SESSION_LIST_ACTIONS as readonly unknown[]).includes(m.action) && typeof m.reason === "string" &&
-      (m.requestId === undefined || isRenameRequestId(m.requestId));
+      (m.requestId === undefined || isRequestId(m.requestId));
   }
   if (t === "sessions") {
     const page = v as { source?: unknown; showHidden?: unknown; nextCursor?: unknown; append?: unknown };
@@ -5375,11 +5276,7 @@ export function isHostToWebview(v: unknown): v is HostToWebview {
     return typeof tabId === "string" && isSemanticModelPayload((v as { model?: unknown }).model);
   }
   if (t === "userSettings") {
-    const appearance = (v as { appearance?: unknown }).appearance;
-    const displayName = (v as { displayName?: unknown }).displayName;
-    return (appearance === undefined || isAccentSettings(appearance))
-      && (displayName === undefined || isDisplayName(displayName))
-      && (COMPOSER_SEND_KEYS as readonly string[]).includes((v as { composerSendKey?: unknown }).composerSendKey as string)
+    return hasValidDisplaySettings(v as Record<string, unknown>)
       && [undefined, true, false].includes((v as { askQualityCheck?: unknown }).askQualityCheck as boolean | undefined)
       && typeof (v as { editSummaryEnabled?: unknown }).editSummaryEnabled === "boolean"
       && [undefined, true, false].includes((v as { replyFiguresEnabled?: unknown }).replyFiguresEnabled as boolean | undefined)
@@ -5396,7 +5293,7 @@ export function isHostToWebview(v: unknown): v is HostToWebview {
   }
   if (t === "todoSnapshot") {
     const m = v as Record<string, unknown>;
-    if (typeof m.seq !== "number" || !Number.isSafeInteger(m.seq) || m.seq < 0) return false;
+    if (!isNonNegativeSafeInteger(m.seq)) return false;
     if (m.enabled === false) return hasOnlyKeys(m, ["type", "seq", "enabled"]);
     if (m.enabled !== true) return false;
     if (m.unreadable !== undefined) return m.unreadable === true && hasOnlyKeys(m, ["type", "seq", "enabled", "unreadable"]);
@@ -5404,7 +5301,7 @@ export function isHostToWebview(v: unknown): v is HostToWebview {
       && Array.isArray(m.claudeRecent) && m.claudeRecent.length <= TODO_ACKNOWLEDGE_MAX && m.claudeRecent.every(isTodoTime)
       && Array.isArray(m.deletedTabs) && m.deletedTabs.every(id => typeof id === "string" && id.length > 0)
       && Array.isArray(m.sessions) && m.sessions.every(isTodoSessionLinkView)
-      && typeof m.revision === "number" && Number.isSafeInteger(m.revision) && m.revision >= 0
+      && isNonNegativeSafeInteger(m.revision)
       && Array.isArray(m.items) && m.items.every(isTodoListItem)
       && Array.isArray(m.groups) && m.groups.every(isTodoGroupColor)
       && Array.isArray(m.templates) && m.templates.every(isTodoTemplateView)
@@ -5472,7 +5369,7 @@ export function isHostToWebview(v: unknown): v is HostToWebview {
   }
   if (t === "sessionNameSuggestion") {
     const message = v as { title?: unknown; reason?: unknown };
-    return typeof tabId === "string" && Object.keys(v).every(key => ["type", "tabId", "title", "reason"].includes(key)) &&
+    return typeof tabId === "string" && hasOnlyKeys(v as Record<string, unknown>, ["type", "tabId", "title", "reason"]) &&
       ((typeof message.title === "string" && message.title.trim().length > 0 && message.title.length <= RENAME_TITLE_MAX &&
         !/[\r\n→]/.test(message.title) && message.reason === undefined) ||
         (typeof message.reason === "string" && message.reason.trim().length > 0 && message.title === undefined));
@@ -5494,55 +5391,41 @@ export function isHostToWebview(v: unknown): v is HostToWebview {
   if (t === "agentInspectorResult") {
     const message = v as Record<string, unknown>;
     const fingerprint = message.fingerprint as Record<string, unknown> | undefined;
-    return typeof tabId === "string" && typeof message.agentId === "string" &&
-      typeof message.requestId === "string" && typeof message.generation === "number" &&
+    return isPagedReply(tabId, message) && typeof message.agentId === "string" &&
       isAgentInspectorFingerprint(fingerprint) &&
       isAgentInspectorPage(message.page);
   }
   if (t === "agentInspectorError") {
     const message = v as Record<string, unknown>;
-    return typeof tabId === "string" && typeof message.agentId === "string" &&
-      typeof message.requestId === "string" && typeof message.generation === "number" &&
+    return isPagedReply(tabId, message) && typeof message.agentId === "string" &&
       ["session-unavailable", "session-scan-failed", "agent-unavailable", "transcript-unavailable", "invalid-cursor",
         "stale-request", "read-failed", "response-too-large", "meta-limit"].includes(message.reason as string);
   }
   if (t === "historyChunkResult") {
     const message = v as Record<string, unknown>;
-    return typeof tabId === "string" && typeof message.requestId === "string" &&
-      typeof message.generation === "number" && isHistoryChunkPage(message.page);
+    return isPagedReply(tabId, message) && isHistoryChunkPage(message.page);
   }
   if (t === "historyChunkError") {
     const message = v as Record<string, unknown>;
-    return typeof tabId === "string" && typeof message.requestId === "string" &&
-      typeof message.generation === "number" &&
-      ["invalid-cursor", "unknown-anchor", "history-unavailable", "ambiguous-identity",
-        "invalid-request", "stale-request", "host-error"].includes(
-          message.reason as string
-        );
+    return isPagedReply(tabId, message) &&
+      (HISTORY_CHUNK_ERROR_REASONS as readonly unknown[]).includes(message.reason);
   }
   if (t === "worklogTranscriptResult") {
     const message = v as Record<string, unknown>;
-    return typeof tabId === "string" && typeof message.requestId === "string" &&
-      typeof message.generation === "number" && isHistoryChunkPage(message.page);
+    return isPagedReply(tabId, message) && isHistoryChunkPage(message.page);
   }
   if (t === "worklogTranscriptError") {
     const message = v as Record<string, unknown>;
-    return typeof tabId === "string" && typeof message.requestId === "string" &&
-      typeof message.generation === "number" &&
-      ["invalid-cursor", "unknown-anchor", "history-unavailable", "ambiguous-identity",
-        "invalid-request", "stale-request", "host-error"].includes(
-          message.reason as string
-        );
+    return isPagedReply(tabId, message) &&
+      (HISTORY_CHUNK_ERROR_REASONS as readonly unknown[]).includes(message.reason);
   }
   if (t === "conversationHistoryResult") {
     const message = v as Record<string, unknown>;
-    return typeof tabId === "string" && typeof message.requestId === "string" &&
-      typeof message.generation === "number" && isConversationHistoryPage(message.page);
+    return isPagedReply(tabId, message) && isConversationHistoryPage(message.page);
   }
   if (t === "conversationHistoryError") {
     const message = v as Record<string, unknown>;
-    return typeof tabId === "string" && typeof message.requestId === "string" &&
-      typeof message.generation === "number" &&
+    return isPagedReply(tabId, message) &&
       (CONVERSATION_HISTORY_ERROR_REASONS as readonly unknown[]).includes(message.reason);
   }
   if (t === "conversationMessageTextResult") {
@@ -5587,8 +5470,8 @@ export function isHostToWebview(v: unknown): v is HostToWebview {
   if (t === "accountUsage") {
     const m = v as Record<string, unknown>;
     return (
-      Object.keys(m).every((key) => key === "type" || key === "replyTo" || key === "seq" || key === "fetchedAtMs" || key === "state" || key === "rows") &&
-      isAccountUsageRequestId(m.replyTo) &&
+      hasOnlyKeys(m, ["type", "replyTo", "seq", "fetchedAtMs", "state", "rows"]) &&
+      isRequestId(m.replyTo) &&
       typeof m.seq === "number" && Number.isSafeInteger(m.seq) && m.seq > 0 &&
       typeof m.fetchedAtMs === "number" && Number.isFinite(m.fetchedAtMs) &&
       (ACCOUNT_USAGE_STATES as readonly unknown[]).includes(m.state) &&
@@ -5615,7 +5498,7 @@ function isWorkRequestView(value: unknown): boolean {
   );
 }
 
-function isRunningMainToolView(tool: unknown): boolean {
+function isStartedToolRow(tool: unknown): tool is Record<string, unknown> {
   if (!tool || typeof tool !== "object") return false;
   const row = tool as Record<string, unknown>;
   return (
@@ -5704,19 +5587,7 @@ function isWorkSegmentView(item: unknown): boolean {
 function isWorkAgentStateView(item: unknown): boolean {
   if (typeof item !== "object" || item === null) return false;
   const agent = item as Record<string, unknown>;
-  return (
-    typeof agent.toolUseId === "string" &&
-    (agent.runStartedAt === undefined || isNumber(agent.runStartedAt)) &&
-    (agent.earlierRuns === undefined || isSpanList(agent.earlierRuns)) &&
-    (WORK_STATUSES as string[]).includes(agent.status as string) &&
-    (agent.stopped === undefined || agent.stopped === true) &&
-    isNumber(agent.childCount) &&
-    isNumber(agent.failCount) &&
-    isNumber(agent.elapsedMs) &&
-    (agent.tokens === undefined || isNumber(agent.tokens)) &&
-    isOptionalString(agent.modelMeasured) &&
-    isNumber(agent.revision)
-  );
+  return Object.values(workAgentStateChecks(agent)).every(check => check());
 }
 
 function isRestoredQuestionSpec(value: unknown): boolean {
@@ -5798,7 +5669,7 @@ function isConversationSnapshot(value: unknown): boolean {
     resumeHydration: () => s.resumeHydration === undefined || isResumeHydrationSnapshotState(s.resumeHydration),
     headOmitted: () => s.headOmitted === undefined || isHeadOmitted(s.headOmitted),
     backgroundActivity: () => s.backgroundActivity === undefined || isBackgroundActivitySnapshot(s.backgroundActivity),
-    autoResumeAt: () => s.autoResumeAt === undefined || s.autoResumeAt === null || isNumber(s.autoResumeAt),
+    autoResumeAt: () => s.autoResumeAt === undefined || isNullableNumber(s.autoResumeAt),
     remoteControl: () => s.remoteControl === undefined || isRemoteControlView(s.remoteControl),
     welcome: () => s.welcome === undefined || isWelcomeTab(s.welcome),
     handoffSource: () => s.handoffSource === undefined || isHandoffSource(s.handoffSource),
@@ -5905,11 +5776,9 @@ function isPlanTokenTotal(value: unknown): boolean {
   if (!isObjectRecord(value)) return false;
   const row = value;
   return (
-    isNumber(row.tokens) &&
-    (row.tokens as number) >= 0 &&
-    isNumber(row.cacheRead) &&
-    (row.cacheRead as number) >= 0 &&
-    (row.outputTokens === undefined || isNumber(row.outputTokens) && (row.outputTokens as number) >= 0)
+    isNonNegativeNumber(row.tokens) &&
+    isNonNegativeNumber(row.cacheRead) &&
+    (row.outputTokens === undefined || isNonNegativeNumber(row.outputTokens))
   );
 }
 
@@ -5934,15 +5803,7 @@ function isResumeSendDisposition(value: unknown): boolean {
 }
 
 function isPlanToolView(tool: unknown): boolean {
-  if (!tool || typeof tool !== "object") return false;
-  const row = tool as Record<string, unknown>;
-  return (
-    (row.intentInput === undefined || isToolIntentInput(row.intentInput)) &&
-    typeof row.id === "string" &&
-    typeof row.name === "string" &&
-    typeof row.description === "string" &&
-    isNumber(row.startedAt)
-  );
+  return isStartedToolRow(tool) && typeof tool.description === "string";
 }
 
 function hasFieldsOfType(value: unknown, type: "string" | "number", keys: readonly string[]): boolean {
@@ -6002,16 +5863,19 @@ function isSessionListItem(value: unknown): boolean {
   return Object.values(checks).every(check => check());
 }
 
+export function hasHandoffUtteranceContent(
+  item: Record<string, unknown>,
+): item is Record<string, unknown> & { at: string; text: string; questions?: string[] } {
+  return typeof item.at === "string" && typeof item.text === "string" && (item.questions === undefined || isStringArray(item.questions));
+}
+
 function isHandoffUtterance(u: unknown): boolean {
   if (typeof u !== "object" || u === null) return false;
   const item = u as Record<string, unknown>;
   return (
     typeof item.n === "number" &&
-    typeof item.at === "string" &&
     (item.kind === "typed" || item.kind === "answer") &&
-    typeof item.text === "string" &&
-    (item.questions === undefined ||
-    (Array.isArray(item.questions) && item.questions.every((q) => typeof q === "string"))) &&
+    hasHandoffUtteranceContent(item) &&
     (item.imageRefs === undefined || isImageRefInfoArray(item.imageRefs))
   );
 }
@@ -6165,7 +6029,7 @@ function isInlineSessionImage(value: unknown): boolean {
     typeof row.data === "string" &&
     row.data.length > 0 &&
     row.data.length <= IMAGE_MAX_BASE64_LEN &&
-    Object.keys(row).every(key => ["mediaType", "data"].includes(key))
+    hasOnlyKeys(row, ["mediaType", "data"])
   );
 }
 

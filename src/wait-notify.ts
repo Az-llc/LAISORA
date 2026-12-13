@@ -1,11 +1,12 @@
 import * as l10n from "@vscode/l10n";
 import { plainAskFormat } from "./ask-plain-form";
+import { TOOL_SEARCH_TOOL } from "./claude-tool-names";
 import { resolveSettingGroup } from "./configuration-defaults";
 import { WAIT_NOTIFY_MINUTES_MIN, WAIT_NOTIFY_SETTING_KEYS, isWaitNotifySettingValue, userMessageTurnId, type WaitNotifySettings, type WaitReportItem } from "./protocol";
 import type { RemoteControlState } from "./remote-control";
 
+export { TOOL_SEARCH_TOOL };
 export const PUSH_NOTIFICATION_TOOL = "PushNotification";
-export const TOOL_SEARCH_TOOL = "ToolSearch";
 export const PUSH_MESSAGE_MAX = 200;
 export const PUSH_REQUESTED_RESULT = "Mobile push requested.";
 export const WAIT_NOTIFY_REWAKE_HEAD = "LAISORA wait notice:";
@@ -107,13 +108,17 @@ function withoutStarts(episode: WaitEpisode): WaitEpisode {
   return rest;
 }
 
+export function waitNotifyPending(episode: WaitEpisode, enabled: boolean, remoteControl: RemoteControlState, openCount: number): boolean {
+  return enabled && remoteControl !== "refused" && openCount > 0 && !episode.notified;
+}
+
 export function waitNotifyStep(episode: WaitEpisode, facts: WaitNotifyFacts): { episode: WaitEpisode; action: WaitNotifyAction } {
   const openCount = facts.items.length;
   const { sent: _sent, ...unsent } = episode;
   const counted: WaitEpisode = openCount < episode.openCount
     ? { ...unsent, openCount, notified: false, attempts: 0 }
     : { ...episode, openCount };
-  const waiting = facts.settings.enabled && facts.launchedWithPush && facts.remoteControl !== "refused" && openCount > 0 && !counted.notified;
+  const waiting = facts.launchedWithPush && waitNotifyPending(counted, facts.settings.enabled, facts.remoteControl, openCount);
   if (!waiting) return { episode: withoutStarts(counted), action: { kind: "none" } };
   const ready = facts.quiet && facts.lastTurnCompleted && !facts.autoResumePending;
   if (!ready) return { episode: counted, action: { kind: "none" } };
@@ -197,12 +202,13 @@ export function waitNotificationMessage(conversation: string, items: readonly Wa
   let shownName = name;
   let shownTitle = title;
   let message = format(shownName, shownTitle);
+  const shrink = (text: string): string => clip(text, Math.max(1, codePoints(text) - (codePoints(message) - PUSH_MESSAGE_MAX)));
   if (codePoints(message) > PUSH_MESSAGE_MAX) {
-    shownTitle = clip(title, Math.max(1, codePoints(title) - (codePoints(message) - PUSH_MESSAGE_MAX)));
+    shownTitle = shrink(title);
     message = format(shownName, shownTitle);
   }
   if (codePoints(message) > PUSH_MESSAGE_MAX) {
-    shownName = clip(name, Math.max(1, codePoints(name) - (codePoints(message) - PUSH_MESSAGE_MAX)));
+    shownName = shrink(name);
     message = format(shownName, shownTitle);
   }
   return clip(message, PUSH_MESSAGE_MAX);

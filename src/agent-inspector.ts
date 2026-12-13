@@ -21,7 +21,10 @@ import { isFailedToolResult } from "./tool-result-signals";
 import { withImagePlaceholders } from "./transcript-display";
 import { agentIdOfMetaName, forkLaunchOf, forkOwnStart, type ForkLaunch, isSubagentMetaName, readSubagentMeta, subagentDirOf, subagentLaunchToolUseId, subagentMetaName, subagentTranscriptName } from "./subagent-files";
 import { isObjectRecord } from "./object-record";
+import { parsedTimestamp } from "./parsed-timestamp";
 import { evictOldestOver } from "./evict-oldest";
+import { isHighSurrogate } from "./text-clip";
+import { errorText } from "./error-text";
 
 export const INSPECTOR_TOOL_PAGE_SIZE = 25;
 export const INSPECTOR_MESSAGE_PAGE_SIZE = 20;
@@ -46,7 +49,7 @@ export class AgentInspectorReadError extends Error {
 function notFoundOrReadFailed(notFound: AgentInspectorErrorReason): (err: unknown) => never {
   return (err) => {
     if ((err as { code?: unknown })?.code === "ENOENT") throw new AgentInspectorReadError(notFound);
-    throw new AgentInspectorReadError("read-failed", err instanceof Error ? err.message : String(err));
+    throw new AgentInspectorReadError("read-failed", errorText(err));
   };
 }
 
@@ -128,11 +131,12 @@ export async function readAgentInspectorPage(
     .catch(notFoundOrReadFailed("agent-unavailable"));
   assertInside(root, realSubagentDir, "agent-unavailable");
   const located = await locateAgent(realSubagentDir, request.toolUseId, request.agentTranscriptId);
-  const transcriptPath = await realPath(located.transcriptPath)
-    .catch(notFoundOrReadFailed("transcript-unavailable"));
-  assertInside(realSubagentDir, transcriptPath, "transcript-unavailable");
-  const fileStat = await stat(transcriptPath)
-    .catch(notFoundOrReadFailed("transcript-unavailable"));
+  const { path: transcriptPath, info: fileStat } = await statInside(
+    realSubagentDir,
+    located.transcriptPath,
+    "transcript-unavailable",
+    notFoundOrReadFailed("transcript-unavailable")
+  );
   if (!fileStat.isFile()) throw new AgentInspectorReadError("transcript-unavailable");
   const fingerprint = { size: fileStat.size, mtimeMs: fileStat.mtimeMs };
   const cacheKey = [transcriptPath, fileIdentityKey(fileStat)].join("\u0000");
@@ -220,60 +224,51 @@ export async function readAgentInspectorPage(
             spawnedWithWorktree: typeof located.meta.spawnedWithWorktree === "boolean"
               ? located.meta.spawnedWithWorktree : undefined,
             worktreeBranch: stringValue(located.meta.worktreeBranch),
-            recordStartedAt: records.map((record) => timestampValue(record.timestamp)).find((at) => at !== undefined),
+            recordStartedAt: records.map((record) => parsedTimestamp(record.timestamp)).find((at) => at !== undefined),
           },
           coverage: withCoverageLimits(baseCoverage(1), previewTruncated ? 1 : 0, false),
         },
       };
     }
 
-    if (request.section === "tools") {
-      const toolData = toolItems(records);
-      const tools = toolData.items;
-      const candidates = tools.slice(index, index + INSPECTOR_TOOL_PAGE_SIZE);
-      const pageItems = fitItemsToBudget(
-        "tools",
-        candidates
-      );
-      const previewTruncated = toolData.previewTruncated.slice(index, index + pageItems.length)
+    const itemPage = <T>(
+      section: "tools" | "messages",
+      data: { items: T[]; previewTruncated: boolean[] },
+      pageSize: number
+    ) => {
+      const candidates = data.items.slice(index, index + pageSize);
+      const pageItems = fitItemsToBudget(section, candidates);
+      const previewTruncated = data.previewTruncated.slice(index, index + pageItems.length)
         .filter(Boolean).length;
       return {
+        items: pageItems,
+        nextCursor: makeCursor(request, cacheKey, index + pageItems.length, data.items.length),
+        coverage: withCoverageLimits(
+          baseCoverage(pageItems.length),
+          previewTruncated,
+          pageItems.length < candidates.length
+        ),
+      };
+    };
+
+    if (request.section === "tools") {
+      const { items, nextCursor, coverage } = itemPage("tools", toolItems(records), INSPECTOR_TOOL_PAGE_SIZE);
+      return {
         fingerprint,
-        page: {
-          section: "tools",
-          tools: pageItems,
-          nextCursor: makeCursor(request, cacheKey, index + pageItems.length, tools.length),
-          coverage: withCoverageLimits(
-            baseCoverage(pageItems.length),
-            previewTruncated,
-            pageItems.length < candidates.length
-          ),
-        },
+        page: { section: "tools", tools: items, nextCursor, coverage },
       };
     }
 
     if (request.section === "messages") {
-      const messageData = messageItems(records);
-      const messages = messageData.items;
-      const candidates = messages.slice(index, index + INSPECTOR_MESSAGE_PAGE_SIZE);
-      const pageItems = fitItemsToBudget(
-        "messages",
-        candidates
-      );
-      const previewTruncated = messageData.previewTruncated.slice(index, index + pageItems.length)
-        .filter(Boolean).length;
+      const { items, nextCursor, coverage } = itemPage("messages", messageItems(records), INSPECTOR_MESSAGE_PAGE_SIZE);
       return {
         fingerprint,
         page: {
           section: "messages",
-          messages: pageItems,
+          messages: items,
           reportSource: finalReport(records).source,
-          nextCursor: makeCursor(request, cacheKey, index + pageItems.length, messages.length),
-          coverage: withCoverageLimits(
-            baseCoverage(pageItems.length),
-            previewTruncated,
-            pageItems.length < candidates.length
-          ),
+          nextCursor,
+          coverage,
         },
       };
     }
@@ -313,11 +308,10 @@ async function locateAgent(
   let bytesRead = 0;
   let byteLimitReached = false;
   for (const name of limited) {
-    const metaPath = await realPath(join(realSubagentDir, name)).catch(() => null);
-    if (!metaPath) continue;
-    assertInside(realSubagentDir, metaPath, "agent-unavailable");
-    const metaStat = await stat(metaPath).catch(() => null);
-    if (!metaStat?.isFile() || metaStat.size > META_FILE_MAX) continue;
+    const resolved = await statInside(realSubagentDir, join(realSubagentDir, name), "agent-unavailable", () => null);
+    if (!resolved) continue;
+    const { path: metaPath, info: metaStat } = resolved;
+    if (!metaStat.isFile() || metaStat.size > META_FILE_MAX) continue;
     if (bytesRead + metaStat.size > META_TOTAL_MAX) {
       byteLimitReached = true;
       break;
@@ -483,7 +477,7 @@ function toolItems(records: readonly Record<string, unknown>[]): {
       items.push({
         toolUseId,
         toolName: value.name,
-        timestamp: timestampValue(record.timestamp),
+        timestamp: parsedTimestamp(record.timestamp),
         inputSummary,
         inputPreview,
         isError: result?.isError,
@@ -521,7 +515,7 @@ function messageItems(records: readonly Record<string, unknown>[]): {
     const text = extractText(asRecord(record.message)?.content);
     if (!text) continue;
     const clipped = clipUtf8(text, INSPECTOR_PREVIEW_BYTES);
-    items.push({ role: record.type, timestamp: timestampValue(record.timestamp), text: clipped });
+    items.push({ role: record.type, timestamp: parsedTimestamp(record.timestamp), text: clipped });
     previewTruncated.push(clipped.length !== text.length);
   }
   return { items, previewTruncated };
@@ -617,22 +611,12 @@ function withCoverageLimits(
   };
 }
 
-function isHighSurrogate(code: number): boolean {
-  return code >= 0xd800 && code <= 0xdbff;
-}
-
 function isLowSurrogate(code: number): boolean {
   return code >= 0xdc00 && code <= 0xdfff;
 }
 
 function clipUtf8(value: string, maxBytes: number): string {
   return sliceUtf8(value, 0, maxBytes).text;
-}
-
-function timestampValue(value: unknown): number | undefined {
-  if (typeof value !== "string") return undefined;
-  const parsed = Date.parse(value);
-  return Number.isFinite(parsed) ? parsed : undefined;
 }
 
 function stringValue(value: unknown): string | undefined {
@@ -653,6 +637,26 @@ async function assertRegularFileInside(
   assertInside(root, target, reason);
   const info = await stat(target).catch(() => null);
   if (!info?.isFile()) throw new AgentInspectorReadError(reason);
+}
+
+async function statInside<F>(
+  root: RealPath,
+  candidate: string,
+  reason: AgentInspectorErrorReason,
+  onFsError: (err: unknown) => F
+) {
+  let path: RealPath;
+  try {
+    path = await realPath(candidate);
+  } catch (err) {
+    return onFsError(err);
+  }
+  assertInside(root, path, reason);
+  try {
+    return { path, info: await stat(path) };
+  } catch (err) {
+    return onFsError(err);
+  }
 }
 
 function assertInside(root: RealPath, target: RealPath, reason: AgentInspectorErrorReason): void {

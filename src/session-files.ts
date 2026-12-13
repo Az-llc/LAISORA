@@ -4,6 +4,7 @@ import { basename, join } from "node:path";
 
 import { pathIsInside, realPathOrNearestSync } from "./agent-inspector";
 import { claudeProjectsDir } from "./claude-env";
+import { endsWithNewlineOrEmpty } from "./ends-with-newline";
 import type { Session } from "./extension";
 import { output } from "./host-context";
 import { ALLOWED_IMAGE_MEDIA_TYPES, SESSION_ID_RE, type ImageAttachment, type SessionImageRef } from "./protocol";
@@ -11,6 +12,7 @@ import { formatCustomTitleRecord } from "./session-display-title";
 import { sessionRecordId } from "./session-record";
 import { extractHumanUserPrompt } from "./session-transcript";
 import { isObjectRecord } from "./object-record";
+import { errorText } from "./error-text";
 
 export function isInSessionStore(filePath: string): boolean {
   const root = realPathOrNearestSync(claudeProjectsDir());
@@ -76,14 +78,7 @@ export async function appendSessionRecordOnFreshLine(
   const fh = await io.open(realFile, constants.O_RDWR | constants.O_APPEND);
   try {
     if ((await io.realpath(realFile)) !== realFile) throw new Error("not-session-record");
-    let endsWithNewline = true;
-    const { size } = await fh.stat();
-    if (size > 0) {
-      const buf = Buffer.alloc(1);
-      await fh.read(buf, 0, 1, size - 1);
-      endsWithNewline = buf[0] === 0x0a;
-    }
-    const data = Buffer.from(endsWithNewline ? line : `\n${line}`, "utf8");
+    const data = Buffer.from((await endsWithNewlineOrEmpty(fh)) ? line : `\n${line}`, "utf8");
     for (let offset = 0; offset < data.length; ) {
       const { bytesWritten } = await fh.write(data, offset, data.length - offset, null);
       if (!(bytesWritten > 0)) throw new Error("session-record-short-write");
@@ -186,10 +181,6 @@ export async function resolveSessionImage(
   return { error: "invalid-request" };
 }
 
-export function errText(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
-}
-
 export type SessionFileLookup =
   | { path: string; reason: null }
   | { path: null; reason: "not_found" }
@@ -204,7 +195,7 @@ export function lookupSessionFile(sessionId: string): SessionFileLookup {
       .filter((entry) => entry.isDirectory())
       .map((entry) => entry.name);
   } catch (err) {
-    return { path: null, reason: "scan_failed", detail: errText(err) };
+    return { path: null, reason: "scan_failed", detail: errorText(err) };
   }
   let scanFailure: string | undefined;
   for (const dir of dirs) {
@@ -213,7 +204,7 @@ export function lookupSessionFile(sessionId: string): SessionFileLookup {
       if (statSync(p).isFile()) return { path: p, reason: null };
     } catch (err) {
       if ((err as { code?: unknown }).code !== "ENOENT" && scanFailure === undefined) {
-        scanFailure = `${dir}: ${errText(err)}`;
+        scanFailure = `${dir}: ${errorText(err)}`;
       }
     }
   }

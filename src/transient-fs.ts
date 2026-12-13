@@ -1,8 +1,14 @@
+import { readFile } from "node:fs/promises";
+
 const TRANSIENT_RETRY_MS = 2_000;
 export const TRANSIENT_SYNC_RETRY_MS = 200;
 const TRANSIENT_FS_CODES = new Set(["EPERM", "EBUSY", "EACCES"]);
 
 export const errorCode = (error: unknown) => (error as NodeJS.ErrnoException | undefined)?.code ?? "";
+
+const ABSENT_PATH_CODES: ReadonlySet<string> = new Set(["ENOENT", "ENOTDIR"]);
+
+export const isAbsentPathError = (error: unknown): boolean => ABSENT_PATH_CODES.has(errorCode(error));
 
 function retryDelayAfter(error: unknown, started: number, attempt: number, limitMs: number): number {
   const left = limitMs - (Date.now() - started);
@@ -19,6 +25,11 @@ export async function retryTransient<T>(action: () => Promise<T>): Promise<T> {
       await new Promise<void>(resolve => setTimeout(resolve, ms));
     }
   }
+}
+
+export async function readIfPresent(path: string): Promise<string | undefined> {
+  try { return await retryTransient(() => readFile(path, "utf8")); }
+  catch (error) { if (errorCode(error) === "ENOENT") return undefined; throw error; }
 }
 
 const sleeper = new Int32Array(new SharedArrayBuffer(4));

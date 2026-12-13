@@ -1,4 +1,6 @@
 import { isObjectRecord } from "./object-record";
+import { isNonNegativeNumber } from "./number-guards";
+import { parsedTimestamp } from "./parsed-timestamp";
 
 export interface UsageTurn {
   at: string;
@@ -34,10 +36,10 @@ export function parseUsageTurns(lines: Iterable<string>): UsageTurns {
     }
     if (record.type !== "assistant" || !isObjectRecord(record.message) || record.message.usage == null) continue;
     const usage = record.message.usage;
-    const atMs = typeof record.timestamp === "string" ? Date.parse(record.timestamp) : NaN;
-    if (!isObjectRecord(usage) || !Number.isFinite(atMs) ||
+    const atMs = parsedTimestamp(record.timestamp);
+    if (!isObjectRecord(usage) || atMs === undefined ||
         !["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"]
-          .every(key => usage[key] === undefined || (typeof usage[key] === "number" && Number.isFinite(usage[key]) && usage[key] >= 0))) {
+          .every(key => usage[key] === undefined || isNonNegativeNumber(usage[key]))) {
       turns.malformedLines++;
       continue;
     }

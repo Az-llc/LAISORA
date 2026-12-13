@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.22.0
+
+- **Developer terms in replies.** Claude is told to use the terms developers actually use, instead
+  of coined words, everyday-word paraphrases or literal translations. On by default; turn it off in
+  the LAISORA settings. Applies to conversations started or resumed afterwards.
+- Internal cleanup: logic that was written in several places now lives in one shared function, so
+  a later fix reaches every place at once.
+- Updated the Claude Agent SDK to 0.3.346 (Claude Code 2.1.346).
+
 ## 1.21.0
 
 - **Reply figures (beta).** Claude's replies can show a status list, a before-and-after list, a

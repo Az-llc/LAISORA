@@ -21,19 +21,20 @@ export function approvalDraftOf(tabId: string, requestId: string): ApprovalDraft
   return vscode.getState()?.approvalDrafts?.[tabId]?.[requestId];
 }
 
-export function saveApprovalDraft(tabId: string, requestId: string, draft: ApprovalDraft | undefined): void {
+function writeApprovalDrafts(tabId: string, requestIds: Iterable<string>, draft: ApprovalDraft | undefined): void {
   const state = vscode.getState() ?? { activeTabId: null };
-  if (draft === undefined && state.approvalDrafts?.[tabId]?.[requestId] === undefined) return;
-  vscode.setState({ ...state, approvalDrafts: withApprovalDraft(state.approvalDrafts, tabId, requestId, draft) });
+  let approvalDrafts = state.approvalDrafts;
+  for (const requestId of requestIds) {
+    if (draft === undefined && approvalDrafts?.[tabId]?.[requestId] === undefined) continue;
+    approvalDrafts = withApprovalDraft(approvalDrafts, tabId, requestId, draft);
+  }
+  if (approvalDrafts !== state.approvalDrafts) vscode.setState({ ...state, approvalDrafts });
+}
+
+export function saveApprovalDraft(tabId: string, requestId: string, draft: ApprovalDraft | undefined): void {
+  writeApprovalDrafts(tabId, [requestId], draft);
 }
 
 export function dropApprovalDrafts(tabId: string, requestIds?: Iterable<string>): void {
-  const state = vscode.getState();
-  const tab = state?.approvalDrafts?.[tabId];
-  if (state === undefined || tab === undefined) return;
-  let approvalDrafts = state.approvalDrafts;
-  for (const requestId of requestIds ?? Object.keys(tab)) {
-    if (tab[requestId] !== undefined) approvalDrafts = withApprovalDraft(approvalDrafts, tabId, requestId, undefined);
-  }
-  if (approvalDrafts !== state.approvalDrafts) vscode.setState({ ...state, approvalDrafts });
+  writeApprovalDrafts(tabId, requestIds ?? Object.keys(vscode.getState()?.approvalDrafts?.[tabId] ?? {}), undefined);
 }
