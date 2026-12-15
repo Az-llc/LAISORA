@@ -18,6 +18,9 @@ export interface WelcomeUiNames { menuGlyph: string; handoffItem: string; appear
 
 export function welcomeNews(): Readonly<Record<string, readonly WelcomeNewsItem[]>> {
   return {
+    "1.22.1": [
+      { kind: "new", text: l10n.t("Click an image thumbnail in the message box to see it full size before you send it.") },
+    ],
     "1.22.0": [
       { kind: "new", text: l10n.t("Claude is told to use the terms developers actually use in its replies, instead of coined words, everyday-word paraphrases or literal translations. You can turn it off in the LAISORA settings.") },
     ],

@@ -7,6 +7,7 @@
   "Task {0}": "Task {0}",
   "Initial work": "Initial work",
   "Untitled task": "Untitled task",
+  "Click an image thumbnail in the message box to see it full size before you send it.": "Click an image thumbnail in the message box to see it full size before you send it.",
   "Claude is told to use the terms developers actually use in its replies, instead of coined words, everyday-word paraphrases or literal translations. You can turn it off in the LAISORA settings.": "Claude is told to use the terms developers actually use in its replies, instead of coined words, everyday-word paraphrases or literal translations. You can turn it off in the LAISORA settings.",
   "Beta: reply figures draw status lists, before-and-after lists, comparison tables and lists of steps in Claude's replies as figures. It is turned off at first; turn it on in the Chat section of the LAISORA settings.": "Beta: reply figures draw status lists, before-and-after lists, comparison tables and lists of steps in Claude's replies as figures. It is turned off at first; turn it on in the Chat section of the LAISORA settings.",
   "Beta: a button in the Chat section of the LAISORA settings installs LAISORA's reply shape as your Claude Code output style, and removes it.": "Beta: a button in the Chat section of the LAISORA settings installs LAISORA's reply shape as your Claude Code output style, and removes it.",

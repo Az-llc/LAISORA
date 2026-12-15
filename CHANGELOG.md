@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.22.1
+
+- **Enlarge a pasted image before sending.** Click (or press Enter on) an image thumbnail in the
+  message box to see it full size, as images in the conversation already do.
+- Updated the Claude Agent SDK to 0.3.347 (Claude Code 2.1.347).
+
 ## 1.22.0
 
 - **Developer terms in replies.** Claude is told to use the terms developers actually use, instead

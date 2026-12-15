@@ -85,6 +85,7 @@ import { adoptAskMarks, onAskMarksFromElsewhere, receiveAskMarks } from "./ask-m
 import {
   HISTORY_REQUEST_TIMEOUT_MS,
   Tab,
+  attachLightboxHandlers,
   closeLightbox,
   closeTabAction,
   handleSessionImageError,
@@ -2793,6 +2794,7 @@ function attachmentElement(tabId: string, im: PendingAttachmentInfo, position: n
   img.onerror = settleAfterLayout;
   img.src = `data:${im.mediaType};base64,${im.data}`;
   img.alt = l10n.t("Attachment {0}", position);
+  attachLightboxHandlers(img, tabId, { inline: { mediaType: im.mediaType, data: im.data } });
   const rm = document.createElement("button");
   rm.className = "attachment-remove";
   rm.textContent = CLOSE_GLYPH;
