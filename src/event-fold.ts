@@ -3,12 +3,12 @@ import type { ModelFallbackState, ModelInfo, RestoredAgent } from "./protocol";
 import type { ClaudeConversation } from "./claudeHost";
 import type { HostArtifactAccess } from "./artifact-access";
 import type { HydrationJournalEntry } from "./resume-hydration";
-import { applyActivityEvent, type BackgroundActivityState } from "./background-activity";
+import { applyActivityEvent, createBackgroundActivityState, type BackgroundActivityState } from "./background-activity";
 import { attachTimeBucketRequestNumbers, foldTimeBuckets, inProgressStepOfDelegation } from "./time-buckets";
-import { clearCancelledFirstHumanMessage, foldEvidence, type SemanticEvidenceIndex } from "./evidence-index";
+import { clearCancelledFirstHumanMessage, createEvidenceIndex, foldEvidence, type SemanticEvidenceIndex } from "./evidence-index";
 import { windowEvents } from "./event-window";
 import type { ChildTranscriptSpan } from "./spans";
-import { foldGuardrail, isDelegationFoldEvent, pruneRetractedLiveIds, touchedSignalIds, type GuardrailState } from "./guardrail";
+import { createGuardrailState, foldGuardrail, isDelegationFoldEvent, pruneRetractedLiveIds, touchedSignalIds, type GuardrailState } from "./guardrail";
 import {
   AuthStatus,
   EventProvenance,
@@ -22,8 +22,8 @@ import {
   requiresTimestamp,
   UNOBSERVED_TIME,
 } from "./protocol";
-import { foldSessionFacts, type SessionFactsAccumulator } from "./session-facts";
-import { backgroundAgentDispatch, backgroundTaskLaunchedSince, clearCancelledRequestHeadline, markEventLogTrimmed, noteChildUsage, reduceWorkModel, type WorkModelState } from "./work-model";
+import { foldSessionFacts, initialSessionFacts, type SessionFactsAccumulator } from "./session-facts";
+import { backgroundAgentDispatch, backgroundTaskLaunchedSince, clearCancelledRequestHeadline, createWorkModelState, markEventLogTrimmed, noteChildUsage, reduceWorkModel, type WorkModelState } from "./work-model";
 import { configuredEventLimit } from "./claude-settings";
 
 export function trimEventLog(events: NormalizedEvent[], max = configuredEventLimit()): NormalizedEvent[] {
@@ -101,6 +101,27 @@ export interface EventFoldDraft {
   titleRefreshing: boolean;
   resuming: boolean;
   closed: boolean;
+}
+
+export type FreshFoldState = Pick<EventFoldDraft,
+  | "events" | "seq" | "lastEventTimestamp" | "timestampContractViolations" | "carriedGapBoundaries" | "sessionFacts"
+  | "guardrail" | "liveGuardrailSignalIds" | "guardrailLiveSince" | "backgroundActivity" | "workModel" | "evidenceIndex">;
+
+export function freshFoldState(): FreshFoldState {
+  return {
+    events: [],
+    seq: 0,
+    lastEventTimestamp: undefined,
+    timestampContractViolations: 0,
+    carriedGapBoundaries: [],
+    sessionFacts: initialSessionFacts(),
+    guardrail: createGuardrailState(),
+    liveGuardrailSignalIds: new Set<string>(),
+    guardrailLiveSince: undefined,
+    backgroundActivity: createBackgroundActivityState(),
+    workModel: createWorkModelState(),
+    evidenceIndex: createEvidenceIndex(),
+  };
 }
 
 export interface FoldEventResult {
@@ -202,14 +223,23 @@ export function replayJournalEntries(
   return dropped;
 }
 
+export function suggestableSlashCommands(commands: readonly SlashCommandInfo[]): SlashCommandInfo[] {
+  return commands.filter((command) => !isInternalSlashCommand(command));
+}
+
+export function hiddenSlashCommandsLogLine(title: string, commands: readonly SlashCommandInfo[]): string | undefined {
+  const hidden = commands.filter((command) => isInternalSlashCommand(command));
+  if (hidden.length === 0) return undefined;
+  return `[${title}] internal slash commands filtered from suggest: ${hidden.map((command) => command.name).join(", ")}`;
+}
+
 export function foldStatusEvent(
   target: { auth: AuthStatus | null; commands: SlashCommandInfo[]; lastContextTotalTokens: number | null },
   event: NormalizedEventBody
 ): void {
   if (event.kind === "auth_status") target.auth = event.auth;
-  else if (event.kind === "commands_changed") {
-    target.commands = event.commands.filter((command) => !isInternalSlashCommand(command));
-  } else if (event.kind === "context_usage") target.lastContextTotalTokens = event.totalTokens;
+  else if (event.kind === "commands_changed") target.commands = suggestableSlashCommands(event.commands);
+  else if (event.kind === "context_usage") target.lastContextTotalTokens = event.totalTokens;
 }
 
 export function foldEventState(
@@ -239,13 +269,8 @@ export function foldEventState(
     return { draft, normalizedEvent: null, effects };
   }
   if (partial.kind === "commands_changed") {
-    const hidden = partial.commands.filter((command) => isInternalSlashCommand(command));
-    if (hidden.length > 0) {
-      effects.push({
-        type: "log",
-        message: `[${draft.title}] internal slash commands filtered from suggest: ${hidden.map((command) => command.name).join(", ")}`,
-      });
-    }
+    const hiddenLog = hiddenSlashCommandsLogLine(draft.title, partial.commands);
+    if (hiddenLog !== undefined) effects.push({ type: "log", message: hiddenLog });
     foldStatusEvent(draft, partial);
     effects.push({
       type: "post_commands",
@@ -345,8 +370,29 @@ function noteCancelledUserMessages(draft: EventFoldDraft, uuids: readonly string
   }
 }
 
-function guardrailFoldFailed(draft: EventFoldDraft, error: unknown): FoldEffect {
-  return { type: "log", message: `[${draft.title}] Guardrail fold failed: ${String(error)}` };
+function foldGuardrailReader(draft: EventFoldDraft, ev: NormalizedEvent, previousWorkModel: WorkModelState,
+  effects: FoldEffect[]): void {
+  try {
+    const before = draft.guardrail;
+    draft.guardrail = foldGuardrail(draft.guardrail, { type: "event", event: ev });
+    if (isDelegationFoldEvent(ev)) {
+      const workModel = draft.workModel;
+      const timeBuckets = draft.evidenceIndex.timeBuckets;
+      draft.guardrail = foldGuardrail(draft.guardrail, { type: "delegation", event: ev, inProgressStep: () => {
+        const dispatch = ev.kind === "tool_call_finished" && ev.taskNotification !== undefined
+          ? backgroundAgentDispatch(workModel, ev.taskNotification.agentId) : undefined;
+        return dispatch === undefined ? undefined : inProgressStepOfDelegation(timeBuckets, dispatch);
+      } });
+    }
+    const notification = ev.kind === "tool_call_finished" ? ev.taskNotification : undefined;
+    if (ev.provenance?.path === "live" && (notification === undefined ||
+      backgroundTaskLaunchedSince(previousWorkModel, notification.agentId, draft.cliStartedAt))) {
+      for (const id of touchedSignalIds(before, draft.guardrail)) draft.liveGuardrailSignalIds.add(id);
+    }
+    pruneRetractedLiveIds(draft.liveGuardrailSignalIds, before, draft.guardrail);
+  } catch (error) {
+    effects.push({ type: "log", message: `[${draft.title}] Guardrail fold failed: ${String(error)}` });
+  }
 }
 
 function foldReaders(draft: EventFoldDraft, ev: NormalizedEvent, guardrailOnly: boolean,
@@ -358,15 +404,7 @@ function foldReaders(draft: EventFoldDraft, ev: NormalizedEvent, guardrailOnly: 
       const timeBuckets = foldTimeBuckets(draft.evidenceIndex.timeBuckets, ev);
       if (timeBuckets !== draft.evidenceIndex.timeBuckets) draft.evidenceIndex = { ...draft.evidenceIndex, timeBuckets };
     }
-    try {
-      const before = draft.guardrail;
-      draft.guardrail = foldGuardrail(draft.guardrail, { type: "event", event: ev });
-      if (ev.provenance?.path === "live") {
-        for (const id of touchedSignalIds(before, draft.guardrail)) draft.liveGuardrailSignalIds.add(id);
-      }
-    } catch (error) {
-      effects.push(guardrailFoldFailed(draft, error));
-    }
+    foldGuardrailReader(draft, ev, draft.workModel, effects);
     return;
   }
   const previousWorkModel = draft.workModel;
@@ -406,27 +444,7 @@ function foldReaders(draft: EventFoldDraft, ev: NormalizedEvent, guardrailOnly: 
       message: `[${draft.title}] EvidenceIndex fold failed: ${String(error)}`,
     });
   }
-  try {
-    const before = draft.guardrail;
-    draft.guardrail = foldGuardrail(draft.guardrail, { type: "event", event: ev });
-    if (isDelegationFoldEvent(ev)) {
-      const workModel = draft.workModel;
-      const timeBuckets = draft.evidenceIndex.timeBuckets;
-      draft.guardrail = foldGuardrail(draft.guardrail, { type: "delegation", event: ev, inProgressStep: () => {
-        const dispatch = ev.kind === "tool_call_finished" && ev.taskNotification !== undefined
-          ? backgroundAgentDispatch(workModel, ev.taskNotification.agentId) : undefined;
-        return dispatch === undefined ? undefined : inProgressStepOfDelegation(timeBuckets, dispatch);
-      } });
-    }
-    const notification = ev.kind === "tool_call_finished" ? ev.taskNotification : undefined;
-    if (ev.provenance?.path === "live" && (notification === undefined ||
-      backgroundTaskLaunchedSince(previousWorkModel, notification.agentId, draft.cliStartedAt))) {
-      for (const id of touchedSignalIds(before, draft.guardrail)) draft.liveGuardrailSignalIds.add(id);
-    }
-    pruneRetractedLiveIds(draft.liveGuardrailSignalIds, before, draft.guardrail);
-  } catch (error) {
-    effects.push(guardrailFoldFailed(draft, error));
-  }
+  foldGuardrailReader(draft, ev, previousWorkModel, effects);
   if (draft.guardrailLiveSince === undefined && ev.provenance?.path === "live") {
     draft.guardrailLiveSince = ev.timestamp;
   }

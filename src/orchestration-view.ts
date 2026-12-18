@@ -1,10 +1,9 @@
-import { EXECUTORS, isExternalExecutorId, isRunMetadata, USAGE_KEYS, type ExternalExecutorId } from "./orchestration-executors";
+import { EXECUTORS, isExternalExecutorId, isRunMetadata, isUsageEntry, tokenUsage, type ExternalExecutorId } from "./orchestration-executors";
 import type { AgentRunRecord, TokenUsage } from "./orchestration-external";
 import { orchestrationVariants, type ExternalRow, type OrchestrationRow } from "./orchestration-roster";
 import type { ClaudeConversation, ClaudeHostOptions } from "./claudeHost";
 import type { RosterEvidence } from "./roster-evidence";
 import { isExactObjectRecord, isObjectRecord } from "./object-record";
-import { isNonNegativeNumber } from "./number-guards";
 
 export interface OrchestrationView {
   roster: {
@@ -45,8 +44,8 @@ const metadata = isRunMetadata;
 function observed(value: unknown): string | null { return metadata(value) ? value : null; }
 
 function usageView(usage: TokenUsage | undefined): TokenUsage | null {
-  const entries = Object.entries(usage ?? {}).filter(([key, value]) => USAGE_KEYS.includes(key) && isNonNegativeNumber(value));
-  return entries.length > 0 ? Object.fromEntries(entries) : null;
+  const value = tokenUsage(usage);
+  return value ? { ...value } : null;
 }
 
 export function projectOrchestrationView(
@@ -79,7 +78,7 @@ function isoTimestampShape(value: unknown): boolean {
 function nullableMetadata(value: unknown): boolean { return value === null || metadata(value); }
 function usageShape(value: unknown): boolean {
   return value === null || (isObjectRecord(value)
-    && Object.entries(value).length > 0 && Object.entries(value).every(([key, count]) => USAGE_KEYS.includes(key) && isNonNegativeNumber(count)));
+    && Object.entries(value).length > 0 && Object.entries(value).every(isUsageEntry));
 }
 function executor(value: unknown): boolean { return isExternalExecutorId(value); }
 

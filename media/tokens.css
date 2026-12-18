@@ -17,15 +17,8 @@
   --l-card-border: var(--vscode-contrastBorder, color-mix(in srgb, var(--vscode-foreground) 20%, var(--vscode-editor-background)));
   --l-card-radius: 2px;
   --l-disabled-opacity: 0.4;
-  --l-code: 12px;
   /* Full-width glyphs must be exactly two half-width cells; every family here is a single font covering both scripts. */
   --l-code-font: "UDEV Gothic", "UDEV Gothic NF", "HackGen", "HackGen NF", "PlemolJP", "BIZ UDGothic", "MS Gothic", "Sarasa Mono J", "Noto Sans Mono CJK JP", monospace;
-  --l-title: 18px;
-  --l-heading: 14px;
-  --l-body: 13px;
-  --l-note: 11.5px;
-  --l-label: 10px;
-  --l-step-number: 28px;
   --l-row-number: var(--l-label);
   --l-row-title: var(--l-note);
   --l-row-meta: var(--l-label);
@@ -45,6 +38,19 @@
   --l-space-11: 44px;
   --conv-gutter: var(--l-space-11);
 }
+
+/* R-RFM-04: only reply body text follows --reply-font-scale (src/webview/reply-format.ts#installReplyFormat). */
+:root, .assistant-seg, .block.assistant, .block.assistant > :is(.turn-label, .conv-clipped-more, .conv-clipped-error) {
+  --l-code: calc(12px * var(--l-type-scale));
+  --l-title: calc(18px * var(--l-type-scale));
+  --l-heading: calc(14px * var(--l-type-scale));
+  --l-body: calc(13px * var(--l-type-scale));
+  --l-note: calc(11.5px * var(--l-type-scale));
+  --l-label: calc(10px * var(--l-type-scale));
+  --l-step-number: calc(28px * var(--l-type-scale));
+}
+:root, .block.assistant > :is(.turn-label, .conv-clipped-more, .conv-clipped-error) { --l-type-scale: 1; }
+.assistant-seg, .block.assistant { --l-type-scale: var(--reply-font-scale, 1); }
 
 .l-surface {
   color: var(--vscode-foreground);

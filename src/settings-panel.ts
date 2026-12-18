@@ -1,11 +1,11 @@
 import * as vscode from "vscode";
 import * as l10n from "@vscode/l10n";
-import { webviewPageAssets } from "./webview-document";
+import { CHAT_STYLESHEET, htmlAttribute, mediaUri, webviewDocumentHtml, webviewPageAssets } from "./webview-document";
 import { uiLanguage } from "./ui-language";
 import { updateClaudeCodeSettings } from "./claude-settings";
 import { installReplyShape, removeReplyShape } from "./reply-shape-host";
 import { output } from "./host-context";
-import { isSettingsPageToHost, type MigrationNotice, type SettingsRevealTarget, type SettingWriteFailure } from "./protocol";
+import { isSettingsPageToHost, settingsPageTitleText, type MigrationNotice, type SettingsRevealTarget, type SettingWriteFailure } from "./protocol";
 import { exportMigrationFromPage, migrationBusy, onMigrationBusyChange, onMigrationProgress, scanMigrationForPage, startMigrationImport } from "./migration-host";
 import {
   settingsStateMessage,
@@ -28,6 +28,7 @@ import {
   writeWelcomeSetting,
   writeHandoffAutoSetting,
   writeWaitNotifySetting,
+  writeReplyFormatSetting,
   writeCliAutoUpdate,
   writeComposerSendKey,
   writeFileLinkSetting,
@@ -49,7 +50,7 @@ export function openSettingsPanel(context: vscode.ExtensionContext, detect?: Par
     if (reveal) void settingsPanel.webview.postMessage({ type: "revealSetting", target: reveal });
     return;
   }
-  const panel = vscode.window.createWebviewPanel("laisora.settings", l10n.t("LAISORA Settings"), vscode.ViewColumn.One, {
+  const panel = vscode.window.createWebviewPanel("laisora.settings", settingsPageTitleText(), vscode.ViewColumn.One, {
     enableScripts: true,
     localResourceRoots: [
       vscode.Uri.joinPath(context.extensionUri, "dist"),
@@ -62,6 +63,7 @@ export function openSettingsPanel(context: vscode.ExtensionContext, detect?: Par
   panel.webview.html = settingsPageHtml({
     cspSource: panel.webview.cspSource,
     ...webviewPageAssets(context, panel.webview, "settings.js", "settings.css"),
+    chatCssUri: mediaUri(context, panel.webview, CHAT_STYLESHEET),
     lang: uiLanguage(vscode.env.language),
   });
   panel.onDidChangeViewState(() => { if (panel.visible) postSettingsState(); });
@@ -194,6 +196,9 @@ export async function handleSettingsPageMessage(webview: vscode.Webview, raw: un
     case "setWaitNotifySetting":
       writeFailure = await writeWaitNotifySetting(raw.setting, raw.value);
       break;
+    case "setReplyFormatSetting":
+      writeFailure = await writeReplyFormatSetting(raw.setting, raw.value);
+      break;
     case "setOrchestrationSetting":
       writeFailure = await writeOrchestrationSetting(raw.setting, raw.value);
       break;
@@ -227,19 +232,8 @@ export async function handleSettingsPageMessage(webview: vscode.Webview, raw: un
   void webview.postMessage(reply);
 }
 
-export function settingsPageHtml(page: { cspSource: string; nonce: string; scriptUri: string; cssUri: string; lang: "ja" | "en" }): string {
-  return `<!DOCTYPE html>
-<html lang="${page.lang}">
-<head>
-<meta charset="UTF-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${page.cspSource}; script-src 'nonce-${page.nonce}'; img-src data:; form-action 'none'; base-uri 'none';">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<link rel="stylesheet" href="${page.cssUri}">
-<title>LAISORA</title>
-</head>
-<body>
-<main id="settings-root"></main>
-<script nonce="${page.nonce}" src="${page.scriptUri}"></script>
-</body>
-</html>`;
+export function settingsPageHtml(page: { cspSource: string; nonce: string; scriptUri: string; cssUri: string; chatCssUri?: string; lang: "ja" | "en" }): string {
+  const chatCss = page.chatCssUri === undefined ? "" : htmlAttribute("data-chat-css", page.chatCssUri);
+  return webviewDocumentHtml({ ...page, imgSrc: "data:", body: `<main id="settings-root"${chatCss}></main>
+<script nonce="${page.nonce}" src="${page.scriptUri}"></script>` });
 }

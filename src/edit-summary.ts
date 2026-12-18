@@ -140,7 +140,7 @@ export function countFileEdit(toolName: string, toolUseResult: unknown, cwd: str
   const key = editFileKey(result.filePath, cwd);
   if (hunks.length === 0) {
     if (toolName !== "Write" || typeof result.content !== "string") return undefined;
-    const original = typeof result.originalFile === "string" ? result.originalFile : undefined;
+    const original = originalContentOf(result);
     if (original === result.content) return undefined;
     return { file, key, added: lineCount(result.content), removed: created || original === undefined ? 0 : lineCount(original), created };
   }

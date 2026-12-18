@@ -49,6 +49,20 @@ const TODO_MOVE_TITLE_RULE = `move, update changing a top-level item's group, an
 const TODO_TITLE_RULE = `${TODO_REPEAT_RULE} Refused with the reason: a title ${TODO_TITLE_SAME}; a title with ${TODO_STATE_MARKERS}; a title longer than ${TODO_TITLE_MAX} characters. ${TODO_MOVE_TITLE_RULE}`;
 const TODO_TIDY_ADD_FOLD = `tidy add puts a node whose title matches an existing sub-item's (open or done, ${TODO_TITLE_COMPARE}) into that sub-item instead of adding it.`;
 const TODO_ITEM_RULES = `A top-level item is a theme or deliverable worth its own conversation, a child is a task one sitting finishes, a grandchild is a step; items are at most ${TODO_CLAUDE_DEPTH_MAX} levels (${TODO_DEPTH_EXAMPLE}) and finer detail goes into the work memo. Titles state the outcome or action, one per item. ${TODO_TITLE_RULE} Reuse an item that already says the same thing instead of adding another. Set due and priority only when the source states them.`;
+const TODO_NEW_GROUP_WHEN = "only when the request names a case that matches no existing group";
+const TODO_NEAR_GROUP_RULE = "A name close to an existing group is not created, even with new_group.";
+const TODO_TIDY_STEP_TEXT: Record<(typeof TODO_TIDY_KINDS)[number], { readonly step: string; readonly use: string }> = {
+  move: { step: "put the item under parent (null = top level, then group names its case)", use: "file items into their case and parent" },
+  merge: { step: "fold the item into the item into (its sub-items and memo text go there, the item goes to recently deleted)", use: "merge duplicates" },
+  flatten: { step: "fold the only sub-item of the item into it", use: "fold a single-child parent" },
+  foldDone: { step: "set the item done so it folds away", use: "set finished work done" },
+  rename: { step: "rewrite the title as an outcome", use: "rewrite rough titles as outcomes, keeping the original wording" },
+  add: { step: "add sub-items (a breakdown) under the item", use: "break an item down" },
+};
+const TODO_TIDY_USES = (() => {
+  const uses = TODO_TIDY_KINDS.map(kind => `${TODO_TIDY_STEP_TEXT[kind].use} (${kind})`);
+  return `${uses.slice(0, -1).join(", ")} and ${uses[uses.length - 1]}`;
+})();
 const TODO_IMPORT_RULES = "When turning material (a ledger, notes, an image) into items: first check which entries are still open in the source and add only those; build the skeleton first (the container and the themes the source has), and do not invent sub-items the source does not have (leave a leaf and write 分解する in its next section); write the source and how many entries you skipped and why into the parent's work memo. Decisions, questions and facts go into the work memo sections, not into items.";
 
 export interface TodoLinkedItem {
@@ -124,7 +138,7 @@ const memoPlainText = z.string().max(TODO_MEMO_TEXT_MAX, `A work memo section ho
 const memoText = z.union([memoPlainText, z.object({ text: memoPlainText })]);
 const due = z.string().regex(TODO_DUE_PATTERN).describe("Due date, YYYY-MM-DD.");
 const group = z.string().min(1).max(TODO_GROUP_MAX).describe("Name of an existing group (the case); sub-items follow the group of their top-level item.");
-const newGroup = z.literal(true).describe("Create the group named in group because the request names a case that matches no existing group. A name close to an existing group is refused even with this.");
+const newGroup = z.literal(true).describe(`Create the group named in group; set it ${TODO_NEW_GROUP_WHEN}. ${TODO_NEAR_GROUP_RULE}`);
 const position = z.number().int().min(0).optional().describe("0-based position among the new siblings; omitted = last.");
 const start = z.string().regex(TODO_DUE_PATTERN).describe("Start date, YYYY-MM-DD.");
 const priority = z.enum(TODO_PRIORITIES).describe("Priority: p0 = top, p1 high, p2 medium, p3 low.");
@@ -147,7 +161,7 @@ const addNode: z.ZodType = z.strictObject({ title, ...itemFields,
   get children() { return z.array(addNode).min(1).optional().describe("Sub-items of this item, in order."); } });
 const tidyNode: z.ZodType = z.strictObject({ title, get children() { return z.array(tidyNode).min(1).optional(); } });
 const tidyStep = z.strictObject({
-  kind: z.enum(TODO_TIDY_KINDS).describe("move = put the item under parent (null = top level, then group names its case); merge = fold the item into the item into (its sub-items and memo text go there, the item goes to recently deleted); flatten = fold the only sub-item of the item into it; foldDone = set the item done so it folds away; rename = rewrite the title as an outcome; add = add sub-items (a breakdown) under the item."),
+  kind: z.enum(TODO_TIDY_KINDS).describe(`${TODO_TIDY_KINDS.map(kind => `${kind} = ${TODO_TIDY_STEP_TEXT[kind].step}`).join("; ")}.`),
   id,
   parent: id.nullable().optional().describe("move: new parent item id; null = top level."),
   group: group.optional().describe("move to the top level: the existing group to put it in."),
@@ -203,8 +217,8 @@ const TODO_DESCRIPTIONS: Record<TodoToolKind, string> = {
   set_state: `Set a TODO item's state (todo, doing, done). Set done when the work on the item is finished; finished items found while tidying can also be folded away with tidy foldDone. A child that starts makes not-started ancestors doing; when every child is done the parent becomes done, and it reopens when a child reopens unless it was set done directly. ${TODO_ROOT_ONLY}`,
   write_memo: `Rewrite one section of a TODO item's work memo, your own notes for the item (current = where the work stands, next = next steps, decisions = what was decided, open = unresolved points, files = files involved). The previous text goes to the section history. When rewriting more than one section, give them all in one call with sections rather than one call per section. The user's memo on the item is separate and read-only to you. ${TODO_ROOT_ONLY}`,
   delete: `Delete a TODO item together with all its sub-items, only when the user asks for it. They move to the user's recently deleted list, from which the user can restore them, and the user can take the deletion back from the conversation; when the user asks you to bring them back, use revert. ${TODO_ROOT_ONLY}`,
-  group: `Create, rename, delete or reorder a group (a case). Create only when the request names a case that matches no existing group. A deleted group's items move to No group. The colour is the user's. Each change shows in the conversation and the user can take it back. ${TODO_ROOT_ONLY}`,
-  tidy: `Tidy the TODO list now, as one change the user sees in the conversation as a before/after tree and can take back in one step: file items into their case and parent (move), rewrite rough titles as outcomes (rename; the original wording is kept), break an item down (add), merge duplicates (merge), fold a single-child parent (flatten) and set finished work done (foldDone). Use it when list shows tidy signals, especially items waiting in No group. ${TODO_STABLE_RULE} Running the same steps again changes nothing; a move to the parent an item already has, with no position, changes nothing. Sub-items with the same title as one in the item that stays are merged into it. Done items are never merged away; a merged item goes to recently deleted. ${TODO_TITLE_RULE} ${TODO_TIDY_ADD_FOLD} ${TODO_ROOT_ONLY}`,
+  group: `Create, rename, delete or reorder a group (a case). Create ${TODO_NEW_GROUP_WHEN}. A deleted group's items move to No group. The colour is the user's. Each change shows in the conversation and the user can take it back. ${TODO_ROOT_ONLY}`,
+  tidy: `Tidy the TODO list now, as one change the user sees in the conversation as a before/after tree and can take back in one step: ${TODO_TIDY_USES}. Use it when list shows tidy signals, especially items waiting in No group. ${TODO_STABLE_RULE} Running the same steps again changes nothing; a move to the parent an item already has, with no position, changes nothing. Sub-items with the same title as one in the item that stays are merged into it. Done items are never merged away; a merged item goes to recently deleted. ${TODO_TITLE_RULE} ${TODO_TIDY_ADD_FOLD} ${TODO_ROOT_ONLY}`,
   revert: `Take back your own earlier ToDo changes, as the user taking them back would: a whole write by revisions, or one entry of list changes by its change ids. ${TODO_ASKED_REVERT} Taking back a deletion of yours, a tidy merge included, brings the item back from recently deleted with its sub-items, memos, references and conversations. ${TODO_REVERT_REACH} A change a later change has replaced, one already taken back, and a take-back itself are refused with the reason. The take-back is itself your change: it shows on the conversation's ToDo card and in the user's history, and the user can take it back. Pass the generation that came with the revisions or change ids; once the ToDo has been replaced by a migration import, a take-back without it is refused. ${TODO_ROOT_ONLY}`,
 };
 
@@ -235,8 +249,8 @@ const OPERATION_ERRORS: Record<TodoOperationError, string> = {
   "too-deep": `Items are at most ${TODO_CLAUDE_DEPTH_MAX} levels deep (${TODO_DEPTH_EXAMPLE}); put this detail in the work memo of its parent instead.`,
   "duplicate-title": "An item with the same title is already there; update or reuse it instead of adding another.",
   "title-state": `The title carries ${TODO_STATE_MARKERS}; set the state with set_state instead.`,
-  "unknown-group": "No group has that name. Use an existing group, or pass new_group only when the request names a case that matches none.",
-  "near-group": "The name is close to an existing group; use that group. A name this close is not created even with new_group.",
+  "unknown-group": `No group has that name. Use an existing group, or pass new_group ${TODO_NEW_GROUP_WHEN}.`,
+  "near-group": `The name is close to an existing group; use that group. ${TODO_NEAR_GROUP_RULE}`,
   "merge-done": "A done item is never merged away; done items stay and fold in the list.",
   "not-single-child": "flatten applies only to an item with exactly one sub-item.",
   "unstable": `${TODO_STABLE_RULE} Leave it where it is.`,
@@ -514,6 +528,8 @@ function failureReply(failure: TodoOperationFailure, document: TodoDocument | un
   return reply(todoFailureResultText(failure.error, failureText(failure, document), failure.error === "unstable" ? failure.detail?.word : undefined), true);
 }
 
+const existingGroupsText = (names: readonly string[]): string => `Existing groups: ${names.join(", ") || "none"}`;
+
 function failureText(failure: TodoOperationFailure, document: TodoDocument | undefined): string {
   const base = failure.detail?.takeBack ? TODO_TAKE_BACK_REFUSED : OPERATION_ERRORS[failure.error] ?? STORE_ERRORS.io;
   const detail = failure.detail;
@@ -522,7 +538,7 @@ function failureText(failure: TodoOperationFailure, document: TodoDocument | und
     ...(detail?.step !== undefined ? [`Step ${detail.step + 1}:`] : []),
     ...(detail?.title !== undefined ? [`"${detail.title}":`] : []),
     base,
-    ...(failure.error === "unknown-group" && document ? [`Existing groups: ${todoGroupsOf(document).map(entry => entry.name).join(", ") || "none"}.`] : []),
+    ...(failure.error === "unknown-group" && document ? [`${existingGroupsText(todoGroupsOf(document).map(entry => entry.name))}.`] : []),
     ...(detail?.near?.length ? [`Close existing group: ${detail.near.join(", ")}.`] : []),
     ...(detail?.itemId !== undefined && view ? [`Existing item: ${view.path(detail.itemId)} (id ${detail.itemId}).`] : []),
   ];
@@ -696,7 +712,7 @@ export function createTodoMcpServer(sdk: Pick<typeof Sdk, "createSdkMcpServer" |
         const noGroupNames = [todoGroupLabel(), "No group"];
         const names = todoGroupsOf(document).map(entry => entry.name);
         if (typeof input.group === "string" && !names.includes(input.group) && !noGroupNames.includes(input.group)) {
-          return reply(todoFailureResultText("unknown-group", `No group is named "${input.group}". Existing groups: ${names.join(", ") || "none"}; ${todoGroupLabel()} holds items without a group.`), true);
+          return reply(todoFailureResultText("unknown-group", `No group is named "${input.group}". ${existingGroupsText(names)}; ${todoGroupLabel()} holds items without a group.`), true);
         }
         const context = contextView(document, contextOf());
         const aliases = aliasViews(document, view);

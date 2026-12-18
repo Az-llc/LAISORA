@@ -9,6 +9,11 @@ import { recordedModelOf } from "./claude-normalizer";
 import { forkCopiedLineCount, forkLaunchOf, readSubagentMeta, subagentLaunchToolUseId, subagentMetaPathOf } from "./subagent-files";
 export const agentRecipient = (id: string): string => `agent:${id}`;
 
+export function hookEffortLevel(input: Readonly<Record<string, unknown>>): string | undefined {
+  const level = (input.effort as { level?: unknown } | undefined)?.level;
+  return typeof level === "string" ? level : undefined;
+}
+
 interface Dispatch { run: string; dispatchId: string; parent: string; key?: string; effort?: string; model?: string; outcome?: "normal" | "stopped"; evidence?: string; background?: boolean; runtime: boolean; segment: number; terminalSegment?: number; taskId?: string }
 interface Pending { record: AgentRunRecord; parent?: string; stopped: boolean }
 
@@ -67,29 +72,23 @@ export class AgentAttribution {
   result(parent: string, text: string, isError: boolean): Promise<void> {
     return this.serial(async () => {
       const dispatch = this.dispatches.get(parent);
-      if (!dispatch || dispatch.background !== false || !dispatch.runtime || this.consumed.has(`result:${parent}`)) return;
-      dispatch.outcome = isError || HUMAN_REJECTED_TOOL_RESULT_RE.test(text) ? "stopped" : "normal";
-      dispatch.evidence = "parent-tool-result";
-      dispatch.terminalSegment = dispatch.segment;
-      this.consumed.add(`result:${parent}`);
-      await this.confirm(parent);
+      const consumedKey = `result:${parent}`;
+      if (!dispatch || dispatch.background !== false || !dispatch.runtime || this.consumed.has(consumedKey)) return;
+      await this.settleTerminal(parent, dispatch, isError || HUMAN_REJECTED_TOOL_RESULT_RE.test(text) ? "stopped" : "normal", "parent-tool-result", consumedKey);
     });
   }
   notification(parent: string, status: unknown, taskId: string, evidenceId: unknown): Promise<void> {
     return this.serial(async () => {
       const dispatch = this.dispatches.get(parent);
+      const consumedKey = `notification:${taskId}:${String(evidenceId)}`;
       if (!dispatch || typeof taskId !== "string" || !taskId || typeof status !== "string" || !["completed", "failed", "stopped"].includes(status)
         || typeof evidenceId !== "string" || !evidenceId || dispatch.taskId !== undefined && dispatch.taskId !== taskId
-        || this.consumed.has(`notification:${taskId}:${evidenceId}`)
+        || this.consumed.has(consumedKey)
         || this.finished.has(parent) && ![...this.pending.values()].some(pending => pending.parent === parent)) return;
       dispatch.runtime = true;
       dispatch.background = true;
       dispatch.taskId = taskId;
-      dispatch.terminalSegment = dispatch.segment;
-      this.consumed.add(`notification:${taskId}:${evidenceId}`);
-      dispatch.outcome = status === "completed" ? "normal" : "stopped";
-      dispatch.evidence = `task-notification:${status}`;
-      await this.confirm(parent);
+      await this.settleTerminal(parent, dispatch, status === "completed" ? "normal" : "stopped", `task-notification:${status}`, consumedKey);
     });
   }
   stop(record: AgentRunRecord, input: Record<string, unknown>): Promise<void> {
@@ -119,17 +118,24 @@ export class AgentAttribution {
       const agentKey = typeof input.agent_type === "string" ? input.agent_type : dispatch?.key;
       const attributed = attributeSubagent(this.roster(), { agentType: agentKey, transcriptAgentId: record.agent_id, startedAt: Date.parse(record.firstSeenAt) });
       const definition = attributed?.definition ?? this.recorded(agentKey);
-      const effort = (input.effort as { level?: unknown } | undefined)?.level;
+      const effort = hookEffortLevel(input);
       const segment = (this.segments.get(record.agent_id) ?? 0) + 1;
       this.segments.set(record.agent_id, segment);
       const enriched: AgentRunRecord = { ...record, agentKey, role: definition?.role ?? "unknown",
         requestedModel: definition?.model ?? "unknown", requestedEffort: (attributed?.perCallEffort && attributed.definition.effort ? dispatch?.effort : undefined) ?? definition?.effort ?? "unknown",
         model: model ?? dispatch?.model ?? (typeof input.model === "string" ? claudeModelIdLabel(input.model) : record.model ?? "unknown"),
-        effort: typeof effort === "string" ? effort : record.effort ?? "unknown", segment,
+        effort: effort ?? record.effort ?? "unknown", segment,
         runId: segment === 1 ? dispatch?.run ?? randomUUID() : randomUUID(), dispatchId: dispatch?.dispatchId ?? randomUUID(), recipient: agentRecipient(parent ?? record.agent_id) };
       this.pending.set(`${record.agent_id}:${segment}`, { record: enriched, parent, stopped });
       if (parent) await this.confirm(parent);
     });
+  }
+  private async settleTerminal(parent: string, dispatch: Dispatch, outcome: NonNullable<Dispatch["outcome"]>, evidence: string, consumedKey: string): Promise<void> {
+    dispatch.outcome = outcome;
+    dispatch.evidence = evidence;
+    dispatch.terminalSegment = dispatch.segment;
+    this.consumed.add(consumedKey);
+    await this.confirm(parent);
   }
   private async confirm(parent?: string, closing = false): Promise<void> {
     for (const [id, pending] of this.pending) {

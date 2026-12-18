@@ -40,6 +40,8 @@ CHAT shows what Claude says to you, along with approval requests, failures, and 
 
 Each reply has a footer with a copy button and its time, and you can copy your own messages too. At the end of a reply, LAISORA can list the files Claude edited in that turn with the lines added and removed; click a file to compare it before and after the turn, without digging through LOG.
 
+To make replies easier to scan, turn on the reply shape on the **Reply format** page of the LAISORA settings. Claude then writes its reports in a fixed order, starting with the conclusion and what you need to do, and you choose how they look, whether numbers line up in a column, and whether the parts from the evidence down are folded. It is off by default.
+
 The screenshot above shows CHAT with PLAN and YOU beside it. Below is LOG for the same conversation: each of your requests is a numbered group of the tool calls it led to. Only the latest request is open; a folded request still shows its last tool call.
 
 <img src="media/screenshots/execution-log.png" alt="LOG for the same conversation, with each request as a numbered group: the latest is open, and earlier ones are folded to their last tool call" width="734">

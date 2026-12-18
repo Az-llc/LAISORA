@@ -1,10 +1,25 @@
 import { contributes } from "../package.json";
 
 const properties = contributes.configuration.properties;
-type ConfigurationKey = keyof typeof properties extends `laisora.${infer Key}` ? Key : never;
+export type ConfigurationKey = keyof typeof properties extends `laisora.${infer Key}` ? Key : never;
 
 export function configurationDefault<T>(key: ConfigurationKey): T {
   return properties[`laisora.${key}`].default as T;
+}
+
+export const LAISORA_COMMANDS = {
+  open: "laisora.open",
+  openSettings: "laisora.openSettings",
+  pasteText: "laisora.pasteText",
+  todoToggleDrawer: "laisora.todoToggleDrawer",
+} as const;
+
+export function commandKeybinding(command: string): (typeof contributes.keybindings)[number] | undefined {
+  return contributes.keybindings.find(binding => binding.command === command);
+}
+
+export function configurationSchema<K extends ConfigurationKey>(key: K): (typeof properties)[`laisora.${K}`] {
+  return properties[`laisora.${key}`];
 }
 
 export function configurationBound(key: ConfigurationKey, bound: "minimum" | "maximum"): number {

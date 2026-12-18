@@ -12,6 +12,7 @@ import type {
 } from "./evidence-index";
 import { assignmentRefOf, deriveAssignmentProgressStates } from "./evidence-index";
 import { progressSubjectKey } from "./progress-protocol";
+import { agentRunNodeId, assignmentOfDelegation, attemptNodeId, attemptToolUseId } from "./semantic-ids";
 import { subagentModel } from "./protocol";
 import type {
   AttemptRole,
@@ -649,10 +650,10 @@ export function deriveAssignments(
     const taskNodeId =
       rootDel === undefined
         ? defaultStageNodeId
-        : resolveAttemptOwnership(rootDel, tasks, `attempt:${rootDel.toolUseId}`).parentId;
+        : resolveAttemptOwnership(rootDel, tasks, attemptNodeId(rootDel.toolUseId)).parentId;
     out.push({
       assignmentId: `assignment:${del.agentId}:${taskNodeId}:${del.startedAt}`,
-      agentRunId: `agentRun:${del.agentId}`,
+      agentRunId: agentRunNodeId(del.agentId),
       taskNodeId,
       source: "delegation",
       startedAt: del.startedAt,
@@ -678,6 +679,18 @@ function resolveAttemptOwnership(
   }
 
   return { parentId: defaultParentId, ownerState: "undetermined" };
+}
+
+function inProgressTaskKeysAt(transitions: readonly TodoTransition[]): (ts: number) => string[] {
+  const timeline = [...transitions].sort((a, b) => a.at - b.at);
+  return (ts) => {
+    const st = new Map<string, TaskStatus>();
+    for (const t of timeline) {
+      if (t.at > ts) break;
+      st.set(t.taskKey, t.to);
+    }
+    return [...st].filter(([, v]) => v === "in_progress").map(([k]) => k);
+  };
 }
 
 function groupAttemptsByTask(attempts: ExecutionAttemptNode[]): Map<string, ExecutionAttemptNode[]> {
@@ -829,7 +842,7 @@ function createAttemptNode(
 ): ExecutionAttemptNode {
   return {
     ...fields,
-    nodeId: `attempt:${idSuffix}`,
+    nodeId: attemptNodeId(idSuffix),
     kind: "attempt",
     derivation: {
       source: "observed",
@@ -981,17 +994,8 @@ export function deriveAttempts(
     return true;
   });
 
-  const ambiguityEvents = [...evidence.todoTransitions].sort((a, b) => a.at - b.at);
-  const ambiguousAt = (ts: number): boolean => {
-    const st = new Map<string, string>();
-    for (const t of ambiguityEvents) {
-      if (t.at > ts) break;
-      st.set(t.taskKey, t.to);
-    }
-    let inProgress = 0;
-    for (const v of st.values()) if (v === "in_progress") inProgress++;
-    return inProgress >= 2;
-  };
+  const inProgressAt = inProgressTaskKeysAt(evidence.todoTransitions);
+  const ambiguousAt = (ts: number): boolean => inProgressAt(ts).length >= 2;
 
   const nonDelegatedGroups: WorkSegment[][] = [];
   let currentGroup: WorkSegment[] = [];
@@ -1194,17 +1198,15 @@ export function deriveAgentRuns(
 
   for (const del of evidence.delegations) {
     const agent = agentByToolUseId.get(del.toolUseId);
-    const parentAgentRunId =
-      isChildCall(del.parentToolUseId) && delByToolUseId.has(del.parentToolUseId)
-        ? `agentRun:agent:${del.parentToolUseId}`
-        : undefined;
+    const parentDel = isChildCall(del.parentToolUseId) ? delByToolUseId.get(del.parentToolUseId) : undefined;
+    const parentAgentRunId = parentDel === undefined ? undefined : agentRunNodeId(parentDel.agentId);
     const root = rootOf(del.toolUseId);
     const rootDel = delByToolUseId.get(root);
     const parentId =
-      rootDel !== undefined && !isChildCall(rootDel.parentToolUseId) ? `attempt:${root}` : undefined;
+      rootDel !== undefined && !isChildCall(rootDel.parentToolUseId) ? attemptNodeId(root) : undefined;
 
     runs.push({
-      nodeId: `agentRun:${del.agentId}`,
+      nodeId: agentRunNodeId(del.agentId),
       kind: "agentRun",
       parentId,
       parentAgentRunId,
@@ -1341,12 +1343,7 @@ function deriveReviewsEdges(
   {
     const taskTransitions = evidence.todoTransitions.filter((t) => t.taskKey.startsWith("task:"));
     const todoTransitions = evidence.todoTransitions.filter((t) => t.taskKey.startsWith("todo:"));
-    const timeline = taskTransitions.length > 0 ? taskTransitions : todoTransitions;
-    const activeAt = (ts: number): string[] => {
-      const st = new Map<string, TaskStatus>();
-      for (const t of timeline) if (t.at <= ts) st.set(t.taskKey, t.to);
-      return Array.from(st.entries()).filter(([, v]) => v === "in_progress").map(([k]) => k);
-    };
+    const activeAt = inProgressTaskKeysAt(taskTransitions.length > 0 ? taskTransitions : todoTransitions);
 
     interface ActorAcc {
       actorId: string | undefined;
@@ -1380,11 +1377,13 @@ function deriveReviewsEdges(
     }
 
     const actors = Array.from(actorMap.values());
+    const delegationByAgentId = new Map(evidence.delegations.map((d) => [d.agentId, d]));
     for (const r of actors) {
       if (r.writes.length > 0 || r.reads.length === 0) continue;
       if (r.actorId === undefined) continue;
-      const attemptNode = attemptNodes.find(
-        (a) => a.nodeId === `attempt:${r.actorId!.replace(/^agent:/, "")}`
+      const actorDelegation = delegationByAgentId.get(r.actorId);
+      const attemptNode = actorDelegation === undefined ? undefined : attemptNodes.find(
+        (a) => a.nodeId === attemptNodeId(actorDelegation.toolUseId)
       );
       if (!attemptNode) continue;
 
@@ -1494,8 +1493,8 @@ function buildAttemptAccessMap(
   const map = new Map<string, ArtifactAccessRecord[]>();
 
   for (const a of attempts) {
-    if (a.nodeId.startsWith("attempt:")) {
-      const toolUseId = a.nodeId.slice("attempt:".length);
+    const toolUseId = attemptToolUseId(a.nodeId);
+    if (toolUseId !== undefined) {
       const del = delMap.get(toolUseId);
       if (del) {
         const descendantAgentIds = collectDescendantAgentIds(
@@ -1533,6 +1532,55 @@ function buildAttemptAccessMap(
 
 const MAX_EDGES_PER_KIND = 2000;
 
+interface EdgeWindow {
+  nodeId: string;
+  evidence: EvidenceRef[];
+  startedAt: number;
+  endedAt?: number;
+}
+
+const taskEdgeWindow = (t: TaskDefinitionNode): EdgeWindow =>
+  ({ nodeId: t.nodeId, evidence: t.evidence, startedAt: t.executionWindow!.startedAt, endedAt: t.executionWindow!.endedAt });
+
+function observedEdge(kind: "observed_before" | "overlaps", from: string, to: string, evidence: EvidenceRef[]): SemanticEdge {
+  return {
+    edgeId: `${kind}:${from}:${to}`,
+    from,
+    to,
+    kind,
+    assertion: "observed",
+    derivation: { source: "observed", certainty: "confirmed" },
+    evidence,
+  };
+}
+
+function observedBeforeEdges(sorted: readonly EdgeWindow[], settledEnd: (w: EdgeWindow) => number | undefined): SemanticEdge[] {
+  const out: SemanticEdge[] = [];
+  for (let i = 0; i < sorted.length - 1; i++) {
+    const a = sorted[i];
+    const b = sorted[i + 1];
+    const aEnd = settledEnd(a);
+    if (!windowsOverlap(a.startedAt, a.endedAt, b.startedAt, b.endedAt) && aEnd !== undefined && aEnd <= b.startedAt) {
+      out.push(observedEdge("observed_before", a.nodeId, b.nodeId, b.evidence));
+    }
+  }
+  return out;
+}
+
+function overlapsEdges(windows: readonly EdgeWindow[]): SemanticEdge[] {
+  const out: SemanticEdge[] = [];
+  for (let i = 0; i < windows.length; i++) {
+    const a = windows[i];
+    for (let j = i + 1; j < windows.length; j++) {
+      const b = windows[j];
+      if (!windowsOverlap(a.startedAt, a.endedAt, b.startedAt, b.endedAt)) continue;
+      const [from, to] = a.nodeId < b.nodeId ? [a.nodeId, b.nodeId] : [b.nodeId, a.nodeId];
+      out.push(observedEdge("overlaps", from, to, [...a.evidence, ...b.evidence]));
+    }
+  }
+  return out;
+}
+
 function deriveEdges(
   nodes: SemanticNode[],
   evidence: SemanticEvidenceIndex,
@@ -1562,23 +1610,7 @@ function deriveEdges(
   }
 
   for (const group of groupAttemptsByTask(attemptNodes).values()) {
-    for (let i = 0; i < group.length - 1; i++) {
-      const a = group[i];
-      const b = group[i + 1];
-      const aEnd = a.endedAt ?? a.startedAt;
-      const isOverlapping = windowsOverlap(a.startedAt, a.endedAt, b.startedAt, b.endedAt);
-      if (!isOverlapping && aEnd <= b.startedAt) {
-        addEdge({
-          edgeId: `observed_before:${a.nodeId}:${b.nodeId}`,
-          from: a.nodeId,
-          to: b.nodeId,
-          kind: "observed_before",
-          assertion: "observed",
-          derivation: { source: "observed", certainty: "confirmed" },
-          evidence: b.evidence,
-        });
-      }
-    }
+    observedBeforeEdges(group, (a) => a.endedAt ?? a.startedAt).forEach(addEdge);
   }
 
   const tasksByStage = new Map<string, TaskDefinitionNode[]>();
@@ -1591,73 +1623,12 @@ function deriveEdges(
   }
 
   for (const group of tasksByStage.values()) {
-    group.sort((a, b) => {
-      if (a.executionWindow!.startedAt !== b.executionWindow!.startedAt) {
-        return a.executionWindow!.startedAt - b.executionWindow!.startedAt;
-      }
-      return a.nodeId.localeCompare(b.nodeId);
-    });
-
-    for (let i = 0; i < group.length - 1; i++) {
-      const a = group[i];
-      const b = group[i + 1];
-      const aEnd = a.executionWindow!.endedAt;
-      const bStart = b.executionWindow!.startedAt;
-      const isOverlapping = windowsOverlap(a.executionWindow!.startedAt, aEnd, bStart, b.executionWindow!.endedAt);
-      if (!isOverlapping && aEnd !== undefined && aEnd <= bStart) {
-        addEdge({
-          edgeId: `observed_before:${a.nodeId}:${b.nodeId}`,
-          from: a.nodeId,
-          to: b.nodeId,
-          kind: "observed_before",
-          assertion: "observed",
-          derivation: { source: "observed", certainty: "confirmed" },
-          evidence: b.evidence,
-        });
-      }
-    }
+    const windows = group.map(taskEdgeWindow).sort((a, b) => a.startedAt - b.startedAt || a.nodeId.localeCompare(b.nodeId));
+    observedBeforeEdges(windows, (a) => a.endedAt).forEach(addEdge);
   }
 
-  for (let i = 0; i < attemptNodes.length; i++) {
-    const a = attemptNodes[i];
-    for (let j = i + 1; j < attemptNodes.length; j++) {
-      const b = attemptNodes[j];
-      if (windowsOverlap(a.startedAt, a.endedAt, b.startedAt, b.endedAt)) {
-        const from = a.nodeId < b.nodeId ? a.nodeId : b.nodeId;
-        const to = a.nodeId < b.nodeId ? b.nodeId : a.nodeId;
-        addEdge({
-          edgeId: `overlaps:${from}:${to}`,
-          from,
-          to,
-          kind: "overlaps",
-          assertion: "observed",
-          derivation: { source: "observed", certainty: "confirmed" },
-          evidence: [...a.evidence, ...b.evidence],
-        });
-      }
-    }
-  }
-
-  const tasksWithWindow = taskNodes.filter((t) => t.executionWindow !== undefined);
-  for (let i = 0; i < tasksWithWindow.length; i++) {
-    const a = tasksWithWindow[i];
-    for (let j = i + 1; j < tasksWithWindow.length; j++) {
-      const b = tasksWithWindow[j];
-      if (windowsOverlap(a.executionWindow!.startedAt, a.executionWindow!.endedAt, b.executionWindow!.startedAt, b.executionWindow!.endedAt)) {
-        const from = a.nodeId < b.nodeId ? a.nodeId : b.nodeId;
-        const to = a.nodeId < b.nodeId ? b.nodeId : a.nodeId;
-        addEdge({
-          edgeId: `overlaps:${from}:${to}`,
-          from,
-          to,
-          kind: "overlaps",
-          assertion: "observed",
-          derivation: { source: "observed", certainty: "confirmed" },
-          evidence: [...a.evidence, ...b.evidence],
-        });
-      }
-    }
-  }
+  overlapsEdges(attemptNodes).forEach(addEdge);
+  overlapsEdges(taskNodes.filter((t) => t.executionWindow !== undefined).map(taskEdgeWindow)).forEach(addEdge);
 
   const attemptAccessMap = buildAttemptAccessMap(attemptNodes, evidence);
 
@@ -1870,9 +1841,9 @@ export function deriveSemanticModel(
   const assignmentProgressStates = deriveAssignmentProgressStates(evidence);
   const attemptProgressStates: Record<string, string> = {};
   for (const d of evidence.delegations) {
-    const attemptNodeId = `attempt:${d.toolUseId}`;
-    const st = assignmentProgressStates[progressSubjectKey(attemptNodeId)];
-    if (st !== undefined) attemptProgressStates[attemptNodeId] = st;
+    const nodeId = attemptNodeId(d.toolUseId);
+    const st = assignmentProgressStates[progressSubjectKey(nodeId)];
+    if (st !== undefined) attemptProgressStates[nodeId] = st;
   }
 
   const model: SemanticModel = {
@@ -1917,15 +1888,15 @@ function buildProgressL3Input(
   const assignmentRoleByRef: Record<string, string> = {};
   const agentToTaskId = new Map<string, string>();
   const delByToolUseId = new Map(evidence.delegations.map((d) => [d.toolUseId, d]));
-  const assignmentByKey = new Map(assignments.map((a) => [`${a.agentRunId}@${a.startedAt}`, a]));
+  const assignmentOf = assignmentOfDelegation(assignments);
   for (const d of evidence.delegations) {
-    const assignment = assignmentByKey.get(`agentRun:${d.agentId}@${d.startedAt}`);
+    const assignment = assignmentOf(d);
     if (assignment === undefined) continue;
     const ref = assignmentRefOf(d);
     const taskId = assignment.taskNodeId;
     assignmentTaskIdByRef[ref] = taskId;
     const rootDel = rootDelegationOf(d.toolUseId, delByToolUseId);
-    if (rootDel !== undefined) assignmentAttemptNodeIdByRef[ref] = `attempt:${rootDel.toolUseId}`;
+    if (rootDel !== undefined) assignmentAttemptNodeIdByRef[ref] = attemptNodeId(rootDel.toolUseId);
     const role = agentTypeRoleOf(d.agentType);
     if (role !== undefined) assignmentRoleByRef[ref] = role;
     agentToTaskId.set(d.agentId, taskId);

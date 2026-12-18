@@ -5,7 +5,6 @@ import { randomUUID } from "node:crypto";
 import * as l10n from "@vscode/l10n";
 import {
   backgroundActivitySnapshotOf,
-  createBackgroundActivityState,
   emptyBackgroundActivitySnapshot,
   type BackgroundActivitySnapshot,
   type BackgroundActivityState,
@@ -16,7 +15,7 @@ import { isUnusedSession, turnRunning } from "./session-record";
 import { isConvMessageEvent, isConvRenderableEvent } from "./conv-renderable";
 import { welcomeSettings } from "./gateway-host-actions";
 import { releaseConversationHistory } from "./conversation-history";
-import { createEvidenceIndex, type SemanticEvidenceIndex } from "./evidence-index";
+import type { SemanticEvidenceIndex } from "./evidence-index";
 import {
   conversationDrop,
   dropLogLine,
@@ -25,16 +24,17 @@ import {
   foldStatusEvent,
   stampEventMeta,
   foldEventState,
+  freshFoldState,
+  hiddenSlashCommandsLogLine,
   replayJournalEntries,
+  suggestableSlashCommands,
   type EventMeta,
   type FoldEffect,
+  type FreshFoldState,
 } from "./event-fold";
 import { windowEvents } from "./event-window";
 import type { ChildTranscriptSpan } from "./spans";
-import {
-  createGuardrailState,
-  type GuardrailState,
-} from "./guardrail";
+import type { GuardrailState } from "./guardrail";
 import {
   hasHistoryWindow,
   historyWindowFingerprint,
@@ -60,13 +60,13 @@ import {
   WelcomeOpen,
   type HandoffSourceSnapshot,
   type HandoffContextMeasurement,
-  isInternalSlashCommand,
   UNOBSERVED_TIME,
 } from "./protocol";
 import type { ResumeHydration, HydrationJournalEntry, HydrationVerdict } from "./resume-hydration";
-import { initialSessionFacts, type SessionFactsAccumulator } from "./session-facts";
+import type { SessionFactsAccumulator } from "./session-facts";
 import { SessionGuardrail } from "./session-guardrail";
 import { displayTitleFromSummary } from "./session-list";
+import { normalizeTitleValue } from "./session-display-title";
 import { refreshTabTitle, writeHeldChosenTitle } from "./session-list-wiring";
 import {
   SessionSemantic,
@@ -78,10 +78,7 @@ import {
   SessionStore,
   currentScopeMax,
 } from "./store-surfaces";
-import {
-  createWorkModelState,
-  type WorkModelState,
-} from "./work-model";
+import type { WorkModelState } from "./work-model";
 import type { HostArtifactAccess } from "./artifact-access";
 import type { WritesLostShown } from "./session-writes-lost";
 import type { InvalidConfigShown } from "./invalid-config-file";
@@ -115,29 +112,29 @@ export interface StartMeasurement {
 export class Session {
   readonly tabId = randomUUID();
   title: string;
-  events: NormalizedEvent[] = [];
-  workModel: WorkModelState = createWorkModelState();
-  evidenceIndex: SemanticEvidenceIndex = createEvidenceIndex();
+  events!: NormalizedEvent[];
+  workModel!: WorkModelState;
+  evidenceIndex!: SemanticEvidenceIndex;
   restoredAgents: RestoredAgent[] = [];
   childSpans: readonly ChildTranscriptSpan[] = [];
-  guardrail: GuardrailState = createGuardrailState();
+  guardrail!: GuardrailState;
   guardrailLiveSince?: number;
-  liveGuardrailSignalIds = new Set<string>();
+  liveGuardrailSignalIds!: Set<string>;
   readonly guardrailRunner = new SessionGuardrail(this, () => this.semantic.semanticDerivation());
   readonly semantic: SessionSemantic;
   readonly summaryRunner: SessionSummaryWiring;
-  sessionFacts: SessionFactsAccumulator = initialSessionFacts();
+  sessionFacts!: SessionFactsAccumulator;
   liveDelegationAgentIds = new Set<string>();
   liveDelegationRev = 0;
-  backgroundActivity: BackgroundActivityState = createBackgroundActivityState();
-  timestampContractViolations = 0;
+  backgroundActivity!: BackgroundActivityState;
+  timestampContractViolations!: number;
   lastEventTimestamp?: number;
-  carriedGapBoundaries: number[] = [];
+  carriedGapBoundaries!: number[];
   sessionSummary: { text: string; model: string } | null = null;
   summaryRun: AbortController | null = null;
   logicalGeneration = 1;
   ownerState: OwnerState = { kind: "unresolved" };
-  seq = 0;
+  seq!: number;
   generation = 1;
   conversation: ClaudeConversation | null = null;
   restartAfterSignIn: ClaudeConversation | undefined;
@@ -203,6 +200,7 @@ export class Session {
   welcome: WelcomeOpen | undefined;
 
   constructor(private readonly store: SessionStore, index: number) {
+    this.adoptFreshFoldState();
     this.title = l10n.t("Conversation {0}", index);
     this.semantic = new SessionSemantic(this, store);
     this.summaryRunner = new SessionSummaryWiring(this, store);
@@ -227,11 +225,7 @@ export class Session {
     this.generation += 1;
     this.logicalGeneration += 1;
     this.ownerState = { kind: "unresolved" };
-    this.events = [];
-    this.seq = 0;
-    this.lastEventTimestamp = undefined;
-    this.timestampContractViolations = 0;
-    this.carriedGapBoundaries = [];
+    this.adoptFreshFoldState();
     this.lastContextTotalTokens = null;
     this.configuredEffort = undefined;
     this.configuredEffortSnapshot = undefined;
@@ -244,9 +238,6 @@ export class Session {
     this.defaultEffort = undefined;
     this.configuredEffortGeneration += 1;
     this.store.post({ type: "configuredEffortChanged", tabId: this.tabId, effort: null });
-    this.workModel = createWorkModelState();
-    this.evidenceIndex = createEvidenceIndex();
-    this.sessionFacts = initialSessionFacts();
     this.restoredAgents = [];
     this.childSpans = [];
     this.semantic.semanticMemo = null;
@@ -276,12 +267,23 @@ export class Session {
     this.conversationAnchorUuids = [];
     this.conversationHistoryGaps = undefined;
     this.clearLiveDelegations();
-    this.backgroundActivity = createBackgroundActivityState();
     this.semantic.clearSemanticModelPostTimer();
-    this.guardrail = createGuardrailState();
-    this.guardrailLiveSince = undefined;
-    this.liveGuardrailSignalIds.clear();
     this.guardrailRunner.reset();
+  }
+
+  adoptAutoTitle(summary: string, untitledKey: string = this.tabId): void {
+    this.title = displayTitleFromSummary(summary, untitledKey);
+    this.autoTitled = true;
+  }
+
+  adoptChosenTitle(title: string): void {
+    this.adoptAutoTitle(title);
+    const chosen = normalizeTitleValue(title);
+    this.unpersistedChosenTitle = chosen === null ? null : { title: chosen, failedAttempts: 0 };
+  }
+
+  private adoptFreshFoldState(): void {
+    Object.assign(this satisfies FreshFoldState, freshFoldState());
   }
 
   beginResumePreparation(): NonNullable<Session["resumePreparation"]> {
@@ -365,13 +367,9 @@ export class Session {
   }
 
   applyCommandList(cmds: SlashCommandInfo[]): void {
-    const visible = cmds.filter((command) => !isInternalSlashCommand(command));
-    const hidden = cmds.filter((command) => isInternalSlashCommand(command));
-    if (hidden.length > 0) {
-      output.appendLine(
-        `[${this.title}] internal slash commands filtered from suggest: ${hidden.map((command) => command.name).join(", ")}`
-      );
-    }
+    const visible = suggestableSlashCommands(cmds);
+    const hiddenLog = hiddenSlashCommandsLogLine(this.title, cmds);
+    if (hiddenLog !== undefined) output.appendLine(hiddenLog);
     this.commands = visible;
     this.store.post({ type: "commands", tabId: this.tabId, commands: visible });
   }
@@ -452,8 +450,7 @@ export class Session {
     h.journal.push(entry);
     if (verdict !== "accepted") return;
     if (commandsChanged) {
-      const visible = partial.commands.filter((command) => !isInternalSlashCommand(command));
-      this.store.post({ type: "commands", tabId: this.tabId, commands: visible });
+      this.store.post({ type: "commands", tabId: this.tabId, commands: suggestableSlashCommands(partial.commands) });
       return;
     }
     if (guardrailOnly) return;
@@ -708,8 +705,7 @@ export class Session {
     };
     this.resuming = false;
     if (!this.autoTitled && h.liveTitleCandidate) {
-      this.title = displayTitleFromSummary(h.liveTitleCandidate, this.tabId);
-      this.autoTitled = true;
+      this.adoptAutoTitle(h.liveTitleCandidate);
       if (surface) this.store.post({ type: "tabRenamed", tabId: this.tabId, title: this.title });
     }
     if (surface) {

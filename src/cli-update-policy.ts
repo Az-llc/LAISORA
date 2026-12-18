@@ -1,6 +1,6 @@
 import { win32 } from "node:path";
 import { envKeysOf, windowsSystem32 } from "./claude-env";
-import { EXECUTORS, type ExecutorId, type ExternalExecutorId } from "./orchestration-executors";
+import { EXECUTORS, executorInstallPath, type ExecutorId, type ExternalExecutorId } from "./orchestration-executors";
 import { cliVersionNumber, compareSemVer, parseSemVer } from "./semver";
 import { enabledUnlessFalse } from "./setting-enabled";
 
@@ -82,7 +82,7 @@ export function planCliUpdates(moment: CliUpdateMoment, candidates: readonly Cli
 export function isStandaloneExternalInstall(executor: ExternalExecutorId, executablePath: string, localAppData: string | undefined, platform: NodeJS.Platform): boolean {
   if (platform !== "win32" || !localAppData) return false;
   const fold = (value: string) => win32.resolve(value).toLowerCase();
-  return fold(executablePath) === fold(win32.join(localAppData, ...EXECUTORS[executor].localPath!, `${executor}.exe`));
+  return fold(executablePath) === fold(executorInstallPath(executor, localAppData, `${executor}.exe`, win32.join));
 }
 
 export function windowsStandardEnv(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): NodeJS.ProcessEnv {

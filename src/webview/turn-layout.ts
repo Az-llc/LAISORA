@@ -1,6 +1,8 @@
 import { appendRecordPart, joinRecordTexts, prependRecordParts, recordSeparator, type RecordTextPart } from "../commit-boundary";
 
 export const SEG_TAIL_CLASS = "seg-tail";
+export const SEG_COMMITTED_CLASS = "seg-committed";
+export const SEG_CHUNK_CLASS = "seg-chunk";
 
 export type TurnOrder = readonly [generation: number, seq: number];
 

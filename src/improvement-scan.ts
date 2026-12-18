@@ -6,12 +6,12 @@ import path from "node:path";
 import readline from "node:readline";
 import { claudeSettingsFiles } from "./claude-env";
 import {
-  IMPROVEMENT_CANDIDATE_RETRY_WINDOW as CANDIDATE_RETRY_WINDOW, IMPROVEMENT_INDEX_LOCATIONS as INDEX_LOCATIONS, IMPROVEMENT_MIN_CONVERSATIONS, IMPROVEMENT_RETRY_WINDOW as RETRY_WINDOW, IMPROVEMENT_TOOL_FILE,
+  IMPROVEMENT_CANDIDATE_RETRY_WINDOW as CANDIDATE_RETRY_WINDOW, IMPROVEMENT_CAUSE_DEFINITION, IMPROVEMENT_INDEX_LOCATIONS as INDEX_LOCATIONS, IMPROVEMENT_INDEX_SECTIONS as INDEX_SECTIONS, IMPROVEMENT_MIN_CONVERSATIONS, IMPROVEMENT_OWNER_TAIL_MIN_CONVERSATIONS, IMPROVEMENT_RETRY_WINDOW as RETRY_WINDOW, IMPROVEMENT_TOOL_FILE,
   VERDICT_KINDS, isImprovementFirstMessage, lastVerdictsBlock, startsWithImprovementFirstMessage, parseVerdicts, type ImprovementVerdict,
 } from "./improvement-brief";
 import { parseLaisoraInput } from "./laisora-input";
 import { EXIT_CODE_RE, HOOK_DENIAL_EVENT, classifyToolFailure, toolResultText, type ToolFailureKind, type ToolFailureRecord } from "./tool-result-signals";
-import { ASSIGNMENT_RE, FIND_EXEC_ACTIONS, isShellTool, toolDialect } from "./shell-tools";
+import { ASSIGNMENT_RE, FIND_EXEC_ACTIONS, isShellTool, SHELL_CONDITION_WORD_LIST, toolDialect } from "./shell-tools";
 import { escapeRegExp } from "./regexp-escape";
 import { FILE_TARGET_TOOL_SET, isFileChangingTool } from "./file-writing-tools";
 import { agentIdOfTranscriptName, forkCopiedLineCount, forkLaunchOf, readSubagentMetaSync, subagentMetaPathOf, SUBAGENTS_DIR_NAME, withoutForkLaunchAnswer, type ForkLaunch } from "./subagent-files";
@@ -23,6 +23,7 @@ import { setBounded } from "./bounded-memo";
 import { GIT_BASH_DRIVE_RE } from "./path-containment";
 import { errorText } from "./error-text";
 import { QUEUED_COMMAND_TYPE } from "./human-input-vocabulary";
+import { TASK_NOTIFICATION_CLOSE, TASK_NOTIFICATION_OPEN } from "./task-notification-origin";
 
 export const IMPROVEMENT_LINE_MAX_CHARS = 16 * 1024 * 1024;
 const RETRY_SIM = 0.8;
@@ -32,7 +33,6 @@ const INDEX_MASKED_OWNERS = 16;
 const COMPACT_DETAIL_CHARS = 50;
 const INDEX_SLOW = 8;
 const INDEX_CAUSES = 24;
-const OWNER_TAIL_MIN_CONVERSATIONS = 3;
 const CLASS_MEMBER_CAP = 12;
 const SIGNATURE_CHARS = 60;
 const SPLIT_WORDS = 3;
@@ -283,7 +283,7 @@ function splitUncached(cmd: string, tool: string): CommandSegment[] {
   return out;
 }
 
-const KEYWORD_PREFIX_RE = /^(?:(?:do|then|else|elif|elseif|if|while|until|!|time|exec|nohup|function\s+[\w-]+(?:\s*\(\))?)\s+|timeout\s+(?:-\S+\s+)*\S+\s+|[A-Za-z_][\w-]*\s*\(\)\s*|[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\$\([^)]*\)|(?!\$\()[^\s"']*)\s+|&\s*|[({]\s*)+/;
+const KEYWORD_PREFIX_RE = new RegExp(`^(?:(?:${SHELL_CONDITION_WORD_LIST.map(escapeRegExp).join("|")}|time|exec|nohup|function\\s+[\\w-]+(?:\\s*\\(\\))?)\\s+|timeout\\s+(?:-\\S+\\s+)*\\S+\\s+|[A-Za-z_][\\w-]*\\s*\\(\\)\\s*|[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\\$\\([^)]*\\)|(?!\\$\\()[^\\s"']*)\\s+|&\\s*|[({]\\s*)+`);
 const ASSIGN_SUBST_RE = /^[A-Za-z_]\w*=["']?\$\(([\s\S]*)\)["']?$/;
 const PS_ASSIGN_RE = /^\$[\w:]+\s*=\s*([\s\S]+)$/;
 const FIND_EXEC_RE = /^find\b[^]*?\s-exec(?:dir)?\s+(.+?)\s+(?:\{\}\s*)?(?:\\;|';'|"\;"|\+)\s*$/;
@@ -475,6 +475,19 @@ export function printedStatuses(text: string, echoes: readonly StatusEcho[]): { 
 
 export interface Attribution { readonly owner: string; readonly attributed: boolean; readonly heads: readonly string[]; readonly script?: string }
 
+const UNKNOWN_COMMAND_OWNER = "cmd:?";
+const UNKNOWN_COMMAND: Attribution = { owner: UNKNOWN_COMMAND_OWNER, attributed: true, heads: [] };
+const LOOP_SEGMENT_RE = /^(?:for|while|until|foreach)\b/;
+
+function attributionFields(a: Attribution): { owner: string; uncertain?: string; script?: string } {
+  return { owner: a.owner, ...(a.attributed ? {} : { uncertain: chainNote(a.heads) }), ...(a.script ? { script: a.script } : {}) };
+}
+
+function parsedCommand(cmd: string, tool: string): { segs: CommandSegment[]; progs: number[]; keyAt: (i: number) => string; loop: boolean } {
+  const segs = splitCommand(cmd, tool);
+  return { segs, progs: programIndexes(segs, tool), keyAt: (i) => programKey(segmentBody(segs[i].text), true), loop: segs.some((s) => LOOP_SEGMENT_RE.test(s.text)) };
+}
+
 const SCRIPT_TOKEN_RE = /(?:^|[\s(;&|])((?:node|python3?|py|bash|sh|pwsh|powershell|deno|tsx|bun)(?:\.exe)?)(?:\s+-\S+)*\s+["']?([^\s"'<>|;&]*?([\w.-]+)\.(py|mjs|cjs|js|ts|sh|ps1))\b/g;
 const SCRIPT_EXT_RE = /\.(?:py|mjs|cjs|js|ts|sh|ps1|exe)$/i;
 const DIAGNOSTIC_LINE_RE = /^(?:[\w.-]+:\s+)?([\w.-]{2,60}):\s+\S/;
@@ -567,10 +580,8 @@ const OUTPUT_FILTERS = new Set(["grep", "rg", "egrep", "fgrep", "sed", "awk", "c
 const SHELL_PARSE_RE = /^(?:\S*\/)?(?:bash|sh|zsh)(?:\.exe)?: (?:-c: )?line \d+: (?:unexpected EOF|syntax error near unexpected token)/m;
 
 export function attributeFailure(cmd: unknown, tool: string, text: string, fromOutput = false): Attribution {
-  if (typeof cmd !== "string") return { owner: "cmd:?", attributed: true, heads: [] };
-  const segs = splitCommand(cmd, tool);
-  const progs = programIndexes(segs, tool);
-  const keyAt = (i: number): string => programKey(segmentBody(segs[i].text), true);
+  if (typeof cmd !== "string") return UNKNOWN_COMMAND;
+  const { segs, progs, keyAt, loop } = parsedCommand(cmd, tool);
   const heads = progs.map(keyAt);
   const at = (i: number): Attribution => { const script = scriptRef(segs, i); return { owner: `cmd:${keyAt(i)}`, attributed: true, heads, ...(script ? { script } : {}) }; };
   if (SHELL_PARSE_RE.test(text)) return { owner: "cmd:shell parse", attributed: true, heads };
@@ -589,25 +600,21 @@ export function attributeFailure(cmd: unknown, tool: string, text: string, fromO
   const only = (re: RegExp): number | undefined => { const hits = working.filter((i) => re.test(segmentWord(segs[i].text))); return hits.length === 1 ? hits[0] : undefined; };
   const pick = (k: number | undefined): Attribution | undefined => (k === undefined ? undefined : at(k));
   const found = (pythonFailureAt(text) !== undefined ? pick(only(/^(python|python3|py)$/i)) : undefined)
-    ?? (/^Node\.js v\d|\bERR_[A-Z_]{3,}\b|^\s+at .*\(node:|^\[eval\]/m.test(text) ? pick(only(/^node$/i)) : undefined);
+    ?? (NODE_FAILURE_RE.test(text) ? pick(only(/^node$/i)) : undefined);
   if (found) return found;
-  const loop = segs.some((s) => /^(for|while|until|foreach)\b/.test(s.text)) ? "loop>" : "";
-  return { owner: `chain:${loop}${keyAt(working[working.length - 1])}`, attributed: false, heads };
+  return { owner: `chain:${loop ? "loop>" : ""}${keyAt(working[working.length - 1])}`, attributed: false, heads };
 }
 
 const LIGHT_PROGRAMS = new Set([...CONTENT_DUMPERS, "cd", "mkdir", "rm", "cp", "mv", "touch", "ln", "chmod", "date", "pwd", "basename", "dirname", "realpath", "New-Item", "Remove-Item", "Copy-Item", "Move-Item", "Join-Path", "Split-Path", "Resolve-Path"]);
 const WAIT_PROGRAMS = /^(?:sleep|Start-Sleep)$/i;
 
 export function slowOwner(cmd: unknown, tool: string): { owner: string; wait: boolean; uncertain?: string } {
-  if (typeof cmd !== "string") return { owner: "cmd:?", wait: false };
-  const segs = splitCommand(cmd, tool);
-  const progs = programIndexes(segs, tool);
+  if (typeof cmd !== "string") return { owner: UNKNOWN_COMMAND_OWNER, wait: false };
+  const { segs, progs, keyAt, loop } = parsedCommand(cmd, tool);
   const sleeps = progs.filter((i) => WAIT_PROGRAMS.test(segmentWord(segs[i].text)));
   const heavy = progs.filter((i) => !LIGHT_PROGRAMS.has(segmentWord(segs[i].text)) && !sleeps.includes(i));
-  const loop = segs.some((s) => /^(?:until|while|for)\b/.test(s.text));
   const longest = Math.max(0, ...sleeps.map((i) => Number(/(\d+)\s*$/.exec(segmentBody(segs[i].text).replace(/[smh]\s*$/, ""))?.[1] ?? 0)));
   if (sleeps.length && (loop || !heavy.length || longest >= WAIT_SLEEP_MIN_SEC)) return { owner: "wait", wait: true };
-  const keyAt = (i: number): string => programKey(segmentBody(segs[i].text), true);
   if (heavy.length === 1) return { owner: `cmd:${keyAt(heavy[0])}`, wait: false };
   if (!heavy.length) return { owner: `cmd:${progs.length ? keyAt(progs[0]) : programKey(cmd)}`, wait: false };
   const note = chainNote(heavy.map(keyAt));
@@ -695,16 +702,21 @@ const GREP_PREFIX_RE = /^(?:[\w./\\-]+:)?\d+[:-]\s?(?=\S)/;
 const lineCore = (l: string): string => l.trim().replace(ITEM_PREFIX_RE, "").replace(GREP_PREFIX_RE, "").trim();
 const ITEM_PREFIX_RE = /^\[item: [^\]]+\]\s*/;
 const PASS_LINE_RE = /^(?:PASS(?:ED)?\b|✔|✓|√|ok\b|OK\b|\[ok\]|\[PASS\])/;
-const FAIL_LINE_RE = /^(?:FAIL(?:ED)?\b(?![\s:=]*0\b)|not ok\b|[✗✕✖×]\s|(?:[^\s:：]{1,20}[:：]\s*)?NG\b(?![\s:：=]*(?:0\b|none\b|なし)))/;
+const ERR_CODE_SOURCE = String.raw`\bERR_[A-Z][A-Z_]{2,}\b`;
+const NOT_ZERO_COUNT_SOURCE = String.raw`(?![\s:：=]*(?:0\b|none\b|なし))`;
+const ERROR_LEVEL_WORDS_SOURCE = "error|fatal|FATAL|ERROR";
+const FAIL_LINE_RE = new RegExp(String.raw`^(?:FAIL(?:ED)?\b(?![\s:=]*0\b)|not ok\b|[✗✕✖×]\s|(?:[^\s:：]{1,20}[:：]\s*)?NG\b${NOT_ZERO_COUNT_SOURCE})`);
 const ITEM_ID_RE = /^(?:[-*•]\s*)?([A-Za-z][A-Za-z0-9]*(?:[-_][A-Za-z0-9]+)+)\b/;
 const ITEM_LOOKAHEAD = 3;
 const FAIL_WORDS = 3;
 const HINT_MATCH_CHARS = 60;
 const ENV_MANGLED_ARGUMENT = "path argument arrived mangled";
+const ESCAPED_NAME_HINT = "non-ASCII name shown escaped";
 const ESBUILD_ERROR_RE = /^[✘X]\s+\[ERROR\]\s+(.*)$/;
 const FAIL_SUMMARY_RE = /^(?:Tests?|Test Suites|Suites?|test result)\b[^\n]*?\b[1-9]\d* fail(?:ed|ures?|ing)\b/im;
 const DECISIVE_RE = /\b(?:refused|refusing|denied|rejected|not found|No such file|can't|cannot|could not|not recognized|unable to|aborted|blocked|unexpected EOF|syntax error near unexpected token|unknown (?:command|option))\b|拒否|中止|見つから/i;
-const EXCEPTION_RE = /^[\w.]*(?:Error|Exception)\b(?:\s*\[[\w-]+\])?[:\s]|^Error \[?[A-Z_]+\]?:|^(?:error|fatal|FATAL|ERROR)(?:\[[\w-]+\])?:\s|\bERR_[A-Z][A-Z_]{2,}\b/;
+const EXCEPTION_RE = new RegExp(String.raw`^[\w.]*(?:Error|Exception)\b(?:\s*\[[\w-]+\])?[:\s]|^Error \[?[A-Z_]+\]?:|^(?:${ERROR_LEVEL_WORDS_SOURCE})(?:\[[\w-]+\])?:\s|${ERR_CODE_SOURCE}`);
+const NODE_FAILURE_RE = new RegExp(String.raw`^Node\.js v\d|${ERR_CODE_SOURCE}|^\s+at .*\(node:|^\[eval\]`, "m");
 const GENERIC_ERROR_RE = /\b(?:error|fatal|failed|failure|invalid|exception)\b|失敗/i;
 const SUMMARY_LINE_RE = /^(?:RESULT\b|---|===|npm (?:ERR!|error) (?:code|path|command|A complete log|Lifecycle)|Command failed\b|Error: Build failed with\b|Exit code\b|exit(?:ed)?\s*(?:code)?\s*[=:]?\s*\d|.*\b(?:FAIL|failed)\s*[=:]?\s*\d+\s*(?:\/|$)|\s*at\s)/i;
 const SYMBOL_LINE_RE = /^[A-Z][a-z0-9]+[A-Z][A-Za-z0-9]*:\s+\S/;
@@ -772,7 +784,7 @@ export function moduleKind(text: string): string | undefined {
 
 export function pathKindOf(line: string): string | undefined {
   if (!MISSING_PATH_LINE_RE.test(line)) return undefined;
-  if (/\$'\\[0-7]{3}/.test(line)) return "non-ASCII name shown escaped";
+  if (/\$'\\[0-7]{3}/.test(line)) return ESCAPED_NAME_HINT;
   const shaped = PATH_SHAPES.map((re) => re.exec(line)?.[1]).find((x): x is string => !!x);
   if (shaped === undefined) return undefined;
   const p = shaped.replace(/\\+/g, "/");
@@ -784,21 +796,30 @@ export function pathKindOf(line: string): string | undefined {
 
 function withHints(reason: string, text: string, rawLine?: string): string {
   const kind = moduleKind(text);
-  if (kind) return `${reason} [missing: ${kind}]`;
+  if (kind) return `${reason}${hintTag("missing", kind)}`;
   const targets = [norm(reason), norm(reason.replace(/^exit \S+:\s*/, ""))].map((t) => t.slice(0, HINT_MATCH_CHARS));
   const line = rawLine ?? text.split("\n").find((l) => MISSING_PATH_LINE_RE.test(l) && targets.includes(norm(lineCore(l)).slice(0, HINT_MATCH_CHARS)));
   const pathKind = line ? pathKindOf(line) : undefined;
-  return pathKind ? `${reason} [path: ${pathKind}]` : reason;
+  return pathKind ? `${reason}${hintTag("path", pathKind)}` : reason;
 }
 
-const NAMED_ERROR_RE = /\b([A-Z][A-Za-z]*(?:Error|Exception))\b|\b(ERR_[A-Z][A-Z_]{2,})\b|\b([a-z][a-z0-9]*(?:_[a-z0-9]+)*_(?:error|failed|failure))\b/;
+const NAMED_ERROR_RE = new RegExp(String.raw`\b([A-Z][A-Za-z]*(?:Error|Exception))\b|(${ERR_CODE_SOURCE})|\b([a-z][a-z0-9]*(?:_[a-z0-9]+)*_(?:error|failed|failure))\b`);
+const namedErrorClass = (named: RegExpExecArray): string => named[1] ?? named[2] ?? named[3];
 
-function reasonHints(reason: string): { missing?: string; pathHint?: string } {
-  return { missing: /\[missing: ([^\]]+)\]/.exec(reason)?.[1], pathHint: /\[path: ([^\]]+)\]/.exec(reason)?.[1] };
+const REASON_HINTS = ["missing", "path"] as const;
+type ReasonHint = (typeof REASON_HINTS)[number];
+const hintTag = (name: ReasonHint, value: string): string => ` [${name}: ${value}]`;
+const hintValue = (reason: string, name: ReasonHint): string | undefined => new RegExp(String.raw`\[${name}: ([^\]]+)\]`).exec(reason)?.[1];
+const HINT_TAGS_RE = new RegExp(String.raw`\s*\[(?:${REASON_HINTS.join("|")}): [^\]]+\]`, "g");
+
+function reasonHints(reason: string): { missing?: string; pathHint?: string; hint?: string } {
+  const missing = hintValue(reason, "missing");
+  const pathHint = hintValue(reason, "path");
+  return { missing, pathHint, hint: missing ?? pathHint };
 }
 
 export function reasonSignature(reason: string): string | undefined {
-  const { missing, pathHint } = reasonHints(reason);
+  const { hint } = reasonHints(reason);
   const core = lineCore(reason);
   const esbuild = ESBUILD_ERROR_RE.exec(core);
   if (esbuild) return `esbuild: ${esbuild[1].split(/\s+/).filter((w) => /^[A-Za-z]/.test(w)).slice(0, 3).join(" ")}`;
@@ -809,7 +830,7 @@ export function reasonSignature(reason: string): string | undefined {
   const code = CODE_LINE_RE.exec(core)?.[0];
   if (code) return code;
   const named = NAMED_ERROR_RE.exec(reason);
-  if (named) return `${named[1] ?? named[2] ?? named[3]}${missing ? ` ${missing}` : pathHint ? ` ${pathHint}` : ""}`;
+  if (named) return `${namedErrorClass(named)}${hint ? ` ${hint}` : ""}`;
   return DECISIVE_RE.exec(reason)?.[0].toLowerCase();
 }
 
@@ -898,12 +919,12 @@ const ERROR_ID_FIELD_RE = new RegExp(`"(?:type|error|code|errorCode|error_code|s
 const ERROR_ID_TEXT_RE = new RegExp(`(?:^|[\\s\`'"(])(${ERROR_ID_SHAPE}):\\s`, "m");
 
 const TEXT_MARKERS: readonly (readonly [string, RegExp])[] = [
-  ["error-code", /\bERR_[A-Z][A-Z_]{2,}\b/],
-  ["error-line", /^\s*(?:[A-Z]\w*(?:Error|Exception)|Error|error|fatal|FATAL|ERROR)(?:\s*\[[\w-]+\])?:\s/m],
+  ["error-code", new RegExp(ERR_CODE_SOURCE)],
+  ["error-line", new RegExp(String.raw`^\s*(?:[A-Z]\w*(?:Error|Exception)|Error|${ERROR_LEVEL_WORDS_SOURCE})(?:\s*\[[\w-]+\])?:\s`, "m")],
   ["missing", /No such file or directory|can't (?:read|open|access)|cannot (?:open|access|find)|not recognized as|command not found|Cannot find module/],
   ["powershell-error", /FullyQualifiedErrorId\s*:\s*\S+/],
   ["json-failure", /"error"\s*:\s*"[^"]|"(?:status|result|verdict|candidate|outcome|state)"\s*:\s*"(?:fail|failed|failure|error)"/i],
-  ["status-word", /^[\w .#/-]{1,40}:\s*(?:fail(?:ed|ure)?|error|NG)\b(?![\s:：=]*(?:0\b|none\b|なし))/im],
+  ["status-word", new RegExp(String.raw`^[\w .#/-]{1,40}:\s*(?:fail(?:ed|ure)?|error|NG)\b${NOT_ZERO_COUNT_SOURCE}`, "im")],
 ];
 
 function maskedReason(text: string, fallback?: string): string {
@@ -963,8 +984,7 @@ function shellOrMcpSignals(t: string, tool: string, input: unknown): MaskedSigna
     if (RECORD_COMMAND_RE.test(cmd)) return [];
     if (isContentDump(cmd, tool, false)) return diag ? diagSignal(diag) : [];
     const owned = (marker: string, reason: string, evidence = t): MaskedSignal[] => {
-      const a = attributeFailure(cmd, tool, evidence, true);
-      return [{ marker, owner: a.owner, reason, ...(a.attributed ? {} : { uncertain: chainNote(a.heads) }), ...(a.script ? { script: a.script } : {}) }];
+      return [{ marker, reason, ...attributionFields(attributeFailure(cmd, tool, evidence, true)) }];
     };
     const inlineReader = isContentDump(cmd, tool, true);
     const code = lines.map((l) => l.trim()).find(isFailureCode);
@@ -1012,11 +1032,13 @@ function shellOrMcpSignals(t: string, tool: string, input: unknown): MaskedSigna
   return [];
 }
 
+const TASK_NOTIFICATION_BLOCK_RE = new RegExp(`${escapeRegExp(TASK_NOTIFICATION_OPEN)}([\\s\\S]*?)${escapeRegExp(TASK_NOTIFICATION_CLOSE)}`, "g");
+
 export interface TaskNotification { readonly status: string; readonly summary: string; readonly result: string; readonly taskId?: string; readonly toolUseId?: string }
 
 export function taskNotifications(text: string): TaskNotification[] {
   const out: TaskNotification[] = [];
-  for (const m of text.matchAll(/<task-notification>([\s\S]*?)<\/task-notification>/g)) {
+  for (const m of text.matchAll(TASK_NOTIFICATION_BLOCK_RE)) {
     const body = m[1];
     const field = (name: string): string | undefined => new RegExp(`<${name}>([\\s\\S]*?)</${name}>`).exec(body)?.[1]?.trim();
     const taskId = field("task-id");
@@ -1071,8 +1093,8 @@ export function notificationSignal(n: TaskNotification, use: { name: string; inp
     const code = /exit code (\d+)/.exec(n.summary)?.[1];
     if (n.status !== "failed" && (!code || code === "0")) return undefined;
     const tool = use?.name ?? "Bash";
-    const a: Attribution = use ? attributeFailure((use.input as { command?: unknown } | undefined)?.command, tool, n.result) : { owner: "cmd:?", attributed: true, heads: [] };
-    return { tool, marker: "background-exit", owner: a.owner, reason: `background command failed with exit code ${code ?? "?"}`, ...(a.attributed ? {} : { uncertain: chainNote(a.heads) }), ...(a.script ? { script: a.script } : {}) };
+    const a: Attribution = use ? attributeFailure((use.input as { command?: unknown } | undefined)?.command, tool, n.result) : UNKNOWN_COMMAND;
+    return { tool, marker: "background-exit", reason: `background command failed with exit code ${code ?? "?"}`, ...attributionFields(a) };
   }
   return undefined;
 }
@@ -1155,21 +1177,33 @@ export function isImprovementRecord(rec: Record<string, any>): boolean {
 
 interface FileEntry { full: string; session: string; label: string; ref: string; isFork: boolean; forkLaunch?: ForkLaunch; parentAgentId?: string }
 
-async function* jsonLines(file: string, stats: ScanStats, limit = Infinity): AsyncGenerator<{ lineNo: number; rec: Record<string, any> | undefined }> {
+export type JsonLine = { readonly state: "empty" | "oversized" | "unparsable" } | { readonly state: "record"; readonly rec: Record<string, any> };
+
+export function classifyJsonLine(line: string): JsonLine {
+  if (line.length > IMPROVEMENT_LINE_MAX_CHARS) return { state: "oversized" };
+  if (!line.trim()) return { state: "empty" };
+  let rec: unknown;
+  try { rec = JSON.parse(line); } catch { return { state: "unparsable" }; }
+  return rec && typeof rec === "object" ? { state: "record", rec: rec as Record<string, any> } : { state: "unparsable" };
+}
+
+export async function* fileLines(file: string): AsyncGenerator<{ lineNo: number; line: string }> {
   const rl = readline.createInterface({ input: fs.createReadStream(file, { encoding: "utf8" }), crlfDelay: Infinity });
   let lineNo = 0;
   try {
-    for await (const line of rl) {
-      lineNo++;
-      if (lineNo > limit) break;
-      if (!line.trim()) { yield { lineNo, rec: undefined }; continue; }
-      if (line.length > IMPROVEMENT_LINE_MAX_CHARS) { stats.oversizedLines++; yield { lineNo, rec: undefined }; continue; }
-      let rec: Record<string, any> | undefined;
-      try { rec = JSON.parse(line); } catch { stats.unparsable++; }
-      yield { lineNo, rec: rec && typeof rec === "object" ? rec : undefined };
-    }
+    for await (const line of rl) yield { lineNo: ++lineNo, line };
   } finally {
     rl.close();
+  }
+}
+
+async function* jsonLines(file: string, stats: ScanStats, limit = Infinity): AsyncGenerator<{ lineNo: number; rec: Record<string, any> | undefined }> {
+  for await (const { lineNo, line } of fileLines(file)) {
+    if (lineNo > limit) break;
+    const classified = classifyJsonLine(line);
+    if (classified.state === "oversized") stats.oversizedLines++;
+    else if (classified.state === "unparsable") stats.unparsable++;
+    yield { lineNo, rec: classified.state === "record" ? classified.rec : undefined };
   }
 }
 
@@ -1867,7 +1901,7 @@ export async function scanTranscripts(opts: ScanOptions): Promise<ScanResult> {
           continue;
         }
         const notes = notificationText(rec);
-        if (notes.includes("<task-notification>")) {
+        if (notes.includes(TASK_NOTIFICATION_OPEN)) {
           for (const n of taskNotifications(sanitizeText(notes))) {
             const key = notificationKey(n);
             if (seenNotifications.has(key)) continue;
@@ -2286,23 +2320,22 @@ export interface Cause { id: string; readonly family: string; readonly patterns:
 
 const CAUSE_WORDS = 2;
 const CAUSE_PREFIX_WORDS = 3;
-const CROSS_TOOL_PATH_HINTS = new Set([ENV_MANGLED_ARGUMENT, "non-ASCII name shown escaped"]);
+const CROSS_TOOL_PATH_HINTS = new Set([ENV_MANGLED_ARGUMENT, ESCAPED_NAME_HINT]);
 const isEnvironmentCause = (family: string): boolean => CROSS_TOOL_PATH_HINTS.has(family) || /Git Bash path|codec|\bcp\d+\b/.test(family);
 const INLINE_HEAD_RE = /\s-(?:inline|heredoc)$/;
 
 export function causeFamily(reason: string): string | undefined {
   const core = lineCore(reason);
   if (FAIL_LINE_RE.test(core) || ESBUILD_ERROR_RE.test(core) || CODE_LINE_RE.test(core)) return reasonSignature(reason);
-  const { missing, pathHint } = reasonHints(reason);
+  const { pathHint, hint } = reasonHints(reason);
   if (pathHint && CROSS_TOOL_PATH_HINTS.has(pathHint)) return pathHint;
-  const plain = reason.replace(/\s*\[(?:path|missing): [^\]]+\]/g, "");
-  if (/\$'\\[0-9N]/.test(plain)) return "non-ASCII name shown escaped";
+  const plain = reason.replace(HINT_TAGS_RE, "");
+  if (/\$'\\[0-9N]/.test(plain)) return ESCAPED_NAME_HINT;
   if (/\uFFFD/.test(plain)) return /\uFFFD[\s.…]*$/.test(plain) ? "truncated multibyte text" : "garbled characters in output";
   const named = NAMED_ERROR_RE.exec(reason);
   if (named) {
-    const cls = named[1] ?? named[2] ?? named[3];
-    if (missing) return `${cls} ${missing}`;
-    if (pathHint) return `${cls} ${pathHint}`;
+    const cls = namedErrorClass(named);
+    if (hint) return `${cls} ${hint}`;
     const codec = /'(\w+)' codec/.exec(reason)?.[1];
     if (codec) return `${cls} ${codec}`;
     const after = reason.slice(named.index + cls.length).replace(/^[\]\s:,(\[]+/, "").split(/\s+/).filter((w) => /^[A-Za-z]/.test(w)).slice(0, CAUSE_WORDS).join(" ");
@@ -2460,7 +2493,7 @@ function linesOrNone(lines: string[]): string[] {
 function inventoryLines(inv: Inventory): string[] {
   const ages = new Map(inv.files.map((f) => [pathKey(f.path), f]));
   const ageOf = (p: string): FileAge | undefined => ages.get(pathKey(p));
-  const out = ["## Inventory for removal and correction candidates (mechanical facts; a lead is not a finding)", ""];
+  const out = [`## ${INDEX_SECTIONS.inventory} (mechanical facts; a lead is not a finding)`, ""];
   out.push(`- Claude Code versions in the records (version first..last, records): ${inv.versions.map((v) => `${md(v.version)} ${v.first ?? "?"}..${v.last ?? "?"} (${v.records})`).join("; ") || "none"}`);
   out.push(`- Distinct tool names seen as a tool_use name in the scanned records: ${inv.toolNamesSeen}`, "");
   out.push("### Hook registrations in the settings files read (event [matcher] type with its if condition and shell when set, settings file, command or other content, script state; ×n = the same registration n times in that file)", "");
@@ -2513,7 +2546,7 @@ export function renderIndex(r: ScanResult, ctx: IndexContext): string {
   const previousAt = out.length;
   out.push("", `Recovery: "rec m/p" = tool calls until the same command next succeeded (median/p75), "expl" = share of those recoveries with file reading or searching in between, "unrec" = failures not followed by a success of the same command within ${RECOVERY_WINDOW} calls.`, "");
 
-  out.push("## Hooks and gates (every stop, any number of conversations)", "");
+  out.push(`## ${INDEX_SECTIONS.hooks} (every stop, any number of conversations)`, "");
   out.push("Stops whose refusal texts match the same source literal for most of its fixed part (and of theirs) are one gate entry, with each refusal text and its date range under it; a text that stops while another of the same entry continues is a rewording, not a fix. 'prefix-only site' marks a pattern whose text shares only its start with that source line: it is not merged, check the source before treating it as the same gate.", "");
   if (!r.hookGroups.length) out.push(NONE_LINE, "");
   r.hookGroups.forEach((g) => {
@@ -2529,10 +2562,10 @@ export function renderIndex(r: ScanResult, ctx: IndexContext): string {
 
   const minConv = `${IMPROVEMENT_MIN_CONVERSATIONS}+ conversations`;
   const anyCount = (title: string, k: PatternKind): void => { out.push(title, "", ...linesOrNone(byKind(k).map((p) => patternLine(p, true))), ""); };
-  anyCount("## Auto mode classifier denials (each reason, any number of conversations)", "classifier_denial");
-  anyCount("## Permission prompts not granted (each prompt kind, any number of conversations; a permission rule candidate, not a user refusal)", "permission_prompt");
-  anyCount("## Claude Code safety checks (each command, any number of conversations)", "safety_check");
-  out.push(`## MCP tool errors in ${minConv}`, "");
+  anyCount(`## ${INDEX_SECTIONS.classifier} (each reason, any number of conversations)`, "classifier_denial");
+  anyCount(`## ${INDEX_SECTIONS.prompts} (each prompt kind, any number of conversations; a permission rule candidate, not a user refusal)`, "permission_prompt");
+  anyCount(`## ${INDEX_SECTIONS.safety} (each command, any number of conversations)`, "safety_check");
+  out.push(`## ${INDEX_SECTIONS.mcp} in ${minConv}`, "");
   out.push(...linesOrNone(byKind("mcp_tool_error").map((p) => patternLine(p, true))), "");
 
   const causes = r.causes.filter((c) => c.sessions.size >= IMPROVEMENT_MIN_CONVERSATIONS);
@@ -2547,20 +2580,20 @@ export function renderIndex(r: ScanResult, ctx: IndexContext): string {
   const fullyCovered = (ps: readonly ScanPattern[]): boolean => ps.every((p) => causeOf.has(p));
   const failureLine = (p: ScanPattern): string => (fullyCovered([p]) ? `- **${p.id}** \`${md(p.owner)}\` ${md(p.detail.slice(0, COMPACT_DETAIL_CHARS))} — ${p.count} in ${p.sessions.size} conv${coverNote([p])}` : patternLine(p, false) + coverNote([p]));
   const ownerEntry = (o: MaskedOwner): string => (fullyCovered(o.patterns) ? `- **${o.id}** \`${md(o.owner)}\` — ${o.count} results in ${o.sessions.size} conv, ${o.patterns.length} reasons${recoveryNote(o.patterns)}${coverNote(o.patterns)}` : ownerLine(o) + coverNote(o.patterns));
-  out.push(`## Causes in ${minConv} (one cause = an error class with its decisive token, a failing test id, an upper-case code, or a program's diagnostic prefix, rolled up across command failures, masked and one-off results; ranked by conversations)`, "");
+  out.push(`## ${INDEX_SECTIONS.causes} in ${minConv} (one cause = ${IMPROVEMENT_CAUSE_DEFINITION}, rolled up across command failures, masked and one-off results; ranked by conversations)`, "");
   out.push(...linesOrNone(listedCauses.map((c) => causeLine(c, spanOf))));
   const causeTail = causes.slice(INDEX_CAUSES).filter((c) => c.sessions.size >= CAUSE_TAIL_MIN_CONVERSATIONS || isEnvironmentCause(c.family));
-  if (causeTail.length) out.push(`- more causes in ${CAUSE_TAIL_MIN_CONVERSATIONS}+ conversations (and environment causes in 2+; id key results/conversations: spanned ids): ${causeTail.map((c) => `${c.id} ${md(c.family)} ${c.count}/${c.sessions.size}: ${spannedIds(c, spanOf).slice(0, CAUSE_TAIL_SPANS).join(",")}${tailNote(c.id)}`).join("; ")}`);
+  if (causeTail.length) out.push(`- more causes in ${CAUSE_TAIL_MIN_CONVERSATIONS}+ conversations (and environment causes in ${IMPROVEMENT_MIN_CONVERSATIONS}+; id key results/conversations: spanned ids): ${causeTail.map((c) => `${c.id} ${md(c.family)} ${c.count}/${c.sessions.size}: ${spannedIds(c, spanOf).slice(0, CAUSE_TAIL_SPANS).join(",")}${tailNote(c.id)}`).join("; ")}`);
   if (causes.length > listedCauses.length + causeTail.length) out.push(`- ${causes.length - listedCauses.length - causeTail.length} more causes in fewer conversations in patterns.json (causes)`);
   out.push("");
 
-  out.push(`## Command failures (nonzero exit) in ${minConv}`, "");
+  out.push(`## ${INDEX_SECTIONS.commandFailures} (nonzero exit) in ${minConv}`, "");
   out.push(...linesOrNone(byKind("nonzero_exit").map(failureLine)), "");
-  if (byKind("other").length) out.push(`## Other failed results in ${minConv}`, "", ...byKind("other").map(failureLine), "");
+  if (byKind("other").length) out.push(`## ${INDEX_SECTIONS.otherFailures} in ${minConv}`, "", ...byKind("other").map(failureLine), "");
   const builtin = r.patterns.filter((p) => p.kind === "builtin_tool_error");
   const builtinMin = builtin.filter((p) => p.sessions.size >= IMPROVEMENT_MIN_CONVERSATIONS);
   const builtinListed = builtinMin.slice(0, INDEX_BUILTIN);
-  out.push(`## Claude Code built-in tool errors in ${minConv} (the tool's own error result; the agent's misuse or a Claude Code defect)`, "");
+  out.push(`## ${INDEX_SECTIONS.builtin} in ${minConv} (the tool's own error result; the agent's misuse or a Claude Code defect)`, "");
   out.push(...linesOrNone(builtinListed.map((p) => patternLine(p, false))));
   if (builtinMin.length > builtinListed.length) out.push(`- ${builtinMin.length - builtinListed.length} more in ${minConv} in patterns.json`);
   out.push("");
@@ -2568,23 +2601,23 @@ export function renderIndex(r: ScanResult, ctx: IndexContext): string {
   const attributedOwner = (o: MaskedOwner): boolean => !o.owner.startsWith(REASON_FAMILY_PREFIX) && !o.owner.startsWith("tool:mcp__");
   const owners = r.maskedOwners.filter((o) => o.sessions.size >= IMPROVEMENT_MIN_CONVERSATIONS && attributedOwner(o));
   const listedOwners = owners.slice(0, INDEX_MASKED_OWNERS);
-  const tail = owners.slice(INDEX_MASKED_OWNERS).filter((o) => o.sessions.size >= OWNER_TAIL_MIN_CONVERSATIONS || o.patterns.some((p) => REFUSAL_REASON_RE.test(p.detail)));
+  const tail = owners.slice(INDEX_MASKED_OWNERS).filter((o) => o.sessions.size >= IMPROVEMENT_OWNER_TAIL_MIN_CONVERSATIONS || o.patterns.some((p) => REFUSAL_REASON_RE.test(p.detail)));
   const mcpAll = r.maskedOwners.filter((o) => o.owner.startsWith("tool:mcp__"));
   const mcpOwners = mcpAll.filter((o) => o.sessions.size >= IMPROVEMENT_MIN_CONVERSATIONS);
   const unlisted = r.maskedOwners.filter((o) => attributedOwner(o) && !listedOwners.includes(o) && !tail.includes(o));
-  out.push(`## Masked failures and one-off command failures by owner in ${minConv} (masked = result not marked as an error, but the output shows a failure; one-off = a command failure, MCP or other error whose own pattern is in fewer conversations; confirm in the records)`, "");
+  out.push(`## ${INDEX_SECTIONS.owners} in ${minConv} (masked = result not marked as an error, but the output shows a failure; one-off = a command failure, MCP or other error whose own pattern is in fewer conversations; confirm in the records)`, "");
   out.push(`Markers ${[...MASKED_MARKERS_NEEDING_RETRY].join(", ")} count only when the same command (same script path, or the same command text) was run again within ${CANDIDATE_RETRY_WINDOW} calls; the others count on their own (printed-status = the command echoed a nonzero status it captured). Echoed statuses of predicates and read-only commands are ignored, and their missing-file or no-match messages are not markers; their own usage, syntax and environment errors are. Each result counts once per entry. Failures whose command could not be told (unattributed chains, unresolved variables) are not owner lines; they are counted under Causes by reason.`, "");
   out.push(...linesOrNone(listedOwners.map(ownerEntry)));
-  if (tail.length) out.push(`- more owners in ${OWNER_TAIL_MIN_CONVERSATIONS}+ conversations, or 2+ with a refusal or precondition message (open from patterns.json maskedOwners by id): ${tail.map((o) => `${o.id} \`${md(o.owner)}\` ${o.sessions.size}c/${o.count}r${tailNote(o.id)}`).join("; ")}`);
+  if (tail.length) out.push(`- more owners in ${IMPROVEMENT_OWNER_TAIL_MIN_CONVERSATIONS}+ conversations, or ${IMPROVEMENT_MIN_CONVERSATIONS}+ with a refusal or precondition message (open from patterns.json maskedOwners by id): ${tail.map((o) => `${o.id} \`${md(o.owner)}\` ${o.sessions.size}c/${o.count}r${tailNote(o.id)}`).join("; ")}`);
   out.push(`- not listed (fewer conversations; in patterns.json maskedOwners): ${unlisted.reduce((n, o) => n + o.count, 0)} results, ${unlisted.length} owners`);
   out.push("");
 
-  out.push(`## MCP and external tool results that report failure inside an ok result (every owner in ${minConv})`, "");
+  out.push(`## ${INDEX_SECTIONS.okFailures} (every owner in ${minConv})`, "");
   out.push(...linesOrNone(mcpOwners.map(ownerEntry)));
   out.push(`- in fewer conversations (in patterns.json maskedOwners): ${mcpAll.length - mcpOwners.length} owners`, "");
 
   const slowListed = r.slowCalls.filter((p) => p.sessions.size >= IMPROVEMENT_MIN_CONVERSATIONS);
-  out.push(`## Slow or backgrounded shell calls by the slow segment's command in ${minConv} (moved to the background by the timeout, or ${SLOW_CALL_SEC} s or more from call to result; the time includes any auto mode classifier or permission prompt wait; "chain:" lines list every heavy command when the slow one could not be told)`, "");
+  out.push(`## ${INDEX_SECTIONS.slow} by the slow segment's command in ${minConv} (moved to the background by the timeout, or ${SLOW_CALL_SEC} s or more from call to result; the time includes any auto mode classifier or permission prompt wait; "chain:" lines list every heavy command when the slow one could not be told)`, "");
   out.push(...linesOrNone(slowListed.slice(0, INDEX_SLOW).map(slowLine)));
   out.push(`- wait loops and long sleeps (not listed): ${r.waitCalls.count} calls in ${r.waitCalls.conversations} conversations`);
   const slowTail = slowListed.slice(INDEX_SLOW).filter((p) => p.sessions.size >= SLOW_TAIL_MIN_CONVERSATIONS);
@@ -2636,7 +2669,7 @@ function previousNotShown(prev: PreviousVerdicts, listedIds: ReadonlySet<string>
 }
 
 function previousSection(prev: PreviousVerdicts, notShown: ReturnType<typeof previousNotShown>, prevOf: (id: string) => string, inScan: (id: string) => boolean): string[] {
-  const lines = ["", "## Previous verdicts", ""];
+  const lines = ["", `## ${INDEX_SECTIONS.previous}`, ""];
   if (!prev.earlier.length) return [...lines, "- none: no earlier analysis conversation is in the records, so no id carries a previous verdict.", ""];
   const when = (a: EarlierAnalysis): string => `${md(a.conversation)} (${a.at ?? "?"})`;
   for (const a of prev.earlier) {

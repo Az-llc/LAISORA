@@ -12,10 +12,11 @@ import { appendRecordPart, findCommitBoundary, joinRecordTexts, type RecordTextP
 import { redactAbsolutePaths, redactOptional } from "./path-redaction";
 import { planStepKey, planWorkTaskKey, TASK_KEY_PREFIX, TASK_PENDING_KEY_PREFIX, TODO_KEY_PREFIX } from "./plan-steps";
 import { childActivity, childUsageCounts, descendantStopAt, isChildCall, launchedUnder, launcherOwning, resumedRunStop, unfinishedCallEnd, closeRun, runStartOrLaunch, delegationRuns, insertSpan, measureSpans, runElapsedMs, runEnd, unionSpans,
-  moreRuns, type ChildTranscriptSpan, type RecordedRuns, type RunStop, type Span } from "./spans";
+  moreRuns, runsChanged, type ChildTranscriptSpan, type RecordedRuns, type RunStop, type Span } from "./spans";
 import { isObjectRecord } from "./object-record";
 import { addTranscriptGapCount, TRANSCRIPT_GAP_COUNTS, type TranscriptGapCount } from "./transcript-gap-count";
 import { capOldest } from "./evict-oldest";
+import { delegationAgentId } from "./semantic-ids";
 
 export const MAX_PHASES = 256;
 
@@ -1545,7 +1546,7 @@ function addUnknownLauncher(d: Draft, launcher: UnknownLauncher, at: number, cal
   const request = draftRequest(d, requestIndex);
   if (request) request.agentCount++;
   const placement: WorkTool = { requestIndex, toolUseId: launcher.toolUseId, parentToolUseId: null, toolName: "Agent", description: launcher.description,
-    operation: "delegated", startedAt, counted: false, phaseRef, segmentId: segment.segmentId, agentId: `agent:${launcher.toolUseId}`, spawnDepth: 1, ended: true,
+    operation: "delegated", startedAt, counted: false, phaseRef, segmentId: segment.segmentId, agentId: delegationAgentId(launcher.toolUseId), spawnDepth: 1, ended: true,
     launchUnknown: true };
   setPlacement(d, placement);
   return placement;
@@ -1650,7 +1651,7 @@ function handleToolStart(d: Draft, e: ToolStartedSignal): void {
   let agentId: string | undefined;
   let spawnDepth: number | undefined;
   if (operation === "delegated") {
-    agentId = `agent:${e.toolUseId}`;
+    agentId = delegationAgentId(e.toolUseId);
     spawnDepth = owner ? (owner.spawnDepth ?? 1) + 1 : 1;
     if (target) {
       target.totals.agentCount++;
@@ -2063,9 +2064,7 @@ export function childSpansChangeRuns(state: WorkModelState, before: readonly Chi
   const beforeOf = new Map(before.map(span => [span.toolUseId, span]));
   const afterOf = new Map(after.map(span => [span.toolUseId, span]));
   return state.phases.some(phase => phase.agents.some(agent => {
-    const a = agentRuns(agent, beforeOf.get(agent.toolUseId));
-    const b = agentRuns(agent, afterOf.get(agent.toolUseId));
-    return a.runStartedAt !== b.runStartedAt || a.elapsedMs !== b.elapsedMs || JSON.stringify(a.earlierRuns) !== JSON.stringify(b.earlierRuns);
+    return runsChanged(agentRuns(agent, beforeOf.get(agent.toolUseId)), agentRuns(agent, afterOf.get(agent.toolUseId)));
   }));
 }
 

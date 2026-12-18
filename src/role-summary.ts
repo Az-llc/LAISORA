@@ -1,5 +1,5 @@
 import * as l10n from "@vscode/l10n";
-import { conductorModelAtEnd, PLAN_UNPLANNED_ROW_KEY, planConductorRunning, splitByConductorModel, planFrame, planItemRowKey, planLive, planNow, planPlacedStep, planBlockConductorMs, blockTimeProvisional, viewTimePartValues, PLAN_CONDUCTOR_BUCKETS, MAIN_PROCESSING_BUCKETS, ANALYSIS_TIME_PART_KEYS, timePartShown, analysisTimePart, planRowConductorParts, planRowPeriod, planRowProvisional, planRowsAt, planRowTime, UNMEASURED_LABEL, planMemberKey, planMemberSlices, planSamePlace } from "./plan-steps";
+import { conductorModelAtEnd, conductorModelKey, planRowMembers, PLAN_UNPLANNED_ROW_KEY, planConductorRunning, splitByConductorModel, planFrame, planItemRowKey, planLive, planNow, planPlacedStep, planBlockConductorMs, blockTimeProvisional, viewTimePartValues, PLAN_CONDUCTOR_BUCKETS, MAIN_PROCESSING_BUCKETS, ANALYSIS_TIME_PART_KEYS, timePartShown, analysisTimePart, planRowConductorParts, planRowPeriod, planRowProvisional, planRowsAt, planRowTime, UNMEASURED_LABEL, planMemberKey, planMemberSlices, planSamePlace } from "./plan-steps";
 import { attestedExternalRun, type ExternalRunRecord } from "./orchestration-external";
 import { EXECUTORS, isOrchestrationEffort } from "./orchestration-roster";
 import { flattenAgents, launchedInGeneration, unknownLauncherAgents, type PlanContextExternalRun, type PlanContextPlacement, type PlanContextTokens, type PlanRunTokens, type PlanContextWork, type WorkAgentNode, type WorkAgentRunMeasures, type WorkPhaseView } from "./protocol";
@@ -342,7 +342,7 @@ export function deriveRoleSummary(input: {
 
 function externalRunDrafts(runs: readonly ExternalRunRecord[], generationBoundaryAt: number | undefined,
   tools: KeyedLog<AnalysisToolRecord> | undefined, blockOf: (toolUseId: string) => string | null = () => null): RunDraft[] {
-  return runs.filter(run => generationBoundaryAt === undefined || Date.parse(run.startedAt) >= generationBoundaryAt)
+  return runs.filter(run => launchedInGeneration(Date.parse(run.startedAt), generationBoundaryAt))
     .map(run => externalRun(run, tools, run.toolUseId ? blockOf(run.toolUseId) : null));
 }
 
@@ -362,8 +362,7 @@ function summarizeRoleRuns(drafts: RunDraft[], omittedSubagentCount = 0, coverag
     groups.set(d.role, list);
   }
   const roles: RoleView[] = [...groups].map(([role, list]) => {
-    const time = sumOf(list.map((r) => r.durationMs));
-    const tokens = sumOf(list.map((r) => r.tokens));
+    const time = sumRunTime(list);
     const tokenSum = sumRunTokens(list);
     const runs: RoleRunView[] = list.map(({ role: _role, ...r }) => ({
       ...r,
@@ -377,8 +376,8 @@ function summarizeRoleRuns(drafts: RunDraft[], omittedSubagentCount = 0, coverag
       label: role === UNKNOWN_LAUNCHER_ROLE ? l10n.t("Unknown launcher") : role ?? l10n.t("other"),
       count: runs.length,
       totalMs: time.total,
-      totalMsPartial: time.partial || list.some(r => r.durationPartial),
-      totalTokens: tokens.total,
+      totalMsPartial: time.partial,
+      totalTokens: tokenSum.display.total,
       totalTokensPartial: tokenSum.partial,
       tokenDisplay: tokenSum.display,
       running: list.some((r) => r.running),
@@ -416,24 +415,22 @@ function mergeRoleRuns(role: RoleView): RoleView {
     const [first] = list;
     if (list.length === 1) return first;
     const { toolUseId: _toolUseId, kinds: _kinds, parts: _parts, ...shared } = first;
-    const time = sumOf(list.map(run => run.durationMs));
+    const time = sumRunTime(list);
     const kinds = list.every(run => run.kinds !== undefined) ? first.kinds!.map((_, i) => {
       const ms = sumOf(list.map(run => run.kinds![i].ms)).total;
       return { ms, percent: percentOf(ms, time.total) };
     }) : undefined;
-    const tokens = sumOf(list.map(run => run.tokens));
     const measured = list.filter(run => run.tokens !== null);
-    const cacheRead = measured.length > 0 ? sumWhenAll(measured.map(run => run.cacheRead)) : null;
-    const outputTokens = measured.length > 0 ? sumWhenAll(measured.map(run => run.outputTokens)) : null;
+    const display = measured.length > 0 ? sumRunTokens(measured).display : tokenDisplay(null, null, null);
     const starts = list.flatMap(run => run.startedAt === null ? [] : [run.startedAt]);
     return { ...shared, ...(kinds === undefined ? {} : { kinds }), count: list.length,
       blockId: list.every(run => run.blockId === first.blockId) ? first.blockId : null,
       startedAt: starts.length === 0 ? null : Math.min(...starts),
       running: list.some(run => run.running),
       outcome: list.every(run => run.outcome === first.outcome) ? first.outcome : null,
-      durationMs: time.total, durationPartial: time.partial || list.some(run => run.durationPartial),
-      tokens: tokens.total, tokensPartial: tokens.partial || list.some(run => run.tokensPartial),
-      cacheRead, outputTokens, tokenDisplay: tokenDisplay(tokens.total, cacheRead, outputTokens),
+      durationMs: time.total, durationPartial: time.partial,
+      tokens: display.total, tokensPartial: sumRunTokens(list).partial,
+      cacheRead: display.cacheRead, outputTokens: display.outputTokens, tokenDisplay: display,
       timePercent: percentOf(time.total, role.totalMs),
       tokenPercent: percentOf(sumOf(list.map(runTokenWhole)).total, tokenWhole) };
   });
@@ -474,8 +471,7 @@ function analysisRows(view: TimeBucketView | undefined, roles: RoleSummaryView, 
     : (stepKey === undefined ? undefined : byKey.get(planItemRowKey(blockId, stepKey)))
       ?? (frameBlockIds.has(blockId) ? byKey.get(PLAN_UNPLANNED_ROW_KEY) : undefined);
   const memberRow = new Map<string, Row>();
-  for (const row of rows) for (const member of [...row.frame.members.agents, ...row.frame.members.bgTasks, ...row.frame.members.externalRuns,
-    ...(row.frame.members.nested ?? []).flatMap(entry => entry.agent ?? entry.extRun ?? []), ...row.frame.members.unknown ?? []]) memberRow.set(planMemberKey(member), row);
+  for (const row of rows) for (const member of planRowMembers(row.frame.members)) memberRow.set(planMemberKey(member), row);
   const ownerRow = (owner: { toolUseId: string; runSliceKey?: string; blockId?: string; stepKey?: string; start: number }): Row | undefined =>
     memberRow.get(planMemberKey(owner)) ?? rowOf(owner.blockId ?? blockAt(blocks, owner.start)?.blockId, owner.stepKey);
   const routes = frame?.routes ?? [];
@@ -630,6 +626,11 @@ type TokenFields = Pick<RunDraft, "tokens" | "cacheRead" | "outputTokens" | "tok
 const conductorTokens = (mainTokens: PlanTokenTotal | null): TokenFields => ({ tokens: mainTokens ? mainTokens.tokens : null,
   cacheRead: mainTokens?.cacheRead ?? null, outputTokens: mainTokens?.outputTokens ?? (mainTokens ? 0 : null) });
 
+const sumRunTime = (runs: readonly Pick<RunDraft, "durationMs" | "durationPartial">[]): { total: number | null; partial: boolean } => {
+  const time = sumOf(runs.map(run => run.durationMs));
+  return { total: time.total, partial: time.partial || runs.some(run => run.durationPartial) };
+};
+
 function sumRunTokens(runs: readonly TokenFields[]): { display: TokenDisplay; partial: boolean } {
   const total = sumOf(runs.map(run => run.tokens));
   return { display: tokenDisplay(total.total, sumWhenAll(runs.map(run => run.tokens === null ? null : run.cacheRead)),
@@ -769,7 +770,6 @@ export function deriveAnalysisPlans(view: TimeBucketView | undefined, roles: Rol
     const running = rows.some(row => planConductorRunning(row.frame, planRowPeriod(row.frame, now, live)));
     const spans = view?.mainModelSpans;
     const mainIntervals = (view?.intervals ?? []).filter(interval => interval.lane === "main");
-    const keyOf = (model: ConductorModel | null): string => model === null ? "" : JSON.stringify([model.model, model.effort ?? null]);
     const parts = new Map<string, { model: ConductorModel | null; startedAt: number; values: (number | null)[][]; tokens: (PlanTokenTotal | null)[] }>();
     let lastWindow = { start: 0, end: 1 };
     for (const block of frameBlocks) {
@@ -777,10 +777,10 @@ export function deriveAnalysisPlans(view: TimeBucketView | undefined, roles: Rol
       const window = { start: block.start, end: Math.max(block.start + 1, block.end, ...slices.map(slice => slice.end)) };
       lastWindow = window;
       const windowParts = splitByConductorModel(spans, [window]);
-      const keys = windowParts.map(part => keyOf(part.model));
+      const keys = windowParts.map(part => conductorModelKey(part.model));
       const windowWeights = windowParts.map(part => spanTotal(part.intervals));
       const share = <T extends { start: number; end: number }>(amount: number, pieces: T[], weight: (piece: T) => number): number[] => {
-        const byKey = new Map(splitByConductorModel(spans, pieces).map(part => [keyOf(part.model), part.intervals.reduce((sum, piece) => sum + weight(piece), 0)]));
+        const byKey = new Map(splitByConductorModel(spans, pieces).map(part => [conductorModelKey(part.model), part.intervals.reduce((sum, piece) => sum + weight(piece), 0)]));
         const weights = keys.map(key => byKey.get(key) ?? 0);
         const total = weights.reduce((sum, value) => sum + value, 0);
         return total > 0 ? largestRemainder(weights, total, amount) : largestRemainder(windowWeights, window.end - window.start, amount);
@@ -803,7 +803,7 @@ export function deriveAnalysisPlans(view: TimeBucketView | undefined, roles: Rol
         part.tokens.push(tokenValues === null ? null : { tokens: tokenValues[0][index], cacheRead: tokenValues[1][index], outputTokens: tokenValues[2][index] });
       });
     }
-    const current = keyOf(conductorModelAtEnd(spans, [lastWindow]));
+    const current = conductorModelKey(conductorModelAtEnd(spans, [lastWindow]));
     const runs = [...parts].map(([key, part]) => {
       const buckets = PLAN_CONDUCTOR_BUCKETS.map((_, i) => sumOf(part.values.map(values => values[i])));
       const tokens = sumOf(part.tokens.map(value => value?.tokens ?? null));

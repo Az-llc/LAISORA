@@ -43,8 +43,6 @@ import { randomUUID } from "node:crypto";
 import { sendLaisoraInput } from "./conversation-lifecycle";
 import { handoffWorkMemoOf, type HandoffWorkMemo } from "./handoff-envelope";
 import { openSessionById } from "./resume-hydration";
-import { normalizeTitleValue } from "./session-display-title";
-import { displayTitleFromSummary } from "./session-list";
 import { turnRunning, type Session } from "./session";
 import type { ClaudeConversation } from "./claudeHost";
 import { openNewConversationTab, type SessionStore } from "./store-surfaces";
@@ -53,6 +51,8 @@ import { setTodoWorkspaceRoots, todoParentDecisionsContext, type TodoDecisionsGi
 import { changeGeneration, todoChangeView, todoClaudeChanges, todoClaudeRecent, todoRecentClaudeUnits, todoRevertView, todoRevisionChanges, todoRevisionUnitOf } from "./todo-change-view";
 import { describeTodoError, sharedTodoStore, TODO_ENABLED_SETTING, TodoStoreError, type TodoStore } from "./todo-store";
 import { todoFromReplyInstruction, todoItemsAddedInTurn, todoReplyExcerpt, todoReplyText } from "./todo-reply";
+import { TODO_NAME, todoAddReplyLabel, todoContinueLabel, todoEnableSettingLabel, todoStartLabel } from "./todo-labels";
+import { settingsGeneralTitle } from "./settings-labels";
 import { readConversationMessages } from "./session-transcript";
 import { admitIdleSend } from "./steering-envelope";
 import { IMAGE_EXTENSIONS } from "./image-extensions";
@@ -265,9 +265,9 @@ function todoWelcomeItems(): TodoAddNode[] {
   return [{
     title: l10n.t("How to use the ToDo (mark each step done once you've read it)"),
     children: [
-      { title: l10n.t("Ask Claude in a conversation to add things, or press “{0}” under a reply", l10n.t("Add to ToDo")) },
-      { title: l10n.t("“{0}” on an item opens a conversation for it, and “{1}” returns to that conversation", l10n.t("Start"), l10n.t("Continue")) },
-      { title: l10n.t("If you don't need the ToDo, turn off “{0}” in LAISORA settings → {1} → ToDo (laisora.{2})", l10n.t("Enable ToDo"), l10n.t("General"), TODO_ENABLED_SETTING) },
+      { title: l10n.t("Ask Claude in a conversation to add things, or press “{0}” under a reply", todoAddReplyLabel()) },
+      { title: l10n.t("“{0}” on an item opens a conversation for it, and “{1}” returns to that conversation", todoStartLabel(), todoContinueLabel()) },
+      { title: l10n.t("If you don't need the ToDo, turn off “{0}” in LAISORA settings → {1} → {2} (laisora.{3})", todoEnableSettingLabel(), settingsGeneralTitle(), TODO_NAME, TODO_ENABLED_SETTING) },
     ],
   }];
 }
@@ -873,10 +873,7 @@ async function openTodoConversationNow(st: SessionStore, msg: Extract<WebviewToH
   const started = await runClaimedStart(operation => applyHostTodoOperation(read.todoStore, operation, "human"), item.id, TODO_WINDOW_ID, randomUUID(), async () => {
     const session = openNewConversationTab(st, s => {
       s.todoItemId = item.id;
-      s.title = displayTitleFromSummary(item.title, s.tabId);
-      s.autoTitled = true;
-      const chosen = normalizeTitleValue(item.title);
-      s.unpersistedChosenTitle = chosen === null ? null : { title: chosen, failedAttempts: 0 };
+      s.adoptChosenTitle(item.title);
     }, sender);
     if (!session) return false;
     postTodoSnapshot();

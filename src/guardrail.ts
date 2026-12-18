@@ -10,6 +10,7 @@ import type { SteeringSignalSummary } from "./steering-envelope";
 import { conductorStopTarget } from "./tool-intent";
 import { capOldest } from "./evict-oldest";
 import { toNumberOrNaN } from "./number-guards";
+import { agentRunNodeId, delegationAgentId, isDelegationAgentId } from "./semantic-ids";
 
 export const MAX_RECENT_FINISHED = 200;
 export const MAX_SIGNALS = 200;
@@ -38,14 +39,17 @@ export function isUsageLimitResult(text: string): boolean {
 
 export type GuardrailSubjectId = string;
 
-export type GuardrailSignalKind =
-  | "failure_loop"
-  | "unsupported_completion"
-  | "progress_stagnation"
-  | "declared_state_conflict"
-  | "stagnation"
-  | "output_overrun"
-  | "delegation_stopped";
+export const GUARDRAIL_SIGNAL_KINDS = [
+  "failure_loop",
+  "unsupported_completion",
+  "progress_stagnation",
+  "declared_state_conflict",
+  "stagnation",
+  "output_overrun",
+  "delegation_stopped",
+] as const;
+
+export type GuardrailSignalKind = (typeof GUARDRAIL_SIGNAL_KINDS)[number];
 
 export type Pp1DivergenceKind =
   | "unsupported_completion"
@@ -332,7 +336,7 @@ function addEvidenceToolUse(evidence: GuardrailSignal["evidence"], toolUseId: st
 
 function foldEvent(state: GuardrailState, ev: NormalizedEvent): GuardrailState {
   if (ev.kind === "tool_call_started") {
-    const subjectId: GuardrailSubjectId = ev.parentToolUseId ? `agent:${ev.parentToolUseId}` : "root";
+    const subjectId: GuardrailSubjectId = ev.parentToolUseId ? delegationAgentId(ev.parentToolUseId) : "root";
     const sub = getOrCreateSubject(state, subjectId);
     sub.openTools[ev.toolUseId] = {
       toolName: ev.toolName,
@@ -370,8 +374,9 @@ function foldEvent(state: GuardrailState, ev: NormalizedEvent): GuardrailState {
       return state;
     }
     const usageLimit = ev.isError && isUsageLimitResult(ev.resultPreview ?? "");
-    if (usageLimit && state.subjects[`agent:${ev.toolUseId}`]) {
-      discardRecoveredFailures(state, `agent:${ev.toolUseId}`, ev.turnId);
+    const launchedSubject = delegationAgentId(ev.toolUseId);
+    if (usageLimit && state.subjects[launchedSubject]) {
+      discardRecoveredFailures(state, launchedSubject, ev.turnId);
     }
     if (isHumanRejectedToolResult(ev) || usageLimit) {
       return state;
@@ -844,9 +849,8 @@ function foldDelegation(state: GuardrailState, event: NormalizedEvent, stepOf: (
 export function attributeSignalTaskId(state: GuardrailState, signal: GuardrailSignal): string | undefined {
   let attributedTaskId = signal.taskId;
   if (signal.kind === "failure_loop") {
-    if (signal.subjectId.startsWith("agent:")) {
-      const parentToolUseId = signal.subjectId.slice("agent:".length);
-      const agentRunId = `agentRun:agent:${parentToolUseId}`;
+    if (isDelegationAgentId(signal.subjectId)) {
+      const agentRunId = agentRunNodeId(signal.subjectId);
       const activeAssignments = (state.assignments ?? []).filter(
         (a) =>
           a.agentRunId === agentRunId &&
@@ -941,6 +945,22 @@ export function decideActions(
   return decisions;
 }
 
+export function steeringSignalSummary(s: GuardrailSignal, taskId: string | undefined): SteeringSignalSummary {
+  const safeTaskId = taskId !== undefined ? redactAbsolutePaths(taskId) : undefined;
+  return {
+    signalId: s.signalId,
+    kind: s.kind,
+    target: s.target,
+    subjectId: redactAbsolutePaths(s.subjectId),
+    ...(safeTaskId !== undefined && safeTaskId !== "" ? { taskId: safeTaskId } : {}),
+    count: s.count,
+    confidence: s.confidence,
+    firstAt: s.firstAt,
+    lastAt: s.lastAt,
+    ...(s.evidence.lostMs !== undefined ? { lostMs: s.evidence.lostMs } : {}),
+  };
+}
+
 export interface PlanReportBatchOutput {
   send: SteeringSignalSummary[];
   pending: string[];
@@ -982,21 +1002,7 @@ export function planReportBatch(
   for (const id of sendIds) {
     const s = signalMap.get(id);
     if (!s) continue;
-    const attributedTaskId = attributeSignalTaskId(state, s);
-    const safeSubjectId = redactAbsolutePaths(s.subjectId);
-    const safeTaskId = attributedTaskId !== undefined ? redactAbsolutePaths(attributedTaskId) : undefined;
-    send.push({
-      signalId: s.signalId,
-      kind: s.kind,
-      target: s.target,
-      subjectId: safeSubjectId,
-      ...(safeTaskId !== undefined && safeTaskId !== "" ? { taskId: safeTaskId } : {}),
-      count: s.count,
-      confidence: s.confidence,
-      firstAt: s.firstAt,
-      lastAt: s.lastAt,
-      ...(s.evidence.lostMs !== undefined ? { lostMs: s.evidence.lostMs } : {}),
-    });
+    send.push(steeringSignalSummary(s, attributeSignalTaskId(state, s)));
   }
 
   return {
@@ -1044,14 +1050,8 @@ export function settleReportSend(
   } else if ("kind" in outcome && typeof outcome.kind === "string") {
     outcomeKind = outcome.kind;
     reason = outcome.reason;
-  } else if ("ok" in outcome && outcome.ok === true) {
-    outcomeKind = "sent";
-  } else if ("transient" in outcome && typeof outcome.transient === "boolean") {
-    outcomeKind = outcome.transient ? "transient" : "permanent";
-    reason = (outcome as { reason?: string }).reason;
   } else {
-    outcomeKind = "permanent";
-    reason = (outcome as { reason?: string }).reason;
+    ({ kind: outcomeKind, reason } = classifyReportSendOutcome(outcome as { ok: boolean; transient?: boolean; reason?: string }));
   }
   if (!REPORT_SEND_OUTCOME_KINDS.has(outcomeKind)) {
     throw new Error(`unknown report send outcome: ${String(outcomeKind)}`);

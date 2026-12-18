@@ -22,6 +22,8 @@ import { element, labelledElement, menuTrigger } from "./element";
 import { clampToViewport } from "./clamp";
 import { closeOnOutsideClick, popupToggle } from "./popup";
 import { setReplyFiguresEnabled } from "./reply-figures";
+import { setReplyFormat } from "./reply-format";
+import { DEFAULT_REPLY_FORMAT } from "../reply-format-settings";
 import { refreshFind } from "./find-bar";
 
 const INPUT_PLACEHOLDER_SHIFT_ENTER = l10n.t("Type a message (Shift+Enter to send / Enter for a new line)");
@@ -48,7 +50,7 @@ export function applyUserSettings(msg: Extract<HostToWebview, { type: "userSetti
   }
   document.body.classList.toggle(REMOTE_CONTROL_CARD_HIDDEN_CLASS, msg.remoteControlCard === false);
   setImprovementMenuShown(msg.improvementMenu !== false);
-  if (setReplyFiguresEnabled(msg.replyFiguresEnabled === true)) refreshFind();
+  if (setReplyFormat(msg.replyFormat ?? DEFAULT_REPLY_FORMAT, setReplyFiguresEnabled(msg.replyFiguresEnabled === true))) refreshFind();
   const nextEditSummary = msg.editSummaryEnabled === true;
   if (nextEditSummary === editSummary) return;
   editSummary = nextEditSummary;
@@ -381,19 +383,31 @@ export function sourcedEffortLabel(level: string, source: "configured" | "defaul
   return source === "configured" ? l10n.t("{0} (configured)", level) : l10n.t("{0} (default)", level);
 }
 
-function renderEffortRow(row: HTMLElement, level: string | null, source?: "configured" | "default"): void {
+export interface EffortSelection {
+  level: string | null | undefined;
+  source: "auth" | "requested" | "configured" | "default" | "applied";
+}
+
+export function effortSelection(t: Tab | null): EffortSelection {
+  if (t?.auth?.effort !== undefined) return { level: t.auth.effort, source: "auth" };
+  if (t?.effortOverride) return { level: t.effortOverride, source: "requested" };
+  if (t?.configEffort) return { level: t.configEffort, source: "configured" };
+  if (t?.defaultEffort) return { level: t.defaultEffort, source: "default" };
+  return { level: t?.appliedEffort, source: "applied" };
+}
+
+function renderEffortRow(row: HTMLElement, { level, source }: EffortSelection): void {
   row.textContent = "";
   const name = document.createElement("span");
   name.className = "effort-name";
-  const shown = level === null ? "-" : source !== undefined ? sourcedEffortLabel(level, source) : level;
+  const shown = !level ? "-" : source === "configured" || source === "default" ? sourcedEffortLabel(level, source) : level;
   name.textContent = l10n.t("Effort ({0})", shown);
   const idx = level ? CLAUDE_EFFORTS.indexOf(level as (typeof CLAUDE_EFFORTS)[number]) + 1 : 0;
   row.append(name, buildEffortDots(idx));
 }
 
 function currentEffort(t: Tab | null): string | null {
-  if (t?.auth?.effort !== undefined) return t.auth.effort;
-  return t?.effortOverride ?? t?.configEffort ?? t?.defaultEffort ?? t?.appliedEffort ?? null;
+  return effortSelection(t).level ?? null;
 }
 
 function setEffortLevel(level: string): void {
@@ -511,10 +525,7 @@ export function renderAuthPicker(): void {
 
   const effortRow = menuItem("effort:row", "effort-item");
   effortRow.dataset.effortRow = "1";
-  renderEffortRow(effortRow, currentEffort(t),
-    t?.auth?.effort !== undefined || t?.effortOverride ? undefined
-      : t?.configEffort !== undefined ? "configured"
-        : t?.defaultEffort !== undefined ? "default" : undefined);
+  renderEffortRow(effortRow, effortSelection(t));
   effortRow.onclick = () => stepEffort(1);
   effortSection.appendChild(effortRow);
 

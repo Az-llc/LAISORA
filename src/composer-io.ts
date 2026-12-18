@@ -1,5 +1,6 @@
-import { decideOpenMode, systemAppExtensions } from "./file-link-open-mode";
-import { isJapaneseLanguage } from "./ui-language";
+import { decideOpenMode } from "./file-link-open-mode";
+import { uiLanguageLocale } from "./ui-language";
+import { exportedUserName } from "./display-name";
 import * as vscode from "vscode";
 import * as l10n from "@vscode/l10n";
 import { createHash } from "node:crypto";
@@ -24,7 +25,8 @@ import {
   type FileLinkTarget,
 } from "./file-link-target";
 import { artifactServer, output, setArtifactServer } from "./host-context";
-import { configuredDisplayName } from "./claude-settings";
+import { configuredDisplayName, getLaisoraConfiguration } from "./claude-settings";
+import { configuredSystemAppExtensions, fileLinkOpenSettingsOf } from "./file-link-settings";
 import { confirmModal } from "./confirm-modal";
 import { base64LengthOfBytes, imageAttachRejectionText, imageSizeRejection, type ImageAttachRejection } from "./image-limits";
 import {
@@ -46,7 +48,6 @@ import { accountErrorText, type AccountAuthSource } from "./account-error";
 import { fileRowMatchesQuery } from "./file-query";
 import { composerFileReference, insideCwdReference } from "./composer-file-reference";
 import { HOST_FILE_LINK_PLATFORM } from "./host-platform";
-import { enabledUnlessFalse } from "./setting-enabled";
 
 function fileLinkRefusedText(): string {
   return l10n.t("LAISORA: This file link cannot be opened.");
@@ -152,8 +153,8 @@ function heldEventsForExport(events: readonly NormalizedEvent[]): NormalizedEven
 }
 
 async function buildExportMarkdown(s: Session): Promise<string> {
-  const dateLocale = isJapaneseLanguage(vscode.env.language) ? "ja-JP" : "en-US";
-  const userHeading = `## ${(configuredDisplayName() || "User").replace(/[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]/g, "\\$&")}`;
+  const dateLocale = uiLanguageLocale(vscode.env.language);
+  const userHeading = `## ${exportedUserName(configuredDisplayName()).replace(/[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]/g, "\\$&")}`;
   const lines: string[] = [`# ${s.title}`, "", l10n.t("- Exported: {0}", new Date().toLocaleString(dateLocale)), `- cwd: ${s.cwd}`];
   if (s.handoffSource !== undefined) {
     const source = s.handoffSource.title !== undefined && s.handoffSource.title.length > 0
@@ -451,17 +452,14 @@ async function resolveConversationFileLink(
       lexicalPathIsInsideForEarlyRejectOnly(pathCompareKey(root), pathCompareKey(candidate))
     );
   if (preflightRoot === undefined) {
-    const config = vscode.workspace.getConfiguration("laisora");
-    if (config.get<boolean>("fileLinks.allowOutsideWorkspace")! !== true) return outsideBoundary;
+    const settings = fileLinkOpenSettingsOf(getLaisoraConfiguration());
+    if (!settings.allowOutsideWorkspace) return outsideBoundary;
     if (isNetworkOrDevicePath(candidate) || linkChainReachesNetworkOrDevice(candidate, 0)) return cannotOpen;
     const realOutside = realPathOrNearestSync(candidate);
     if (realOutside === null || isNetworkOrDevicePath(realOutside)) return cannotOpen;
     const outsideRoots = !roots.some((root) => pathIsInside(root.real, realOutside));
     return statResolvedFileLink(realOutside, parsed, outsideRoots
-      ? {
-          confirm: enabledUnlessFalse(config.get<boolean>("fileLinks.confirmOutsideWorkspace")),
-          readOnly: enabledUnlessFalse(config.get<boolean>("fileLinks.openOutsideReadOnly")),
-        }
+      ? { confirm: settings.confirmOutsideWorkspace, readOnly: settings.openOutsideReadOnly }
       : null, !outsideRoots);
   }
   if (hasSymlinkBelowRoot(preflightRoot, candidate) !== false) return cannotOpen;
@@ -525,11 +523,7 @@ async function openResolvedFile(
   { realCandidate, parsed, info, outside, inside }: ResolvedFileLink,
   fromEditorPanel: boolean
 ): Promise<void> {
-  const extensions = systemAppExtensions(
-    vscode.workspace.getConfiguration("laisora").get<unknown>("fileLinks.openWithSystemApp"),
-    () => output.appendLine(l10n.t("R-CNV-20: Invalid or blocked extensions in the default app setting were ignored."))
-  );
-  const mode = decideOpenMode(realCandidate, { isDirectory: info.isDirectory(), inside, systemAppExtensions: extensions });
+  const mode = decideOpenMode(realCandidate, { isDirectory: info.isDirectory(), inside, systemAppExtensions: configuredSystemAppExtensions() });
   if (mode === "refuse") {
     void vscode.window.showWarningMessage(fileNotFoundText());
     return;
@@ -576,7 +570,7 @@ async function openResolvedFile(
   }
   if (outside !== null) return;
   if (!fromEditorPanel) return;
-  if (!enabledUnlessFalse(vscode.workspace.getConfiguration("laisora").get<boolean>("fileLinks.revealInExplorer"))) return;
+  if (!fileLinkOpenSettingsOf(getLaisoraConfiguration()).revealInExplorer) return;
 
   try {
     await vscode.commands.executeCommand("revealInExplorer", uri);

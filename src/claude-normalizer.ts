@@ -1,4 +1,4 @@
-import { localCommandOutput, nextTaskNotificationFields, taskNotificationDisplayFields, toolResultPreview } from "./transcript-display";
+import { localCommandOutput, nextTaskNotificationFields, taskNotificationDisplayFields } from "./transcript-display";
 import { createHash, randomUUID } from "node:crypto";
 import * as l10n from "@vscode/l10n";
 import type { Hash } from "node:crypto";
@@ -16,7 +16,7 @@ import { captureToolIntentInput } from "./tool-intent";
 import { assistantUsageFromRaw, isSyntheticModel, summarizeToolInput } from "./protocol";
 import { isOrchestrationEffort } from "./orchestration-executors";
 import type { HostArtifactAccess } from "./artifact-access";
-import { explicitSubagentModel, extractResumeSignals, extractStage0ToolFields, isResumeSignalToolName, readDelegationInput } from "./tool-observation";
+import { explicitSubagentModel, extractResumeSignals, extractStage0ToolFields, isResumeSignalToolName, noteObservedResumeSignals, readDelegationInput, toolCallFinishedBody, toolResultText } from "./tool-observation";
 import { redactAbsolutePaths, redactOptional } from "./path-redaction";
 import { toolInputPreview } from "./tool-input-preview";
 import { countFileEdit, singleToolUseResult } from "./edit-summary";
@@ -1073,14 +1073,7 @@ export class ClaudeLiveNormalizer {
               block !== null &&
               block.type === "tool_result"
             ) {
-              const text = Array.isArray(block.content)
-                ? block.content
-                    .filter((c: any) => c && typeof c === "object" && c.type === "text")
-                    .map((c: any) => c.text)
-                    .join("\n")
-                : typeof block.content === "string"
-                  ? block.content
-                  : "";
+              const text = toolResultText(block.content);
               const toolUseId = typeof block.tool_use_id === "string" ? block.tool_use_id : "";
               const tool = this.rawToolUses.get(toolUseId);
               const resumeSignalToolName = this.resumeSignalToolNames.get(toolUseId);
@@ -1094,27 +1087,8 @@ export class ClaudeLiveNormalizer {
                 : undefined;
               const resumeSignals = extractedResumeSignals
                 ?? (this.mcpTaskByToolUseId.has(toolUseId) ? { backgroundTaskId: this.mcpTaskByToolUseId.get(toolUseId)! } : undefined);
-              if (resumeSignals?.asyncLaunchedAgentId) {
-                this.observedAsyncAgentIds.add(resumeSignals.asyncLaunchedAgentId);
-              }
-              if (resumeSignals?.resumedAgentId) {
-                this.observedAsyncAgentIds.add(resumeSignals.resumedAgentId);
-              }
-              if (resumeSignals?.backgroundTaskId) {
-                this.observedBackgroundTaskIds.add(resumeSignals.backgroundTaskId);
-              }
-              if (resultTurnId) this.emit(
-                {
-                  kind: "tool_call_finished",
-                  turnId: resultTurnId,
-                  toolUseId,
-                  isError: block.is_error === true,
-                  resultPreview: toolResultPreview(block.content),
-                  ...(resumeSignals ?? {}),
-                  ...(fileEdit ? { fileEdit } : {}),
-                },
-                defaultMeta
-              );
+              noteObservedResumeSignals(resumeSignals, this.observedAsyncAgentIds, this.observedBackgroundTaskIds);
+              if (resultTurnId) this.emit(toolCallFinishedBody(resultTurnId, toolUseId, block, resumeSignals, fileEdit), defaultMeta);
             }
           }
         }

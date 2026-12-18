@@ -6,6 +6,7 @@ import {
   clipConversationMessage,
   clipConversationText,
   conversationCursorThroughAnyUuid,
+  conversationHistoryRegisteredLogLine,
   conversationMessageByUuid,
   hasConversationHistory,
   nextConversationChunk,
@@ -125,6 +126,77 @@ function stripHistoryChunkImages(items: NormalizedEvent[]): NormalizedEvent[] {
   });
 }
 
+function resolveHistoryCursor(
+  scopeKey: string,
+  msg: { cursor?: string; anchor?: { generation: number; seq: number } },
+  resolvedAnchor?: { cursor?: string }
+): string | undefined {
+  if (msg.cursor !== undefined) return msg.cursor;
+  if (msg.anchor !== undefined) return (resolvedAnchor ?? cursorForAnchor(scopeKey, msg.anchor)).cursor;
+  throw new HistoryWindowError("invalid-request");
+}
+
+function fitHistoryChunkResponse<R>(
+  scopeKey: string,
+  cursor: string | undefined,
+  buildResponse: (page: HistoryChunkPagePayload) => R,
+  logPrefix: string
+): R {
+  if (cursor === undefined) {
+    return buildResponse({
+      items: [],
+      hasMore: false,
+      coverage: { returnedCount: 0, remainingOlderCount: 0, oldestReached: true, snapExtendedBy: 0 },
+    });
+  }
+  const fits = (response: R) =>
+    Buffer.byteLength(JSON.stringify(response), "utf8") <= HISTORY_CHUNK_RESPONSE_BYTES;
+  let previousStart = -1;
+  for (const minItems of HISTORY_CHUNK_MIN_ITEMS_LADDER) {
+    const page = nextHistoryChunk({ scopeKey, cursor, minItems });
+    if (page.coverage.remainingOlderCount === previousStart) continue;
+    previousStart = page.coverage.remainingOlderCount;
+    const candidate = buildResponse({ ...page, items: stripHistoryChunkImages(page.items) });
+    if (fits(candidate)) return candidate;
+  }
+  const page = nextHistoryChunk({ scopeKey, cursor, minItems: 1 });
+  const partialResponse = (drop: number, items?: NormalizedEvent[]) => {
+    const first = page.items[drop];
+    const handle = cursorForAnchor(scopeKey, { generation: first.generation, seq: first.seq });
+    return buildResponse({
+      items: items ?? stripHistoryChunkImages(page.items.slice(drop)),
+      nextCursor: handle.cursor,
+      hasMore: handle.hasMore,
+      coverage: {
+        returnedCount: page.items.length - drop,
+        remainingOlderCount: page.coverage.remainingOlderCount + drop,
+        oldestReached: !handle.hasMore,
+        snapExtendedBy: 0,
+      },
+    });
+  };
+  let lo = 1;
+  let hi = page.items.length - 1;
+  let best = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (fits(partialResponse(mid))) {
+      best = mid;
+      hi = mid - 1;
+    } else {
+      lo = mid + 1;
+    }
+  }
+  if (best !== -1) return partialResponse(best);
+  const drop = page.items.length - 1;
+  const overhead = Buffer.byteLength(JSON.stringify(partialResponse(drop, [])), "utf8");
+  const only = stripHistoryChunkImages([page.items[drop]])[0];
+  output.appendLine(
+    `${logPrefix}: 単一イベントが予算超過のため本文を切って送出（この turn ${page.items.length}件）`
+  );
+  return partialResponse(drop, [fitEventForTransport(only, HISTORY_CHUNK_RESPONSE_BYTES - overhead)]);
+}
+
 function conversationHistoryGapFields(
   session: Session
 ): { malformedLineCount?: number; droppedWithoutUuidCount?: number } {
@@ -182,10 +254,7 @@ async function loadConversationScope(
     malformedLineCount: read.malformedLineCount,
     droppedWithoutUuidCount: read.droppedWithoutUuidCount,
   };
-  output.appendLine(
-    `[${session.title}] 会話履歴を登録: ${read.messages.length}件 ` +
-      `malformed=${read.malformedLineCount} uuid欠落=${read.droppedWithoutUuidCount}`
-  );
+  output.appendLine(conversationHistoryRegisteredLogLine(session.title, read));
   return undefined;
 }
 
@@ -206,92 +275,12 @@ export async function handleHistoryMessage(
         break;
       }
       try {
-        let cursor: string | undefined;
-        if (msg.cursor !== undefined) cursor = msg.cursor;
-        else if (msg.anchor !== undefined) cursor = cursorForAnchor(scopeKey, msg.anchor).cursor;
-        else throw new HistoryWindowError("invalid-request");
-        const buildResponse = (page: HistoryChunkPagePayload) => ({
-          type: "historyChunkResult" as const,
-          tabId: session.tabId,
-          requestId: msg.requestId,
-          generation,
-          page,
-        });
-        let chunkResponse =
-          cursor === undefined
-            ? buildResponse({
-                items: [],
-                hasMore: false,
-                coverage: {
-                  returnedCount: 0,
-                  remainingOlderCount: 0,
-                  oldestReached: true,
-                  snapExtendedBy: 0,
-                },
-              })
-            : undefined;
-        if (cursor !== undefined) {
-          let previousStart = -1;
-          for (const minItems of HISTORY_CHUNK_MIN_ITEMS_LADDER) {
-            const page = nextHistoryChunk({ scopeKey, cursor, minItems });
-            if (page.coverage.remainingOlderCount === previousStart) continue;
-            previousStart = page.coverage.remainingOlderCount;
-            const candidate = buildResponse({ ...page, items: stripHistoryChunkImages(page.items) });
-            if (Buffer.byteLength(JSON.stringify(candidate), "utf8") <= HISTORY_CHUNK_RESPONSE_BYTES) {
-              chunkResponse = candidate;
-              break;
-            }
-          }
-        }
-        if (chunkResponse === undefined && cursor !== undefined) {
-          const page = nextHistoryChunk({ scopeKey, cursor, minItems: 1 });
-          const partialResponse = (drop: number, items?: NormalizedEvent[]) => {
-            const first = page.items[drop];
-            const handle = cursorForAnchor(scopeKey, {
-              generation: first.generation,
-              seq: first.seq,
-            });
-            return buildResponse({
-              items: items ?? stripHistoryChunkImages(page.items.slice(drop)),
-              nextCursor: handle.cursor,
-              hasMore: handle.hasMore,
-              coverage: {
-                returnedCount: page.items.length - drop,
-                remainingOlderCount: page.coverage.remainingOlderCount + drop,
-                oldestReached: !handle.hasMore,
-                snapExtendedBy: 0,
-              },
-            });
-          };
-          const fits = (drop: number) =>
-            Buffer.byteLength(JSON.stringify(partialResponse(drop)), "utf8") <=
-            HISTORY_CHUNK_RESPONSE_BYTES;
-          let lo = 1;
-          let hi = page.items.length - 1;
-          let best = -1;
-          while (lo <= hi) {
-            const mid = (lo + hi) >> 1;
-            if (fits(mid)) {
-              best = mid;
-              hi = mid - 1;
-            } else {
-              lo = mid + 1;
-            }
-          }
-          if (best !== -1) chunkResponse = partialResponse(best);
-          else {
-            const drop = page.items.length - 1;
-            const overhead = Buffer.byteLength(JSON.stringify(partialResponse(drop, [])), "utf8");
-            const only = stripHistoryChunkImages([page.items[drop]])[0];
-            chunkResponse = partialResponse(drop, [
-              fitEventForTransport(only, HISTORY_CHUNK_RESPONSE_BYTES - overhead),
-            ]);
-            output.appendLine(
-              `[${session.title}] 履歴chunk: 単一イベントが予算超過のため本文を切って送出（この turn ${page.items.length}件）`
-            );
-          }
-        }
-        if (chunkResponse === undefined) throw new Error("history chunk response not built");
+        const chunkResponse = fitHistoryChunkResponse(
+          scopeKey,
+          resolveHistoryCursor(scopeKey, msg),
+          (page) => ({ type: "historyChunkResult" as const, tabId: session.tabId, requestId: msg.requestId, generation, page }),
+          `[${session.title}] 履歴chunk`
+        );
         if (!requestStillValid()) {
           await postChunkError(st, sender, "historyChunkError", session, msg.requestId, generation, "stale-request");
           break;
@@ -448,13 +437,11 @@ export async function handleHistoryMessage(
         break;
       }
       try {
-        let anchorCursor: string | undefined;
-        let anchorResolved = false;
+        let resolvedAnchor: { cursor?: string } | undefined;
         let needsTranscriptScope = !hasHistoryWindow(scopeKey);
         if (!needsTranscriptScope && msg.anchor !== undefined) {
           try {
-            anchorCursor = cursorForAnchor(scopeKey, msg.anchor).cursor;
-            anchorResolved = true;
+            resolvedAnchor = cursorForAnchor(scopeKey, msg.anchor);
           } catch (error) {
             if (!(error instanceof HistoryWindowError) || error.reason !== "unknown-anchor") throw error;
             needsTranscriptScope = true;
@@ -560,92 +547,12 @@ export async function handleHistoryMessage(
           registerHistoryWindow(scopeKey, scopeEvents, currentScopeMax());
         }
 
-        let cursor: string | undefined;
-        if (msg.cursor !== undefined) cursor = msg.cursor;
-        else if (msg.anchor !== undefined) {
-          cursor = anchorResolved ? anchorCursor : cursorForAnchor(scopeKey, msg.anchor).cursor;
-        }
-        else throw new HistoryWindowError("invalid-request");
-
-        const buildResponse = (page: HistoryChunkPagePayload) => ({
-          type: "worklogTranscriptResult" as const,
-          tabId: session.tabId,
-          requestId: msg.requestId,
-          generation,
-          page,
-        });
-        let transcriptResponse =
-          cursor === undefined
-            ? buildResponse({
-                items: [],
-                hasMore: false,
-                coverage: { returnedCount: 0, remainingOlderCount: 0, oldestReached: true, snapExtendedBy: 0 },
-              })
-            : undefined;
-        const getTranscriptChunk = (k: string, c: string, m: number) =>
-          nextHistoryChunk({ scopeKey: k, cursor: c, minItems: m });
-        if (cursor !== undefined) {
-          let previousStart = -1;
-          for (const minItems of HISTORY_CHUNK_MIN_ITEMS_LADDER) {
-            const page = getTranscriptChunk(scopeKey, cursor, minItems);
-            if (page.coverage.remainingOlderCount === previousStart) continue;
-            previousStart = page.coverage.remainingOlderCount;
-            const candidate = buildResponse({ ...page, items: stripHistoryChunkImages(page.items) });
-            if (Buffer.byteLength(JSON.stringify(candidate), "utf8") <= (HISTORY_CHUNK_RESPONSE_BYTES | 0)) {
-              transcriptResponse = candidate;
-              break;
-            }
-          }
-        }
-        if (transcriptResponse === undefined && cursor !== undefined) {
-          const page = getTranscriptChunk(scopeKey, cursor, 1);
-          const partialResponse = (drop: number, items?: NormalizedEvent[]) => {
-            const first = page.items[drop];
-            const handle = cursorForAnchor(scopeKey, {
-              generation: first.generation,
-              seq: first.seq,
-            });
-            return buildResponse({
-              items: items ?? stripHistoryChunkImages(page.items.slice(drop)),
-              nextCursor: handle.cursor,
-              hasMore: Boolean(handle.hasMore),
-              coverage: {
-                returnedCount: page.items.length - drop,
-                remainingOlderCount: page.coverage.remainingOlderCount + drop,
-                oldestReached: !handle.hasMore,
-                snapExtendedBy: 0,
-              },
-            });
-          };
-          const fitsChunk = (drop: number) =>
-            Buffer.byteLength(JSON.stringify(partialResponse(drop)), "utf8") <=
-            (HISTORY_CHUNK_RESPONSE_BYTES | 0);
-          let lo = 1;
-          let hi = page.items.length - 1;
-          let best = -1;
-          while (lo <= hi) {
-            const mid = (lo + hi) >> 1;
-            if (fitsChunk(mid)) {
-              best = mid;
-              hi = mid - 1;
-            } else {
-              lo = mid + 1;
-            }
-          }
-          if (best !== -1) transcriptResponse = partialResponse(best);
-          else {
-            const drop = page.items.length - 1;
-            const overhead = Buffer.byteLength(JSON.stringify(partialResponse(drop, [])), "utf8");
-            const only = stripHistoryChunkImages([page.items[drop]])[0];
-            transcriptResponse = partialResponse(drop, [
-              fitEventForTransport(only, HISTORY_CHUNK_RESPONSE_BYTES - overhead),
-            ]);
-            output.appendLine(
-              `[${session.title}] 履歴transcript: 単一イベントが予算超過のため本文を切って送出（この turn ${page.items.length}件）`
-            );
-          }
-        }
-        if (transcriptResponse === undefined) throw new Error("worklog transcript chunk response not built");
+        const transcriptResponse = fitHistoryChunkResponse(
+          scopeKey,
+          resolveHistoryCursor(scopeKey, msg, resolvedAnchor),
+          (page) => ({ type: "worklogTranscriptResult" as const, tabId: session.tabId, requestId: msg.requestId, generation, page }),
+          `[${session.title}] 履歴transcript`
+        );
         if (!requestStillValid()) {
           await postChunkError(st, sender, "worklogTranscriptError", session, msg.requestId, generation, "stale-request");
           break;

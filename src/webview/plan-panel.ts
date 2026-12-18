@@ -125,13 +125,21 @@ export class PlanPanel {
     this.barTitle.textContent = title;
     const earlierLanes = earlier.flatMap(plan => plan.steps.flatMap(step => step.lanes));
     const running = [...view.now, ...view.steps.flatMap(step => step.lanes), ...earlierLanes].filter(planLaneRunning).length;
-    this.barRunning.textContent = running ? l10n.t("Working {0}", running) : "";
+    this.barRunning.textContent = workingText(running);
     this.barLoader.hidden = !planRunning || !(running || current?.status === "in_progress") || !view.steps.length;
-    this.barStats.replaceChildren(...view.steps.length ? [planWork(view.work), " · ",
-      measuredSumNote(approx(planTokens(view.claude?.tokens ?? null), view.claude !== null && view.workProvisional), view.claude?.partial)] : []);
+    this.barStats.replaceChildren(...view.steps.length ? planWorkStats(view) : []);
     renderPlanSection(this.section, view, this.nowStatus || l10n.t("Waiting for input"), earlier, this.laneLabel);
   }
 
+}
+
+function workingText(running: number): string {
+  return running ? l10n.t("Working {0}", running) : "";
+}
+
+function planWorkStats(view: PlanView): (Node | string)[] {
+  return [planWork(view.work), " · ",
+    measuredSumNote(approx(planTokens(view.claude?.tokens ?? null), view.claude !== null && view.workProvisional), view.claude?.partial)];
 }
 
 function renderLane(lane: PlanLane, slots: { readonly todo?: HTMLElement } = {}): HTMLElement {
@@ -163,8 +171,7 @@ export function renderPlanSection(section: HTMLElement, view: PlanView, nowStatu
   const earlierPlans = earlier.filter(plan => plan.steps.length);
   const top = node("div", "plan-top");
   const stats = node("span", "plan-stats");
-  stats.append(planWork(view.work), " · ",
-    measuredSumNote(approx(planTokens(view.claude?.tokens ?? null), view.claude !== null && view.workProvisional), view.claude?.partial), " Claude");
+  stats.append(...planWorkStats(view), " Claude");
   if (view.externalRunCount > 0) stats.append(" · ", measuredSumNote(planTokens(view.external?.tokens ?? null), view.external?.partial), ` ${l10n.t("External")}`);
   stats.title = view.externalRunCount > 0
     ? l10n.t("Cache read: Claude {0} · External {1}", planTokens(view.claude?.cacheRead ?? null), planTokens(view.external?.cacheRead ?? null))
@@ -239,7 +246,7 @@ function laneFold(lanes: readonly PlanLane[], openLanes: Set<string>, key: strin
   toggle.dataset.foldKey = key;
   const running = lanes.filter(planLaneRunning).length;
   const failed = lanes.filter(lane => lane.status === "failed").length;
-  const label = [l10n.t("Agents {0}", lanes.length), running ? l10n.t("Working {0}", running) : ""].filter(Boolean).join(" · ");
+  const label = [l10n.t("Agents {0}", lanes.length), workingText(running)].filter(Boolean).join(" · ");
   const paint = () => {
     const open = openLanes.has(key);
     toggle.replaceChildren(label, ...failed ? [" · ", node("span", "plan-lane-failed", `${status("failed")} ${failed}`)] : [], ` ${foldGlyph(open)}`);

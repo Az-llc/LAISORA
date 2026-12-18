@@ -1,7 +1,7 @@
 import { captureToolIntentInput } from "./tool-intent";
 import { escapeRegExp } from "./regexp-escape";
 import type { RosterSource } from "./roster-evidence";
-import { apiRetryEvent, localCommandOutput, nextTaskNotificationFields, taskNotificationDisplayFields, toolResultPreview } from "./transcript-display";
+import { apiRetryEvent, localCommandOutput, nextTaskNotificationFields, taskNotificationDisplayFields } from "./transcript-display";
 import type { HostArtifactAccess } from "./artifact-access";
 import type { AssistantUsage, AskUserQuestionSpec, EventProvenance, ImageRefInfo, NormalizedEventBody, RestoredAgent, RestoredApprovalCard, ResumePreviewMessage, TaskNotificationInfo } from "./protocol";
 import type { ConversationMessage } from "./conversation-history";
@@ -10,10 +10,10 @@ import { surrogateSafeEnd } from "./text-clip";
 import type { WorkCoverage } from "./work-model";
 import { addTranscriptGapCount, type TranscriptGapCount } from "./transcript-gap-count";
 import { compactBoundaryTime } from "./time-buckets";
-import { extractResumeSignals, extractStage0ToolFields, isResumeSignalToolName, parseTaskNotification, type Stage0ToolFields } from "./tool-observation";
+import { extractResumeSignals, extractStage0ToolFields, isResumeSignalToolName, noteObservedResumeSignals, parseTaskNotification, toolCallFinishedBody, toolResultText, type Stage0ToolFields } from "./tool-observation";
 import { redactAbsolutePaths, redactOptional } from "./path-redaction";
 import { advanceRunRoot, countFileEdit, singleToolUseResult, type RunRootState } from "./edit-summary";
-import { askUnansweredOf, askUnansweredQuestions, isAskUnansweredKind, type AskUnansweredKind } from "./ask-unanswered";
+import { askUnansweredOf, askUnansweredQuestions, isAskUnansweredKind, parseAskUserQuestionInput, type AskUnansweredKind } from "./ask-unanswered";
 import { isFileWritingTool } from "./file-writing-tools";
 import { fileIdentityOf, sameFileIdentity, type FileIdentity } from "./path-containment";
 import {
@@ -155,6 +155,20 @@ async function dirListing(dirPath: string): Promise<string[] | null> {
   } catch (error) {
     if ((error as { code?: unknown }).code === "ENOENT") return null;
     throw error;
+  }
+}
+
+function boundaryPartialField(resumeReadSet: ResumeReadSet | undefined, count: number): { boundaryPartialExcludedCount?: number } {
+  return resumeReadSet ? { boundaryPartialExcludedCount: count } : {};
+}
+
+async function recordDirListing(inputs: ReadInputs, dirPath: string): Promise<{ listing: string[] | null; readError?: string }> {
+  try {
+    const listing = await dirListing(dirPath);
+    inputs.dirs.set(dirPath, listing === null ? null : [...listing]);
+    return { listing };
+  } catch (error) {
+    return { listing: null, readError: String(error) };
   }
 }
 
@@ -1003,16 +1017,7 @@ function historyToolFinishedItem(
   fileEdit: ReturnType<typeof countFileEdit>, timestamp: number, sourcePriority: number, fileOrder: number
 ): RawHistoryItem {
   return {
-    body: {
-      kind: "tool_call_finished",
-      turnId,
-      toolUseId,
-      isError: toolResult.is_error === true,
-      resultPreview: toolResultPreview(toolResult.content),
-      ...(resumeSignals ?? {}),
-      ...(fileEdit ? { fileEdit } : {}),
-      provenance: { path: "history" },
-    },
+    body: { ...toolCallFinishedBody(turnId, toolUseId, toolResult, resumeSignals, fileEdit), provenance: { path: "history" } },
     timestamp,
     sourcePriority,
     fileOrder,
@@ -1226,7 +1231,7 @@ async function readHistory(
       },
       malformedLineCount: 0,
       droppedTaskNotificationCount: 0,
-      ...(opts?.resumeReadSet ? { boundaryPartialExcludedCount: 0 } : {}),
+      ...boundaryPartialField(opts?.resumeReadSet, 0),
       readError: "outside-session-store",
       sentUserUuids: new Set(),
       recordAssistantUuids: new Set(),
@@ -1305,10 +1310,8 @@ async function readHistory(
   };
   const observeToolResult = (toolUseId: string, content: unknown, ownLaunch: boolean) => {
     const resumeSignals = toolResultSignals(resumeSignalToolNames.get(toolUseId), content);
-    if (resumeSignals?.asyncLaunchedAgentId) observedAsyncAgentIds.add(resumeSignals.asyncLaunchedAgentId);
-    if (resumeSignals?.resumedAgentId) observedAsyncAgentIds.add(resumeSignals.resumedAgentId);
+    noteObservedResumeSignals(resumeSignals, observedAsyncAgentIds, observedBackgroundTaskIds);
     if (ownLaunch) noteOwnAgentLaunch(ownAgentLaunches, resumeSignals, toolUseId);
-    if (resumeSignals?.backgroundTaskId) observedBackgroundTaskIds.add(resumeSignals.backgroundTaskId);
     return resumeSignals;
   };
   const observeToolUse = (toolUseId: string, name: string, at: number): void => {
@@ -1321,11 +1324,27 @@ async function readHistory(
   let lastTurnActivityTimestamp = 0;
   let pendingSilentTurn = true;
   let turnEndedByInterrupt = false;
-  const closeTurnBody = (turnId: string) => {
-    const body = { kind: "turn_completed" as const, turnId, ...(turnEndedByInterrupt ? { endedByInterrupt: true as const } : {}), provenance: { path: "history" as const } };
+  const closeTurn = (turnId: string, fallbackTime: number): void => {
+    const completedTime = lastTurnActivityTimestamp || fallbackTime;
+    rawEvents.push({
+      body: { kind: "turn_completed", turnId, ...(turnEndedByInterrupt ? { endedByInterrupt: true as const } : {}), provenance: { path: "history" } },
+      timestamp: completedTime,
+      sourcePriority: 0,
+      fileOrder: parentOrderCounter++,
+    });
     turnEndedByInterrupt = false;
-    return body;
+    if (parentTurns.length > 0) parentTurns[parentTurns.length - 1].endedAt = completedTime;
   };
+  const historyUserMessage = (turnId: string, prompt: NonNullable<ReturnType<typeof extractHumanUserPrompt>>, absorbed: boolean): RawHistoryItem["body"] => ({
+    kind: "user_message",
+    turnId,
+    ...(absorbed ? { absorbedInto: turnId } : {}),
+    text: prompt.text,
+    ...(prompt.uuid ? { uuid: prompt.uuid } : {}),
+    ...(prompt.imageRefs ? { imageRefs: prompt.imageRefs } : {}),
+    ...(prompt.remote ? { remote: true } : {}),
+    provenance: { path: "history" },
+  });
   let openNoticeCard: RawHistoryItem | undefined;
   const openPendingSilentTurn = (at: number): void => {
     if (!pendingSilentTurn) return;
@@ -1375,7 +1394,7 @@ async function readHistory(
   };
 
   try {
-    const { readFile, readdir } = await import("node:fs/promises");
+    const { readFile } = await import("node:fs/promises");
     const parentStamp = await stamp(parentFilePath);
     if (opts.resumeReadSet && parentStamp?.size !== opts.resumeReadSet.parentEndOffset) reusable = false;
     const parentRecords = await recordLinesOf(opts.parentRecords, parentFilePath, opts.resumeReadSet);
@@ -1501,16 +1520,7 @@ async function readHistory(
           (openNoticeCard.body as Extract<NormalizedEventBody, { kind: "local_command_output" }>).handoffNoticeStopped = true;
         }
         if (humanText === null && currentTurnId !== null && handoffNotice === undefined && (STEER_TAG_RE.test(joinedText) || agentWake)) {
-          const completedTime = lastTurnActivityTimestamp || recordTime;
-          rawEvents.push({
-            body: closeTurnBody(currentTurnId),
-            timestamp: completedTime,
-            sourcePriority: 0,
-            fileOrder: parentOrderCounter++,
-          });
-          if (parentTurns.length > 0) {
-            parentTurns[parentTurns.length - 1].endedAt = completedTime;
-          }
+          closeTurn(currentTurnId, recordTime);
           currentTurnId = null;
           pendingSilentTurn = true;
           openNoticeCard = undefined;
@@ -1524,26 +1534,14 @@ async function readHistory(
         const absorbedMidTurn = extractQueuedPromptRecord(obj) !== null && prompt !== null && currentTurnId !== null;
         if (absorbedMidTurn && prompt !== null && currentTurnId !== null) {
           rawEvents.push({
-            body: { kind: "user_message", turnId: currentTurnId, absorbedInto: currentTurnId, text: prompt.text, ...(prompt.uuid ? { uuid: prompt.uuid } : {}),
-              ...(prompt.imageRefs ? { imageRefs: prompt.imageRefs } : {}), ...(prompt.remote ? { remote: true } : {}), provenance: { path: "history" } },
+            body: historyUserMessage(currentTurnId, prompt, true),
             timestamp: recordTime, sourcePriority: 0, fileOrder: parentOrderCounter++,
           });
           lastTurnActivityTimestamp = recordTime;
         }
         if (!absorbedMidTurn && (prompt !== null || turnInsertedText !== null)) {
           pendingSilentTurn = false;
-          if (currentTurnId !== null) {
-            const completedTime = lastTurnActivityTimestamp || recordTime;
-            rawEvents.push({
-              body: closeTurnBody(currentTurnId),
-              timestamp: completedTime,
-              sourcePriority: 0,
-              fileOrder: parentOrderCounter++,
-            });
-            if (parentTurns.length > 0) {
-              parentTurns[parentTurns.length - 1].endedAt = completedTime;
-            }
-          }
+          if (currentTurnId !== null) closeTurn(currentTurnId, recordTime);
 
           turnOrdinal++;
           currentTurnId = `replay-turn-${turnOrdinal}`;
@@ -1578,17 +1576,8 @@ async function readHistory(
           }
 
           if (prompt !== null) {
-            const imageRefs = prompt.imageRefs;
             rawEvents.push({
-              body: {
-                kind: "user_message",
-                turnId: currentTurnId,
-                text: prompt.text,
-                ...(prompt.uuid ? { uuid: prompt.uuid } : {}),
-                ...(imageRefs ? { imageRefs } : {}),
-                ...(prompt.remote ? { remote: true } : {}),
-                provenance: { path: "history" },
-              },
+              body: historyUserMessage(currentTurnId, prompt, false),
               timestamp: recordTime,
               sourcePriority: 0,
               fileOrder: parentOrderCounter++,
@@ -1789,18 +1778,7 @@ async function readHistory(
     flushPendingUsage();
     applyHistoryAskRejections(rawEvents, askRejections);
 
-    if (currentTurnId !== null) {
-      const finalTimestamp = lastTurnActivityTimestamp || lastParentTimestamp || 0;
-      rawEvents.push({
-        body: closeTurnBody(currentTurnId),
-        timestamp: finalTimestamp,
-        sourcePriority: 0,
-        fileOrder: parentOrderCounter++,
-      });
-      if (parentTurns.length > 0) {
-        parentTurns[parentTurns.length - 1].endedAt = finalTimestamp;
-      }
-    }
+    if (currentTurnId !== null) closeTurn(currentTurnId, lastParentTimestamp || 0);
 
     const subagentsDir = opts?.subagentsDir ?? subagentDirOf(parentFilePath) ?? `${parentFilePath}/${SUBAGENTS_DIR_NAME}`;
 
@@ -1824,16 +1802,9 @@ async function readHistory(
           if (listed.length !== capturedByName.size || listed.some((name) => !capturedByName.has(name))) reusable = false;
         }
       } else {
-        try {
-          entries = await readdir(subagentsDir);
-          inputs.dirs.set(subagentsDir, [...entries].sort());
-        } catch (error) {
-          if ((error as { code?: unknown }).code !== "ENOENT") {
-            subagentsReadError = String(error);
-          } else {
-            inputs.dirs.set(subagentsDir, null);
-          }
-        }
+        const read = await recordDirListing(inputs, subagentsDir);
+        if (read.readError !== undefined) subagentsReadError = read.readError;
+        entries = read.listing ?? [];
       }
 
       if (entries.length > 0) {
@@ -2109,7 +2080,7 @@ async function readHistory(
     recordAssistantUuids,
     malformedLineCount,
     droppedTaskNotificationCount,
-    ...(opts?.resumeReadSet ? { boundaryPartialExcludedCount } : {}),
+    ...boundaryPartialField(opts?.resumeReadSet, boundaryPartialExcludedCount),
     readError,
     subagentsReadError,
     ...(subagentGaps.length > 0 ? { subagentGaps } : {}),
@@ -2178,15 +2149,7 @@ async function readUsageSource(
 
 function toolResultSignals(toolName: string | undefined, content: unknown): ReturnType<typeof extractResumeSignals> {
   if (toolName === undefined) return undefined;
-  const raw = Array.isArray(content)
-    ? content
-        .filter((c: unknown) => asRecord(c)?.type === "text")
-        .map((c: unknown) => String(asRecord(c)?.text ?? ""))
-        .join("\n")
-    : typeof content === "string"
-      ? content
-      : "";
-  return extractResumeSignals(toolName, raw);
+  return extractResumeSignals(toolName, toolResultText(content));
 }
 
 function noteOwnAgentLaunch(launches: Map<string, string>, signals: { asyncLaunchedAgentId?: string; resumedAgentId?: string } | undefined, toolUseId: string): void {
@@ -2465,7 +2428,7 @@ export async function readConversationMessages(
 }> {
   const failed = (readError: string) => ({
     messages: [], malformedLineCount: 0, droppedWithoutUuidCount: 0,
-    ...(resumeReadSet ? { boundaryPartialExcludedCount: 0 } : {}), readError,
+    ...boundaryPartialField(resumeReadSet, 0), readError,
   });
   if (!isAllowedPath(filePath)) return failed("outside-session-store");
   let records: RecordLines;
@@ -2477,7 +2440,7 @@ export async function readConversationMessages(
   const parser = createConversationRecordParser(sessionId);
   await parser.pushRecords(records, { lastLineMayBePartial: resumeReadSet !== undefined && !records.endsAtBoundary, wholeRecord: true });
   const { boundaryPartialExcludedCount, lastTimestamp: _last, ...read } = parser.result();
-  return { ...read, ...(resumeReadSet ? { boundaryPartialExcludedCount } : {}) };
+  return { ...read, ...boundaryPartialField(resumeReadSet, boundaryPartialExcludedCount) };
 }
 
 export async function readSessionTranscript(
@@ -2601,7 +2564,7 @@ export async function readSessionTranscript(
     messages: generationMessages.slice(-REPLAY_MESSAGE_MAX),
     coverage,
     malformedLineCount,
-    ...(resumeReadSet ? { boundaryPartialExcludedCount } : {}),
+    ...boundaryPartialField(resumeReadSet, boundaryPartialExcludedCount),
     readError,
     claudeCodeVersion,
     recordedModel,
@@ -2681,18 +2644,11 @@ export async function readSubagentAgents(
     return result;
   }
   inputs.allowed.set(dir, true);
-  let names: string[];
-  const { open, readFile, readdir } = await import("node:fs/promises");
-  try {
-    const listing = await readdir(dir);
-    inputs.dirs.set(dir, [...listing].sort());
-    names = listing.filter(isSubagentMetaName);
-  } catch (error) {
-    if ((error as { code?: unknown }).code !== "ENOENT") result.readError = String(error);
-    else inputs.dirs.set(dir, null);
-    return finish();
-  }
-  names.sort();
+  const { open, readFile } = await import("node:fs/promises");
+  const read = await recordDirListing(inputs, dir);
+  if (read.readError !== undefined) result.readError = read.readError;
+  if (read.listing === null) return finish();
+  const names = read.listing.filter(isSubagentMetaName);
   const forkLaunches = new Map<string, ForkLaunch>();
   for (const name of names) {
     result.metaCount++;
@@ -2947,23 +2903,6 @@ function redactCardValue(value: unknown): unknown {
   return record ? Object.fromEntries(Object.entries(record).map(([key, entry]) => [redactAbsolutePaths(key), redactCardValue(entry)])) : value;
 }
 
-function restoredQuestions(input: Record<string, unknown>): AskUserQuestionSpec | undefined {
-  if (!Array.isArray(input.questions) || input.questions.length === 0) return undefined;
-  const questions = [];
-  for (const raw of input.questions) {
-    const q = asRecord(raw);
-    if (!q || typeof q.question !== "string" || !Array.isArray(q.options)) return undefined;
-    const options = [];
-    for (const rawOption of q.options) {
-      const option = asRecord(rawOption);
-      if (!option || typeof option.label !== "string") return undefined;
-      options.push({ label: option.label, ...(typeof option.description === "string" ? { description: option.description } : {}) });
-    }
-    questions.push({ question: q.question, ...(typeof q.header === "string" ? { header: q.header } : {}), multiSelect: q.multiSelect === true, options });
-  }
-  return { questions };
-}
-
 function recordedQuestionAnswers(text: string, questions: AskUserQuestionSpec): Record<string, string> | undefined {
   const prefix = "User has answered your questions: ";
   const suffix = /\. You can now continue(?: with the user's answers in mind)?\.$/.exec(text);
@@ -3009,7 +2948,7 @@ function extractRestoredApprovalMessages(
     if (typeof input === "string") {
       try { input = JSON.parse(input); } catch { input = { recordedInput: input }; }
     }
-    const questions = use.name === "AskUserQuestion" ? restoredQuestions(asRecord(input) ?? {}) : undefined;
+    const questions = use.name === "AskUserQuestion" ? parseAskUserQuestionInput(asRecord(input) ?? {}) : undefined;
     const unanswered = result?.unanswered;
     let answers = unanswered ? undefined : result?.answers;
     if (!answers && !unanswered && questions && result?.text) answers = recordedQuestionAnswers(result.text, questions);

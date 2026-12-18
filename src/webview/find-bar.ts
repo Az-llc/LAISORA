@@ -2,6 +2,8 @@ import * as l10n from "@vscode/l10n";
 import { activeTab } from "./main";
 import { WELCOME_CLASS } from "./welcome";
 import { SEG_TAIL_CLASS } from "./turn-layout";
+import { markMatches, unwrapMarks } from "./find-match";
+import { onBeforeReshape, revealFoldedMatch } from "./reply-format";
 import {
   findBarEl,
   findCloseBtn,
@@ -12,29 +14,32 @@ import {
   inputEl,
 } from "./dom";
 
-let currentMarks: HTMLElement[] = [];
+const UNSEARCHED = `script, style, textarea, input, .find-bar, .${WELCOME_CLASS}, .turn-label, .conv-clipped-more, .conv-clipped-error, .code-copy-status, .streaming .${SEG_TAIL_CLASS}`;
+
+let currentMarks: HTMLElement[][] = [];
 let currentIndex = -1;
+let suspended: { readonly index: number; readonly total: number } | null = null;
 let debounceTimer: ReturnType<typeof setTimeout> | undefined;
 
 export function isFindBarOpen(): boolean {
   return !findBarEl.classList.contains("hidden");
 }
 
-export function clearHighlights(): void {
-  const parents = new Set<Node>();
-  for (const mark of currentMarks) {
-    const parent = mark.parentNode;
-    if (parent) {
-      parents.add(parent);
-      while (mark.firstChild) parent.insertBefore(mark.firstChild, mark);
-      mark.remove();
-    }
-  }
-  for (const parent of parents) {
-    parent.normalize();
-  }
+function clearHighlights(): void {
+  unwrapMarks(currentMarks);
   currentMarks = [];
   currentIndex = -1;
+  suspended = null;
+}
+
+function suspendHighlights(container: HTMLElement): void {
+  if (!currentMarks.some((parts) => parts.some((mark) => container.contains(mark)))) return;
+  const position = { index: currentIndex, total: currentMarks.length };
+  clearHighlights();
+  suspended = position;
+  queueMicrotask(() => {
+    if (suspended === position) refreshFind("start", false);
+  });
 }
 
 function countSuffix(): string {
@@ -55,8 +60,12 @@ export function refreshFindCount(): void {
 
 function showCurrentMatch(index: number, scroll: boolean): void {
   currentIndex = index;
-  currentMarks[currentIndex].classList.add("find-match-current");
-  if (scroll) currentMarks[currentIndex].scrollIntoView({ block: "center" });
+  const parts = currentMarks[currentIndex];
+  parts.forEach((mark) => mark.classList.add("find-match-current"));
+  if (scroll) {
+    revealFoldedMatch(parts[0]);
+    parts[0].scrollIntoView({ block: "center" });
+  }
   updateCount(currentIndex + 1, currentMarks.length);
 }
 
@@ -68,13 +77,13 @@ function flushPendingSearch(): void {
   }
 }
 
-export function runSearch(query: string, preserveIndex = false, anchor: "start" | "end" = "start"): void {
+export function runSearch(query: string, preserveIndex = false, anchor: "start" | "end" = "start", scroll = true): void {
   if (debounceTimer !== undefined) {
     clearTimeout(debounceTimer);
     debounceTimer = undefined;
   }
-  const previousIndex = currentIndex;
-  const previousTotal = currentMarks.length;
+  const previousIndex = suspended?.index ?? currentIndex;
+  const previousTotal = suspended?.total ?? currentMarks.length;
   clearHighlights();
   const q = query.trim();
   if (!q) {
@@ -90,63 +99,7 @@ export function runSearch(query: string, preserveIndex = false, anchor: "start" 
     return;
   }
 
-  const lowerQuery = q.toLowerCase();
-  const walker = document.createTreeWalker(convEl, NodeFilter.SHOW_TEXT, {
-    acceptNode(node: Node): number {
-      const parent = node.parentElement;
-      if (!parent) return NodeFilter.FILTER_REJECT;
-      const tag = parent.tagName.toLowerCase();
-      if (tag === "script" || tag === "style" || tag === "textarea" || tag === "input") {
-        return NodeFilter.FILTER_REJECT;
-      }
-      if (
-        parent.closest(".find-bar") ||
-        parent.closest(`.${WELCOME_CLASS}`) ||
-        parent.closest(".turn-label") ||
-        parent.closest(".conv-clipped-more, .conv-clipped-error") ||
-        parent.closest(".code-copy-status") ||
-        parent.closest(`.assistant-seg.streaming .${SEG_TAIL_CLASS}`) ||
-        Boolean(parent.closest(`.${SEG_TAIL_CLASS}`)?.closest(".streaming"))
-      ) {
-        return NodeFilter.FILTER_REJECT;
-      }
-      return NodeFilter.FILTER_ACCEPT;
-    },
-  });
-
-  const textNodes: Text[] = [];
-  let n = walker.nextNode();
-  while (n) {
-    textNodes.push(n as Text);
-    n = walker.nextNode();
-  }
-
-  for (const node of textNodes) {
-    const text = node.nodeValue || "";
-    if (!text) continue;
-    const lower = text.toLowerCase();
-    let matchIdx = lower.indexOf(lowerQuery);
-    if (matchIdx === -1) continue;
-
-    const frag = document.createDocumentFragment();
-    let lastIdx = 0;
-    while (matchIdx !== -1) {
-      if (matchIdx > lastIdx) {
-        frag.appendChild(document.createTextNode(text.slice(lastIdx, matchIdx)));
-      }
-      const mark = document.createElement("mark");
-      mark.className = "find-match";
-      mark.textContent = text.slice(matchIdx, matchIdx + q.length);
-      frag.appendChild(mark);
-      currentMarks.push(mark);
-      lastIdx = matchIdx + q.length;
-      matchIdx = lower.indexOf(lowerQuery, lastIdx);
-    }
-    if (lastIdx < text.length) {
-      frag.appendChild(document.createTextNode(text.slice(lastIdx)));
-    }
-    node.parentNode?.replaceChild(frag, node);
-  }
+  currentMarks = markMatches(convEl, q, UNSEARCHED);
 
   const total = currentMarks.length;
   if (total > 0) {
@@ -157,7 +110,7 @@ export function runSearch(query: string, preserveIndex = false, anchor: "start" 
       const shifted = anchor === "end" ? previousIndex + (total - previousTotal) : previousIndex;
       if (shifted >= 0 && shifted < total) target = shifted;
     }
-    showCurrentMatch(target, !(preserveIndex && anchor === "end"));
+    showCurrentMatch(target, scroll);
   } else {
     findInputEl.classList.add("no-match");
     findInputEl.style.borderColor = "var(--vscode-inputValidation-warningBorder)";
@@ -198,17 +151,19 @@ export function closeFindBar(restoreFocus = true): void {
 
 export function findNext(dir: 1 | -1): void {
   if (currentMarks.length === 0) return;
-  currentMarks[currentIndex].classList.remove("find-match-current");
+  currentMarks[currentIndex].forEach((mark) => mark.classList.remove("find-match-current"));
   showCurrentMatch((currentIndex + dir + currentMarks.length) % currentMarks.length, true);
 }
 
-export function refreshFind(anchor: "start" | "end" = "start"): void {
+export function refreshFind(anchor: "start" | "end" = "start", scroll = anchor === "start"): void {
   if (!isFindBarOpen()) return;
   if (debounceTimer !== undefined) return;
-  runSearch(findInputEl.value, true, anchor);
+  runSearch(findInputEl.value, true, anchor, scroll);
 }
 
 export function initFindBar(): void {
+  onBeforeReshape(suspendHighlights);
+
   findInputEl.addEventListener("input", () => {
     if (debounceTimer !== undefined) clearTimeout(debounceTimer);
     debounceTimer = setTimeout(() => {

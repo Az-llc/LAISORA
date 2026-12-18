@@ -1,6 +1,7 @@
 import { laisoraSettingOr } from "./laisora-setting";
 import { HOST_FILE_LINK_PLATFORM } from "./host-platform";
-import { configuredSystemAppExtensions, openWelcome } from "./gateway-host-actions";
+import { openWelcome } from "./gateway-host-actions";
+import { configuredSystemAppExtensions } from "./file-link-settings";
 import * as vscode from "vscode";
 import * as l10n from "@vscode/l10n";
 
@@ -21,8 +22,6 @@ import { clearDuringTurnText, PROTOCOL_VERSION, type HostToWebview, type TabSnap
 import { historyScopeKey, historyTranscriptScopeKey, launchingOrTurnRunning, Session } from "./session";
 import { noteHandoffForkTab, persistOpenTabs } from "./session-list-wiring";
 import { sessionRecordId } from "./session-record";
-import { normalizeTitleValue } from "./session-display-title";
-import { displayTitleFromSummary } from "./session-list";
 import { postSettingsState } from "./settings-panel";
 import { savedAskMarks } from "./ask-marks";
 import { TAB_LIMIT_DEFAULT, resolveTabLimit, scopeMaxForTabs } from "./tab-limits";
@@ -414,11 +413,8 @@ export function openNewConversationTab(st: SessionStore, initialize?: (session: 
 
 export function openTitledConversationTab(st: SessionStore, title: string, activateIn?: vscode.Webview | null): Session | undefined {
   return openNewConversationTab(st, (s) => {
-    s.title = displayTitleFromSummary(title, s.tabId);
-    s.autoTitled = true;
+    s.adoptChosenTitle(title);
     s.laisoraPurpose = true;
-    const chosen = normalizeTitleValue(title);
-    s.unpersistedChosenTitle = chosen === null ? null : { title: chosen, failedAttempts: 0 };
   }, activateIn);
 }
 

@@ -3,8 +3,9 @@ import { resumeSummary } from "./tool-intent";
 import { readClaudeCodeSettings, onAutoContinueSettingChange } from "./claude-code-settings";
 import type { TranscriptRetentionSettings } from "./transcript-retention";
 import { modelLabelWithVersion } from "./model-display-name";
+import { contextBreakdownRows } from "./context-breakdown";
 export { modelLabelWithVersion } from "./model-display-name";
-import { appendRunRecord, externalDescription, isExternalTimeout, observeAgentRun, runExternal, runFailureReason, type ExternalRow, type OrchestrationRunRecord, type AgentRunRecord } from "./orchestration-external";
+import { appendRunRecord, externalDescription, observeAgentRun, runExternal, runFailureReason, type ExternalRow, type OrchestrationRunRecord, type AgentRunRecord } from "./orchestration-external";
 
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
@@ -23,7 +24,6 @@ import type * as ClaudeCodeSdk from "@anthropic-ai/claude-agent-sdk" with { "res
 
 import type { HandoffContextMeasurement } from "./handoff-envelope";
 import type {
-  AskUserQuestionSpec,
   EventProvenance,
   ImageAttachment,
   NormalizedEventBody,
@@ -49,23 +49,23 @@ import { PROGRESS_WIRE_TOOL_NAME } from "./artifact-access";
 import { FILE_TARGET_TOOLS, isFileChangingTool, isFileWritingTool, NOTEBOOK_EDIT_TOOL } from "./file-writing-tools";
 import { z } from "zod";
 import { ClaudeLiveNormalizer, parseAliases, type RawToolResult } from "./claude-normalizer";
-import { conductorInstruction, handbackGateVerdict, HANDBACK_DELEGATE_NOTICE, SUBAGENT_HANDBACK_TOOL, orchestrationExternalTargets, orchestrationVariants, resolveOrchestrationRoster, type OrchestrationRow, type ExternalModels } from "./orchestration-roster";
+import { conductorInstruction, externalTimeoutMinutesOf, handbackGateVerdict, HANDBACK_DELEGATE_NOTICE, SUBAGENT_HANDBACK_TOOL, orchestrationExternalTargets, orchestrationVariants, resolveOrchestrationRoster, type OrchestrationRow, type ExternalModels } from "./orchestration-roster";
 import { attributeSubagent, injectionOf, MAX_AGENT_STARTS, readRosterEvidence, type AgentStartObservation, type InjectedAgentDefinition, type RosterEvidence, type RosterInjection } from "./roster-evidence";
 import { placementOf, DELEGATE_PLACEMENT_NOTICE, type Placement } from "./placement-line";
-import { APPROVAL_RESOLVED_BY, approvalPermission, questionsRepliedInChat } from "./ask-unanswered";
+import { APPROVAL_RESOLVED_BY, approvalPermission, parseAskUserQuestionInput, questionsRepliedInChat } from "./ask-unanswered";
 import { failClosedGuard } from "./guard-evaluation";
 import { runsShellCommand } from "./shell-tools";
-import { compileVocabulary, PLACEMENT_EFFORT_WORDS, placementPath, protectedDestination, isControlFile, delegateControlRefusal, judgeFileWrite, judgeMemoryWrite, memoryGuardReason, type MemoryDecision, judgeShellWrite, PLACEMENT_GUARD_REFUSAL, PLACEMENT_UNREADABLE_REFUSAL, PLACEMENT_EDIT_NOT_APPLIED_REFUSAL, readGuardedFile } from "./placement-guard";
-import { RootGate } from "./root-gate";
+import { compileVocabulary, PLACEMENT_EFFORT_WORDS, placementPath, protectedDestination, isControlFile, delegateControlRefusal, delegateMemoryDecision, judgeFileWrite, judgeMemoryWrite, memoryGuardReason, type MemoryDecision, judgeShellWrite, PLACEMENT_GUARD_REFUSAL, PLACEMENT_UNREADABLE_REFUSAL, PLACEMENT_EDIT_NOT_APPLIED_REFUSAL, readGuardedFile } from "./placement-guard";
+import { mcpToolUseId, RootGate } from "./root-gate";
 import { laisoraInputLine, markLaisoraInput, type LaisoraInput } from "./laisora-input";
 import { wakeToolDecision, waitNotifyFlagSettings, type WaitNotifyStopHook, type WakeGate } from "./wait-notify";
 import { createTodoMcpServer, TODO_ROOT_SCOPE, TODO_SERVER_NAME, TODO_TOOL_NAMES, todoLinkedInstruction, todoWorkspaceRoots, type TodoLinkedItem, type TodoMigrationTools } from "./todo-mcp";
 import type { TodoStore } from "./todo-store";
-import { claudeModelIdLabel, EXTERNAL_TIMEOUT_DEFAULT_MINUTES, externalUnknownTargetReason, isExternalRunTool, isOrchestrationEffort, type OrchestrationEffort } from "./orchestration-executors";
+import { claudeModelIdLabel, EXECUTORS, externalUnknownTargetReason, isExternalRunTool, isOrchestrationEffort, type OrchestrationEffort } from "./orchestration-executors";
 import { delegateForegroundInput, isDelegationLaunchTool, isDelegationTool } from "./claude-tool-names";
 import type { CompletionVerdict, NumberedLaunchVerdict, ResumeVerdict } from "./time-buckets";
 import { planItemLabel, type PlanStepUpdate } from "./plan-steps";
-import { AgentAttribution } from "./orchestration-attribution";
+import { AgentAttribution, hookEffortLevel } from "./orchestration-attribution";
 import type { NormalizedOutMeta } from "./claude-normalizer";
 import { askQualityDenial, rejectedAskTitles } from "./markdown-ast";
 import { plainAskFormat } from "./ask-plain-form";
@@ -257,6 +257,7 @@ interface QueryHandle extends AsyncIterable<any> {
     maxTokens: number;
     autoCompactThreshold?: number;
     isAutoCompactEnabled: boolean;
+    categories?: readonly unknown[];
   }>;
 }
 
@@ -336,39 +337,6 @@ interface PendingApproval {
   toolName: string;
   toolUseId?: string;
   resolve: (r: ApprovalDecision) => void;
-}
-
-function parseAskUserQuestionInput(input: Record<string, unknown>): AskUserQuestionSpec | undefined {
-  try {
-    const raw = input.questions;
-    if (!Array.isArray(raw) || raw.length === 0) return undefined;
-    const questions = raw.slice(0, 4).map((q) => {
-      if (typeof q !== "object" || q === null) throw new Error("invalid question");
-      const item = q as Record<string, unknown>;
-      if (typeof item.question !== "string" || !Array.isArray(item.options)) {
-        throw new Error("invalid question shape");
-      }
-      const options = item.options.slice(0, 4).map((o) => {
-        if (typeof o !== "object" || o === null) throw new Error("invalid option");
-        const opt = o as Record<string, unknown>;
-        if (typeof opt.label !== "string") throw new Error("invalid option label");
-        return {
-          label: opt.label,
-          description: typeof opt.description === "string" ? opt.description : undefined,
-        };
-      });
-      if (options.length === 0) throw new Error("no options");
-      return {
-        question: item.question,
-        header: typeof item.header === "string" ? item.header : undefined,
-        multiSelect: item.multiSelect === true,
-        options,
-      };
-    });
-    return { questions };
-  } catch {
-    return undefined;
-  }
 }
 
 interface AgentDefInfo {
@@ -490,7 +458,7 @@ export class ClaudeConversation {
     return { enabled: options.orchestrationEnabled === true, agents: options.orchestrationAgents ?? [],
       guardEnabled: options.guardEnabled !== false,
       memoryBlockProjectType: options.memoryBlockProjectType === true,
-      timeout: options.externalTimeoutMinutes ?? EXTERNAL_TIMEOUT_DEFAULT_MINUTES,
+      timeout: externalTimeoutMinutesOf(options.externalTimeoutMinutes),
       policy: options.conductorPolicy ?? "" };
   }
 
@@ -534,11 +502,10 @@ export class ClaudeConversation {
     const value = input as Record<string, unknown>;
     if (typeof value.agent_id !== "string" || !value.agent_id) return;
     const previous = this.observedAgents.get(value.agent_id);
-    const effort = value.effort as { level?: unknown } | undefined;
     this.observedAgents.set(value.agent_id, Object.freeze({
       agentType: typeof value.agent_type === "string" ? value.agent_type : previous?.agentType,
       model: typeof value.model === "string" ? value.model : previous?.model,
-      effort: typeof effort?.level === "string" ? effort.level : previous?.effort,
+      effort: hookEffortLevel(value) ?? previous?.effort,
     }));
   }
 
@@ -605,7 +572,7 @@ export class ClaudeConversation {
     const resolved = resolveOrchestrationRoster(this.orchestrationEnabled ? opts.orchestrationAgents : []);
     this.roster = resolved.roster;
     this.externalRows = orchestrationExternalTargets(this.roster, opts.externalModels, opts.log);
-    this.externalTimeoutMinutes = isExternalTimeout(opts.externalTimeoutMinutes) ? opts.externalTimeoutMinutes : EXTERNAL_TIMEOUT_DEFAULT_MINUTES;
+    this.externalTimeoutMinutes = externalTimeoutMinutesOf(opts.externalTimeoutMinutes);
     this.conductorPolicy = settings.policy;
     this.placement = placementOf({ guardEnabled: settings.guardEnabled, blockProjectType: settings.memoryBlockProjectType });
     for (const dropped of resolved.droppedRows) opts.log(dropped);
@@ -886,7 +853,7 @@ ${ctxJson}`
           conversationSignal.addEventListener("abort", abort, { once: true });
           if (requestSignal?.aborted || conversationSignal.aborted) abort();
           const pending = (async () => {
-            const suppliedId = (extra as { _meta?: Record<string, unknown> } | undefined)?._meta?.["claudecode/toolUseId"];
+            const suppliedId = mcpToolUseId(extra);
             const toolUse = this.externalToolUses.find(entry => typeof suppliedId === "string" ? entry.id === suppliedId : isDeepStrictEqual(entry.input, input));
             if (toolUse) this.externalToolUses.splice(this.externalToolUses.indexOf(toolUse), 1);
             const run = await runExternal(row, input, { cwd: this.opts.cwd, configDir: claudeConfigDir(), timeoutMinutes: this.externalTimeoutMinutes, apiKeyPolicy: this.opts.apiKeyPolicy }, {
@@ -938,7 +905,7 @@ ${ctxJson}`
         return failClosedGuard(async () => {
           const value = input.tool_input as Record<string, unknown>;
           const guardRoster = resolveOrchestrationRoster(this.opts.orchestrationAgents).roster;
-          const names = ["claude", "Claude", "codex", "Codex", "agy", "Antigravity", ...orchestrationVariants(guardRoster).map(variant => variant.agentKey),
+          const names = [...Object.values(EXECUTORS).flatMap(executor => [executor.id, executor.displayName]), ...orchestrationVariants(guardRoster).map(variant => variant.agentKey),
             ...guardRoster.flatMap(row => row.rows.map(entry => entry.model)), ...this.orchestrationRuns.flatMap(run => [run.requestedModel, run.kind === "external" ? run.observedModel : run.model].filter((name): name is string => !!name)),
             ...[...this.observedAgents.values()].flatMap(agent => [agent.agentType, agent.model].filter((name): name is string => !!name))];
           const models = Object.values(this.opts.externalModels ?? {}).flatMap(list => list.state === "ok" ? list.models : []);
@@ -948,8 +915,7 @@ ${ctxJson}`
           const cwd = input.cwd || this.opts.cwd;
           let decision = judgeShellWrite(input.tool_name, value, claudeConfigDir(), process.platform, cwd, delegate);
           let unreadable = false;
-          let memoryDecision: MemoryDecision | undefined = delegate && decision.destination === "memory"
-            ? { destination: "memory", blocked: true, reasons: ["delegate"], blockedLines: [] } : undefined;
+          let memoryDecision: MemoryDecision | undefined = delegate && decision.destination === "memory" ? delegateMemoryDecision() : undefined;
           const filePath = input.tool_name === NOTEBOOK_EDIT_TOOL ? value.notebook_path : value.file_path;
           if (isFileChangingTool(input.tool_name) && typeof filePath === "string") {
             const path = placementPath(filePath, cwd, false);
@@ -1757,6 +1723,7 @@ ${ctxJson}`
         maxTokens: usage.maxTokens,
         autoCompactThreshold: usage.autoCompactThreshold,
         isAutoCompactEnabled: usage.isAutoCompactEnabled,
+        breakdown: contextBreakdownRows(usage.categories),
       });
       return measurement;
     } catch (e) {

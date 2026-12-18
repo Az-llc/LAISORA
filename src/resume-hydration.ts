@@ -4,15 +4,15 @@ import * as l10n from "@vscode/l10n";
 import { randomUUID } from "node:crypto";
 import { basename, dirname, win32 } from "node:path";
 
-import { createBackgroundActivityState } from "./background-activity";
 import { claudeProjectDirName, PROJECT_DIR_ENCODE_MAX } from "./claude-env";
 import { ClaudeConversation } from "./claudeHost";
-import { registerConversationHistory, releaseConversationHistory } from "./conversation-history";
+import { conversationHistoryRegisteredLogLine, registerConversationHistory, releaseConversationHistory } from "./conversation-history";
 import { cliStartOf, refreshFallbackAppliedModel, warmup } from "./conversation-lifecycle";
-import { createEvidenceIndex, evidenceIndexHash } from "./evidence-index";
+import { evidenceIndexHash } from "./evidence-index";
 import {
   adoptFallbackModel,
   foldEventState,
+  freshFoldState,
   replayJournalEntries,
   type EventFoldDraft,
   type EventMeta,
@@ -33,15 +33,12 @@ import {
   NormalizedEventBody,
   ResumeHydrationPhase,
   ResumePreviewMessage,
-  restoredHandoffRunId,
+  handoffSourceSnapshot,
   WebviewToHost,
 } from "./protocol";
-import { createGuardrailState } from "./guardrail";
-import { initialSessionFacts } from "./session-facts";
 import { isInSessionStore, lookupSessionFile } from "./session-files";
 import { recordCwds } from "./session-display-title";
 import { lastRelocatedCwd, readCwdWindowLines } from "./transcript-cwd";
-import { displayTitleFromSummary } from "./session-list";
 import type { HandoffForkState } from "./handoff-runner";
 import {
   handoffForkStateForOpen,
@@ -92,7 +89,6 @@ import {
   sessionOpenInStore,
 } from "./store-surfaces";
 import {
-  createWorkModelState,
   markHydrationUnconfirmed,
   markSubagentGaps,
   seedUnknownLauncherOwners,
@@ -223,6 +219,24 @@ export interface ResumeHydration {
   titleAtResolve?: ResumeTitleState;
   workPostDirty: boolean;
   semanticPostDirty: boolean;
+}
+
+type HydrationAttemptStart = Pick<ResumeHydration,
+  | "attemptId" | "logicalGeneration" | "phase" | "failureReason" | "buffering" | "liveSeqBase" | "acceptedSinceBuffering"
+  | "workPostDirty" | "semanticPostDirty">;
+
+function hydrationAttemptStart(s: Session): HydrationAttemptStart {
+  return {
+    attemptId: randomUUID(),
+    logicalGeneration: s.logicalGeneration,
+    phase: "loading",
+    failureReason: undefined,
+    buffering: true,
+    liveSeqBase: s.seq,
+    acceptedSinceBuffering: 0,
+    workPostDirty: false,
+    semanticPostDirty: false,
+  };
 }
 
 interface ResumeOpenOutcome {
@@ -388,23 +402,16 @@ export async function openResumedSession(
     s.recordedModel = recordedModel;
     if (recordedCwd !== undefined && recordedCwd.length > 0) s.cwd = recordedCwd;
     hydration = {
-      attemptId: randomUUID(),
-      logicalGeneration: s.logicalGeneration,
+      ...hydrationAttemptStart(s),
       sessionId: req.sessionId,
       filePath: req.filePath,
       readSet,
       previewMessages: [],
-      phase: "loading",
-      buffering: true,
       journal: [],
       journalSeq: 0,
       arrivalTimestamp: readSet?.lastCompleteParentTimestamp,
-      liveSeqBase: s.seq,
-      acceptedSinceBuffering: 0,
       liveCommitCursor: 0,
       summary: titleRequest.pending,
-      workPostDirty: false,
-      semanticPostDirty: false,
     };
     s.hydration = hydration;
     s.hydrationCoverageUnconfirmed = false;
@@ -515,13 +522,7 @@ export async function handleResumeMessage(
       const s = target!;
       const h = s.hydration;
       if (h === null || h.phase !== "failed" || s.resuming || s.closed) break;
-      h.attemptId = randomUUID();
-      h.phase = "loading";
-      h.failureReason = undefined;
-      h.buffering = true;
-      h.logicalGeneration = s.logicalGeneration;
-      h.liveSeqBase = s.seq;
-      h.acceptedSinceBuffering = 0;
+      Object.assign(h, hydrationAttemptStart(s));
       trackResumeTitle(st, s, h, requestResumeTitle(s, h.sessionId));
       s.resuming = true;
       st.post({ type: "resumeHydrationState", tabId: s.tabId, phase: "loading" });
@@ -591,14 +592,7 @@ export function createHydrationDraft(s: Session): EventFoldDraft {
     expectedConversationId: s.expectedConversationId,
     detachedConversationIds: s.detachedConversationIds,
     conversation: s.conversation,
-    seq: 0,
-    lastEventTimestamp: undefined,
-    timestampContractViolations: 0,
-    carriedGapBoundaries: [],
-    sessionFacts: initialSessionFacts(),
-    guardrail: createGuardrailState(),
-    liveGuardrailSignalIds: new Set<string>(),
-    guardrailLiveSince: undefined,
+    ...freshFoldState(),
     get cliStartedAt() { return s.cliStartedAt; },
     commands: [...s.commands],
     auth: s.auth,
@@ -606,11 +600,7 @@ export function createHydrationDraft(s: Session): EventFoldDraft {
     lastContextTotalTokens: s.lastContextTotalTokens,
     liveDelegationAgentIds: new Set<string>(),
     liveDelegationRev: s.liveDelegationRev,
-    backgroundActivity: createBackgroundActivityState(),
-    workModel: createWorkModelState(),
-    evidenceIndex: createEvidenceIndex(),
     childSpans: s.childSpans,
-    events: [],
     titleRefreshed: s.titleRefreshed,
     titleRefreshing: s.titleRefreshing,
     resuming: true,
@@ -911,11 +901,6 @@ function lastObservedTime(events: readonly HistoryEvent[]): number | undefined {
   return undefined;
 }
 
-function adoptResumeTitle(s: Session, summary: string, sessionId: string): void {
-  s.title = displayTitleFromSummary(summary, sessionId);
-  s.autoTitled = true;
-}
-
 interface ResumeTitleState {
   title: string;
   autoTitled: boolean;
@@ -951,7 +936,7 @@ function trackResumeTitle(st: SessionStore, s: Session, h: ResumeHydration, requ
     h.titleAtResolve = issued;
     try {
       if (summary === undefined || hydrationInvalidated(st, s, h) || holdsChosenTitle(s)) return;
-      adoptResumeTitle(s, summary, h.sessionId);
+      s.adoptAutoTitle(summary, h.sessionId);
       h.titleAtResolve = titleStateOf(s);
       st.post({ type: "tabRenamed", tabId: s.tabId, title: s.title });
     } catch (error) {
@@ -1139,17 +1124,14 @@ async function runResumeHydrationStages(
     if (invalidated()) return abort("引き継ぎ元の題名の読み取り中にセッションが変化しました");
     const restoredContextUsage = restoredHandoffContextUsage(storedContextUsage);
     const unreadableLineCount = restoredHandoffUnreadableLineCount(extensionContext?.globalState.get(handoffUnreadableLinesKey(h.sessionId)));
-    s.handoffSource = {
+    s.handoffSource = handoffSourceSnapshot(h.sessionId, {
       sessionId: sourceId,
-      ...(sourceTitle !== undefined ? { title: sourceTitle } : {}),
-      ...(forkEnvelope.snapshot.compact !== undefined
-        ? { compact: forkEnvelope.snapshot.compact }
-        : {}),
-      ...(restoredContextUsage !== undefined ? { contextUsage: restoredContextUsage } : {}),
+      title: sourceTitle,
+      compact: forkEnvelope.snapshot.compact,
+      contextUsage: restoredContextUsage,
       utteranceCount: forkEnvelope.userUtterances.length,
-      ...(unreadableLineCount !== undefined ? { unreadableLineCount } : {}),
-      detailRunId: restoredHandoffRunId(h.sessionId),
-    };
+      unreadableLineCount,
+    });
   }
 
   draft.generation = s.generation;
@@ -1182,10 +1164,7 @@ async function runResumeHydrationStages(
   h.liveCommitCursor = 0;
   try {
     registerConversationHistory(historyScopeKey(s), conversation.messages, currentScopeMax());
-    output.appendLine(
-      `[${s.title}] 会話履歴を登録: ${conversation.messages.length}件 ` +
-        `malformed=${conversation.malformedLineCount} uuid欠落=${conversation.droppedWithoutUuidCount}`
-    );
+    output.appendLine(conversationHistoryRegisteredLogLine(s.title, conversation));
   } catch (error) {
     releaseConversationHistory(historyScopeKey(s));
     output.appendLine(`[${s.title}] 会話履歴の登録に失敗: ${String(error)}`);
@@ -1198,10 +1177,9 @@ async function runResumeHydrationStages(
     !holdsChosenTitle(s)
   ) {
     if (resolvedTitle) {
-      adoptResumeTitle(s, resolvedTitle, h.sessionId);
+      s.adoptAutoTitle(resolvedTitle, h.sessionId);
     } else if (h.liveTitleCandidate) {
-      s.title = displayTitleFromSummary(h.liveTitleCandidate, s.tabId);
-      s.autoTitled = true;
+      s.adoptAutoTitle(h.liveTitleCandidate);
     }
   }
   stage("commit");

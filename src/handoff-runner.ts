@@ -12,6 +12,7 @@ import {
   acceptCompactSummary,
   COMPACT_INSTRUCTION,
   ENVELOPE_PREAMBLE,
+  type CompactAcceptResult,
 } from "./handoff-accept";
 import {
   buildHandoffEnvelopeV2,
@@ -37,6 +38,7 @@ import type { OrchestrationEffort } from "./orchestration-executors";
 import { foldLegacyEntries, isStateFileId, type HandoffContextStore, type HandoffRegistry, type HandoffRegistryName, type LegacyMemento } from "./state-files";
 import { errorCode } from "./transient-fs";
 import { errorText } from "./error-text";
+import { formatHandoffElapsed } from "./handoff-format";
 import { asObjectRecord, isObjectRecord } from "./object-record";
 import { sdkClaudeCodeVersion } from "./sdk-cli-version";
 
@@ -450,6 +452,19 @@ function preservedResponseIds(
   return ids;
 }
 
+type CompactSummaryCheck =
+  | { kind: "count"; count: number }
+  | { kind: "rejected"; raw: string; accepted: Extract<CompactAcceptResult, { ok: false }> }
+  | { kind: "accepted" };
+
+function checkCompactSummary(records: readonly Record<string, unknown>[], boundaryIndex: number): CompactSummaryCheck {
+  const summaries = compactSummariesAfter(records, boundaryIndex);
+  if (summaries.length !== 1) return { kind: "count", count: summaries.length };
+  const raw = verbatimTextOf(summaries[0]);
+  const accepted = acceptCompactSummary(raw);
+  return accepted.ok ? { kind: "accepted" } : { kind: "rejected", raw, accepted };
+}
+
 function forkIncompleteReason(
   records: readonly Record<string, unknown>[],
   forkSessionId: string
@@ -457,10 +472,9 @@ function forkIncompleteReason(
   const lastBoundary = lastCompactBoundaryIndex(records);
   if (lastBoundary < 0) return `no_boundary(records=${records.length})`;
 
-  const summaries = compactSummariesAfter(records, lastBoundary);
-  if (summaries.length !== 1) return `summary=${summaries.length}`;
-  const accepted = acceptCompactSummary(verbatimTextOf(summaries[0]));
-  if (!accepted.ok) return `summary_rejected=${accepted.reason ?? "unknown"}`;
+  const summary = checkCompactSummary(records, lastBoundary);
+  if (summary.kind === "count") return `summary=${summary.count}`;
+  if (summary.kind === "rejected") return `summary_rejected=${summary.accepted.reason ?? "unknown"}`;
 
   const envelopes = records
     .filter((record, index) => index > lastBoundary && record.type === "user")
@@ -615,6 +629,13 @@ export class HandoffRunner {
 
   private query: { close?: () => void } | undefined;
 
+  private saveRejectedSummary(runId: string, raw: string, accepted: Extract<CompactAcceptResult, { ok: false }>): void {
+    this.deps.log(`handoff compact rejected: headings=${accepted.headings.length} body=${accepted.body.length} chars`);
+    void this.deps.writeDiagnostic?.(`${runId}-compact-rejected.txt`, raw)
+      .then((p) => this.deps.log(`handoff compact raw saved: ${p}`))
+      .catch((e) => this.deps.log(`handoff compact raw save failed: ${errorText(e)}`));
+  }
+
   private closeQuery(): void {
     try {
       this.query?.close?.();
@@ -693,11 +714,8 @@ export class HandoffRunner {
       abortController.abort();
       this.closeQuery();
     };
-    const seconds = (from: number | undefined): string => {
-      if (from === undefined) return l10n.t("none");
-      const total = Math.round((this.deps.now() - from) / 1000);
-      return total < 60 ? l10n.t("{0}s", total) : l10n.t("{0}m {1}s", Math.floor(total / 60), total % 60);
-    };
+    const seconds = (from: number | undefined): string =>
+      from === undefined ? l10n.t("none") : formatHandoffElapsed(this.deps.now() - from);
     const waitDetail = (): string => l10n.t(
       "{0} since last response, {1} since summary started, {2} responses, {3}",
       seconds(lastHeartbeatAt), seconds(resultAt), compactingHeartbeats,
@@ -726,10 +744,7 @@ export class HandoffRunner {
       this.transition("accepting");
       const accepted = acceptCompactSummary(hookInput.compact_summary);
       if (!accepted.ok) {
-        this.deps.log(`handoff compact rejected: headings=${accepted.headings.length} body=${accepted.body.length} chars`);
-        void this.deps.writeDiagnostic?.(`${runId}-compact-rejected.txt`, hookInput.compact_summary)
-          .then((p) => this.deps.log(`handoff compact raw saved: ${p}`))
-          .catch((e) => this.deps.log(`handoff compact raw save failed: ${errorText(e)}`));
+        this.saveRejectedSummary(runId, hookInput.compact_summary, accepted);
         if (this.commitTerminal(accepted.reason)) abortRun();
         return {};
       }
@@ -965,17 +980,13 @@ export class HandoffRunner {
               if (boundaryIndex <= priorBoundary) {
                 this.commitTerminal("commit_failed", "compact: no new boundary");
               } else {
-                const summaries = compactSummariesAfter(currentRecords, boundaryIndex);
-                if (summaries.length !== 1) {
-                  this.commitTerminal("commit_failed", `compact: summary=${summaries.length}`);
+                const summary = checkCompactSummary(currentRecords, boundaryIndex);
+                if (summary.kind === "count") {
+                  this.commitTerminal("commit_failed", `compact: summary=${summary.count}`);
                 } else {
-                  const persistedSummary = verbatimTextOf(summaries[0]);
-                  const accepted = acceptCompactSummary(persistedSummary);
-                  if (!accepted.ok) {
-                    void this.deps.writeDiagnostic?.(`${input.runId}-compact-rejected.txt`, persistedSummary)
-                      .then((p) => this.deps.log(`handoff compact raw saved: ${p}`))
-                      .catch((e) => this.deps.log(`handoff compact raw save failed: ${errorText(e)}`));
-                    this.commitTerminal(accepted.reason);
+                  if (summary.kind === "rejected") {
+                    this.saveRejectedSummary(input.runId, summary.raw, summary.accepted);
+                    this.commitTerminal(summary.accepted.reason);
                   } else {
                     const boundaryMetadata = asObjectRecord(currentRecords[boundaryIndex].compactMetadata);
                     const fromJsonl = parseCompactMetadata({ preTokens: boundaryMetadata?.preTokens, postTokens: boundaryMetadata?.postTokens });

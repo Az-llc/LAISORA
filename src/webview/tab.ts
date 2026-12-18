@@ -1,9 +1,10 @@
 import { createLoader } from "./loader";
-import { isChildCall } from "../spans";
+import { isChildCall, runsChanged } from "../spans";
 import { mergeAskChoice } from "./ask-choice";
 import { createSessionHeader } from "./session-header";
 import { remoteControlCardAction, remoteControlCardNotes, remoteControlCardState, remoteControlLabel } from "./remote-control-view";
-import { ACTIONS_MENU_GLYPH } from "./todo-edit";
+import { ACTIONS_MENU_GLYPH, todoChildMark, todoDot } from "./todo-edit";
+import { todoAddReplyLabel } from "../todo-labels";
 import { askCheckReading, isAskTabLinked, onAskCheckSharing, onTodoAsksClosedInTodo, ownAskChecks, todoAsksClosedInTodo, type AskCheckReading, type SavedMessageAskState } from "./todo-asks";
 import { addTodoToolCall, isTodoWriteTool, renderTodoHead, setTodoToolCardResult, todoToolCard } from "./todo-chat";
 import { renderTodoCrumbs, todoAgentLabel, todoAgentText, todoLinkHub, todoTabMarks } from "./todo-links";
@@ -47,23 +48,24 @@ import { pastRecordAction, type ShownConversationRecord } from "../event-window"
 import * as l10n from "@vscode/l10n";
 import { inputEl, logsEl, tabbarEl, usagePanelEl, sessionActionsEl, vscode } from "./dom";
 import { closeGlyphButton } from "./close-button";
-import { approvalCardTone, approvalRefSuffix, approvalTitle, approvalVerdict, approvalVerdictLabel, approvalVerdictTone, buildApprovalActions, buildApprovalBody, buildRawJsonDetails, buildRestoredApprovalCard } from "./approval";
+import { approvalAnswerText, approvalCardShell, approvalRefSuffix, approvalTitle, approvalVerdict, approvalVerdictLabel, approvalVerdictTone, askQuestionItem, buildApprovalActions, buildApprovalBody, buildRawJsonDetails, buildRestoredApprovalCard, markApprovalVerdict } from "./approval";
 import { buildElicitationCard, enableElicitationOpen } from "./elicitation-form";
 import { approvalDraftOf, dropApprovalDrafts, saveApprovalDraft, type AskQuestionDraft } from "./approval-drafts";
-import { clock, clockRange, formatDuration, monthDayClock, toolSummary } from "./format";
+import { clock, clockRange, formatDuration, monthDayClock, toolBlockLabel, toolSummary } from "./format";
 import { uiLocale } from "./l10n";
-import { formatHandoffTime, formatHandoffTokens } from "../handoff-format";
+import { formatHandoffElapsed, formatHandoffTime, formatHandoffTokens } from "../handoff-format";
 import { createCopyButton, externalLinkElement, renderMarkdownInto } from "./markdown";
+import { finishChatReply, formatChatReply } from "./reply-format";
 import { codeActionIcon, forgetCodeBlockStates } from "./markdown-codeblock";
-import { askHeading, askOptionContent, lockAskChoice, markReplacedCheck, rejectRenderedAsks, settleUncheckedAsks, updateAskCounters } from "./ask-view";
+import { askOptionContent, lockAskChoice, markReplacedCheck, rejectRenderedAsks, settleUncheckedAsks, updateAskCounters } from "./ask-view";
 import { linkSummaryWaits } from "./summary-view";
 import { composerLockOf } from "./composer-action";
 import { askQualityCheckEnabled, editSummaryEnabled, onEditSummaryChange, onWaitNotifyChange, waitNotifyEnabled } from "./menu";
 import { PUSH_NOTIFICATION_TOOL, foldWakeVisibility, waitNotifyLine, wakeLineAfterCall, wakeTurnHidden, type WakeLine, type WakeVisibility } from "../wait-notify";
 import { aggregateTurnEdits, buildEditSummaryCard, type TurnFileEdit } from "./edit-summary-card";
-import { approvalItemId, askStateLookup, createYouItems, encodeAskDismissal, encodeAskResolution, youAnchor, type AskIdentity, type AskResolutionRecord, type AskStateKey, type YouItemsReader } from "./you-items";
+import { askStateLookup, createYouItems, encodeAskDismissal, encodeAskResolution, youAnchor, type AskIdentity, type AskResolutionRecord, type AskStateKey, type YouItemsReader } from "./you-items";
 import { findCommitBoundary, joinRecordTexts, prependRecordParts, recordSeparator, withoutRetracted, type RecordTextPart } from "../commit-boundary";
-import { SEG_TAIL_CLASS, breaksParagraph, cardHome, compareTurnOrder, editSummaryPlace, labelPendingParts, legacyAskKeys, locateInParts, mergedParagraph, paragraphKey, paragraphText, prependTurnLayout, turnLabelModel, type ModelMark, type TurnItem, type TurnOrder, type TurnParagraph } from "./turn-layout";
+import { SEG_CHUNK_CLASS, SEG_COMMITTED_CLASS, SEG_TAIL_CLASS, breaksParagraph, cardHome, compareTurnOrder, editSummaryPlace, labelPendingParts, legacyAskKeys, locateInParts, mergedParagraph, paragraphKey, paragraphText, prependTurnLayout, turnLabelModel, type ModelMark, type TurnItem, type TurnOrder, type TurnParagraph } from "./turn-layout";
 import { isConvMessageEvent, isConvRenderableEvent, permissionDeniedTarget } from "../conv-renderable";
 import { writesLostNotices, type WritesLostNotice } from "../session-writes-lost";
 import { CONFIG_FILE_INVALID, type InvalidConfigOpenTarget, type InvalidConfigShown } from "../invalid-config-file";
@@ -510,11 +512,6 @@ function markUserMessageCancelled(block: HTMLElement): void {
   block.appendChild(label);
 }
 
-function handoffElapsedText(ms: number): string {
-  const total = Math.max(0, Math.round(ms / 1000));
-  return total < 60 ? l10n.t("{0}s", total) : l10n.t("{0}m {1}s", Math.floor(total / 60), total % 60);
-}
-
 function handoffRunningText(msg: HandoffStatusMessage): string {
   const progress = msg.progress;
   if (msg.phase === "compacting" && progress !== undefined && progress.heartbeats > 0) {
@@ -522,7 +519,7 @@ function handoffRunningText(msg: HandoffStatusMessage): string {
     return l10n.t(
       "Handing off… (summarizing · {0} responses · {1} {2})",
       progress.heartbeats,
-      handoffElapsedText(progress.elapsedMs),
+      formatHandoffElapsed(progress.elapsedMs),
       origin
     );
   }
@@ -646,12 +643,24 @@ function turnSegSelector(turnId: string): string {
   return `.block.assistant-turn[data-turn-id="${CSS.escape(turnId)}"] > .assistant-seg`;
 }
 
+function safetyFilterText(category: string): string {
+  return l10n.t("Safety filter: {0}", category);
+}
+
 function restoreFailedText(original: string): string {
   return l10n.t("Could not restore the original model {0}. Please switch the model manually.", original);
 }
 
 function pastMessageBlock(role: "user" | "assistant" | "system"): HTMLDivElement {
   return pastBlock(role === "system" ? "block system" : role === "user" ? "block user replayed" : "block assistant replayed");
+}
+
+function replayedMessageAt(ev: { recordedAt?: number; sentAt?: number }): number | undefined {
+  return ev.recordedAt ?? ev.sentAt;
+}
+
+function replayedFootAt(ev: { role: string; recordedAt?: number; sentAt?: number }): number | undefined {
+  return ev.role === "assistant" ? ev.recordedAt : replayedMessageAt(ev);
 }
 
 function pastApprovalCard(approval: RestoredApprovalCard, tabId: string): HTMLElement {
@@ -672,14 +681,55 @@ export function closeTabAction(tabId: string, title: string): { label: string; r
   return { label: l10n.t("Close {0}", title), run: () => vscode.postMessage({ type: "closeTab", tabId }) };
 }
 
-function setToolMeta(rowSummary: Element, text: string): void {
-  let metaEl = rowSummary.querySelector<HTMLElement>(".tool-meta");
-  if (!metaEl) {
-    metaEl = document.createElement("span");
-    metaEl.className = "tool-meta";
-    rowSummary.insertBefore(metaEl, rowSummary.querySelector(".tool-elapsed"));
+function toolAtElement(startedAt: number): HTMLSpanElement {
+  const at = document.createElement("span");
+  at.className = "tool-at";
+  at.textContent = startedAt > 0 ? clockLabel(startedAt) : "";
+  return at;
+}
+
+function toolElapsedElement(rowSummary: Element): HTMLElement {
+  let elapsedEl = rowSummary.querySelector<HTMLElement>(".tool-elapsed");
+  if (!elapsedEl) {
+    elapsedEl = document.createElement("span");
+    elapsedEl.className = "tool-elapsed";
+    rowSummary.appendChild(elapsedEl);
   }
-  metaEl.textContent = text;
+  return elapsedEl;
+}
+
+function paintToolRow(row: HTMLElement, data: WorkRowData): void {
+  row.classList.remove("running", "done", "failed");
+  if (data.status !== "stale") row.classList.add(data.status);
+  const status = row.querySelector<HTMLElement>(".tool-status");
+  if (status) {
+    status.className = `tool-status ${data.status}${data.statusGlyph === "🔄" ? " bg-running" : ""}`;
+    status.replaceChildren(data.status === "running" ? createLoader(12) : document.createTextNode(data.statusGlyph ?? TOOL_STATUS_GLYPH[data.status]));
+  }
+  const rowSummary = row.querySelector("summary");
+  if (rowSummary) {
+    let metaEl = rowSummary.querySelector<HTMLElement>(".tool-meta");
+    if (data.metaText === undefined) metaEl?.remove();
+    else {
+      if (!metaEl) {
+        metaEl = document.createElement("span");
+        metaEl.className = "tool-meta";
+        rowSummary.insertBefore(metaEl, rowSummary.querySelector(".tool-elapsed"));
+      }
+      metaEl.textContent = data.metaText;
+    }
+    if (data.elapsedLabel !== undefined) toolElapsedElement(rowSummary).textContent = data.elapsedLabel;
+    else if (data.status !== "running") rowSummary.querySelector(".tool-elapsed")?.remove();
+  }
+  if (data.resultPreview !== undefined) {
+    let resultPre = row.querySelector<HTMLPreElement>(".tool-result");
+    if (!resultPre) {
+      resultPre = document.createElement("pre");
+      row.appendChild(resultPre);
+    }
+    resultPre.className = data.status === "failed" ? "tool-result tool-result-error" : "tool-result";
+    resultPre.textContent = data.resultPreview;
+  }
 }
 
 function scrollFlashBelowSticky(target: HTMLElement, stickyHeight: number): void {
@@ -795,9 +845,7 @@ function fillChips(chipsEl: HTMLElement, data: WorkRowData, models: readonly Mod
 }
 
 function shouldApplyAgentState(stored: WorkAgentStateView | undefined, incoming: WorkAgentStateView, acceptRunChange = false): boolean {
-  return stored === undefined || stored.revision < incoming.revision || (acceptRunChange && (stored.runStartedAt !== incoming.runStartedAt ||
-    stored.elapsedMs !== incoming.elapsedMs || stored.earlierRuns?.length !== incoming.earlierRuns?.length ||
-    stored.earlierRuns?.at(-1)?.[0] !== incoming.earlierRuns?.at(-1)?.[0] || stored.earlierRuns?.at(-1)?.[1] !== incoming.earlierRuns?.at(-1)?.[1]));
+  return stored === undefined || stored.revision < incoming.revision || (acceptRunChange && runsChanged(stored, incoming));
 }
 
 function taskLabel(item: WorkTaskItemView): string {
@@ -933,7 +981,7 @@ function clockLabel(timestamp: number): string {
 function buildSegParts(seg: HTMLElement): { committed: HTMLElement; tail: HTMLElement } {
   seg.textContent = "";
   const committed = document.createElement("div");
-  committed.className = "seg-committed";
+  committed.className = SEG_COMMITTED_CLASS;
   const tail = document.createElement("div");
   tail.className = SEG_TAIL_CLASS;
   seg.append(committed, tail);
@@ -1182,8 +1230,10 @@ export class Tab {
   }
 
   private renderReplyMarkdown(container: HTMLElement, text: string, replyId = this.currentAssistantBlock?.dataset.askSource ?? this.currentSegTurnId ?? this.currentTurnId ?? "", offset = 0, at?: number, order?: number, generation?: number, placedIn: HTMLElement = container): void {
+    const isTail = container.classList.contains(SEG_TAIL_CLASS);
     if (this.inWakeText(placedIn, order === undefined || generation === undefined ? undefined : [generation, order])) {
       renderMarkdownInto(container, text, this.tabId);
+      if (!isTail) formatChatReply(container);
       return;
     }
     const event = this.askReplyEvents.get(replyId) ?? this.askReplyEvents.get(this.currentSegTurnId ?? "");
@@ -1226,7 +1276,7 @@ export class Tab {
         } else this.ticksWithoutRecord = true;
         this.youStore.tick(id, this.checkReading(id, legacy(id)).resolved);
       },
-    }, { replyFigures: !container.classList.contains(SEG_TAIL_CLASS) });
+    }, { replyFigures: !isTail });
     this.youStore.retain(replyId, offset, Math.max(offset + text.length, this.askRenderEnds.get(container) ?? 0), ids);
     this.askRenderEnds.set(container, offset + text.length);
     if (ids.size > 0) {
@@ -1239,6 +1289,7 @@ export class Tab {
       this.askCountersScheduled = true;
       queueMicrotask(() => { this.askCountersScheduled = false; this.refreshAskViews(); });
     }
+    if (!isTail) formatChatReply(container);
   }
 
   readonly planPanel: PlanPanel;
@@ -1427,8 +1478,8 @@ export class Tab {
   private readonly todoTurnCards = new Map<string, HTMLElement>();
   private readonly todoHeadEl = document.createElement("div");
   private readonly todoCrumbsEl = document.createElement("nav");
-  private readonly todoTabDotEl = document.createElement("span");
-  private readonly todoChildEl = document.createElement("span");
+  private readonly todoTabDotEl = todoDot(undefined, "todo-dot tab-todo-dot");
+  private readonly todoChildEl = todoChildMark("tab-todo-child");
   private readonly unreadEl = document.createElement("span");
   private unreadReplies = 0;
 
@@ -2059,7 +2110,7 @@ export class Tab {
   }
 
   private fallbackLogText(ev: Extract<NormalizedEvent, { kind: "model_refusal_fallback" }>): string {
-    return [this.fallbackText(ev), ev.category ? l10n.t("Safety filter: {0}", ev.category) : undefined,
+    return [this.fallbackText(ev), ev.category ? safetyFilterText(ev.category) : undefined,
       ev.explanation, this.fallbackStatusText(ev)].filter(Boolean).join(" ");
   }
 
@@ -2067,7 +2118,7 @@ export class Tab {
     if (ev.category) {
       const category = document.createElement("p");
       category.className = "you-kind";
-      category.textContent = l10n.t("Safety filter: {0}", ev.category);
+      category.textContent = safetyFilterText(ev.category);
       block.append(category);
     }
     if (ev.explanation) {
@@ -2337,12 +2388,7 @@ export class Tab {
       e.stopPropagation();
       closeAction.run();
     };
-    this.todoTabDotEl.className = "todo-dot tab-todo-dot";
-    this.todoTabDotEl.setAttribute("aria-hidden", "true");
     this.todoTabDotEl.hidden = true;
-    this.todoChildEl.className = "tab-todo-child";
-    this.todoChildEl.textContent = "↳";
-    this.todoChildEl.setAttribute("aria-hidden", "true");
     this.todoChildEl.hidden = true;
     this.unreadEl.className = "tab-unread";
     this.unreadEl.hidden = true;
@@ -3033,8 +3079,10 @@ export class Tab {
     if (target === "conv") this.endAssistantTurnBeforeConvBlock();
     const div = document.createElement("div");
     div.className = `block ${cls}`;
-    if (markdown) renderMarkdownInto(div, text, this.tabId);
-    else div.textContent = text;
+    if (markdown) {
+      renderMarkdownInto(div, text, this.tabId);
+      formatChatReply(div);
+    } else div.textContent = text;
     if (target === "conv") {
       if (div.classList.contains("user")) this.prependTurnLabel(div, "user");
       else if (div.classList.contains("assistant")) this.prependTurnLabel(div, "assistant", model);
@@ -3433,19 +3481,7 @@ export class Tab {
         data.metaText = unconfirmedStaleText();
       }
       const row = this.toolCards.get(toolUseId);
-      if (row) {
-        row.classList.remove("running");
-        const status = row.querySelector<HTMLElement>(".tool-status");
-        if (status) {
-          status.className = "tool-status stale";
-          status.textContent = TOOL_STATUS_GLYPH.stale;
-        }
-        const rowSummary = row.querySelector("summary");
-        if (rowSummary) {
-          if (data.elapsedLabel === undefined) rowSummary.querySelector(".tool-elapsed")?.remove();
-          setToolMeta(rowSummary, unconfirmedStaleText());
-        }
-      }
+      if (row) paintToolRow(row, data);
       const agent = this.agentCards.get(toolUseId);
       if (agent) {
         agent.statusEl.className = "tool-status stale";
@@ -3593,14 +3629,11 @@ export class Tab {
     chipsEl.className = "agent-chips";
     const meta = document.createElement("span");
     meta.className = "agent-meta";
-    const at = document.createElement("span");
-    at.className = "tool-at";
-    at.textContent = data.startedAt > 0 ? clockLabel(data.startedAt) : "";
     const name = document.createElement("span");
     name.className = "tool-name";
     name.textContent = l10n.t("AGENT");
     nameEl.appendChild(chipsEl);
-    summary.append(at, status, name, nameEl, meta);
+    summary.append(toolAtElement(data.startedAt), status, name, nameEl, meta);
     card.appendChild(summary);
     const childrenEl = document.createElement("div");
     childrenEl.className = "agent-children";
@@ -3668,46 +3701,25 @@ export class Tab {
 
   private buildToolRowDom(data: WorkRowData): HTMLDetailsElement {
     const row = document.createElement("details");
-    row.className = data.status === "stale" ? "tool-row" : `tool-row ${data.status}`;
+    row.className = "tool-row";
     row.dataset.toolUseId = data.toolUseId;
     const rowSummary = document.createElement("summary");
-    const at = document.createElement("span");
-    at.className = "tool-at";
-    at.textContent = data.startedAt > 0 ? clockLabel(data.startedAt) : "";
     const status = document.createElement("span");
-    status.className = `tool-status ${data.status}${data.statusGlyph === "🔄" ? " bg-running" : ""}`;
-    status.replaceChildren(data.status === "running" ? createLoader(12) : document.createTextNode(data.statusGlyph ?? TOOL_STATUS_GLYPH[data.status]));
+    status.className = "tool-status";
     const name = document.createElement("span");
     name.className = "tool-name";
     name.textContent = isTaskTool(data.toolName) ? l10n.t("TASK") : data.toolName;
     const preview = document.createElement("span");
     preview.className = isTaskTool(data.toolName) ? "tool-preview tool-preview-ui" : "tool-preview";
     preview.textContent = data.summaryText;
-    rowSummary.append(at, status, name, preview);
-    if (data.metaText !== undefined) {
-      const metaEl = document.createElement("span");
-      metaEl.className = "tool-meta";
-      metaEl.textContent = data.metaText;
-      rowSummary.appendChild(metaEl);
-    }
-    if (data.elapsedLabel !== undefined) {
-      const elapsedEl = document.createElement("span");
-      elapsedEl.className = "tool-elapsed";
-      elapsedEl.textContent = data.elapsedLabel;
-      rowSummary.appendChild(elapsedEl);
-    }
+    rowSummary.append(toolAtElement(data.startedAt), status, name, preview);
     row.appendChild(rowSummary);
 
     const inputPre = document.createElement("pre");
     inputPre.className = "tool-input";
     inputPre.textContent = data.inputPreview;
     row.appendChild(inputPre);
-    if (data.resultPreview !== undefined) {
-      const resultPre = document.createElement("pre");
-      resultPre.className = data.status === "failed" ? "tool-result tool-result-error" : "tool-result";
-      resultPre.textContent = data.resultPreview;
-      row.appendChild(resultPre);
-    }
+    paintToolRow(row, data);
     return row;
   }
 
@@ -3911,9 +3923,9 @@ export class Tab {
     const boundary = findCommitBoundary(text, 0);
     this.assistantBuffer = text;
     this.committedLen = boundary > 0 ? boundary : 0;
-    const block = document.createElement("div");
-    this.renderReplyMarkdown(block, text.slice(0, this.committedLen), key, para.base, para.at, para.order?.[1], para.order?.[0], seg);
+    const block = element("div", SEG_CHUNK_CLASS);
     this.segCommittedEl.replaceChildren(block);
+    this.renderReplyMarkdown(block, text.slice(0, this.committedLen), key, para.base, para.at, para.order?.[1], para.order?.[0], seg);
     this.renderReplyMarkdown(this.segTailEl, text.slice(this.committedLen), key, this.committedLen + para.base);
   }
 
@@ -3943,9 +3955,9 @@ export class Tab {
     if (boundary > this.committedLen && this.segCommittedEl) {
       const chunk = this.assistantBuffer.slice(this.committedLen, boundary);
       if (chunk.trim()) {
-        const block = document.createElement("div");
-        this.renderReplyMarkdown(block, chunk, undefined, this.committedLen + this.segBase(this.currentAssistantBlock), undefined, undefined, undefined, this.currentAssistantBlock);
+        const block = element("div", SEG_CHUNK_CLASS);
         this.segCommittedEl.appendChild(block);
+        this.renderReplyMarkdown(block, chunk, undefined, this.committedLen + this.segBase(this.currentAssistantBlock), undefined, undefined, undefined, this.currentAssistantBlock);
       }
       this.committedLen = boundary;
     }
@@ -4074,11 +4086,12 @@ export class Tab {
         if (this.segTailEl && this.segCommittedEl) {
           const rest = this.assistantBuffer.slice(this.committedLen);
           if (rest.trim()) {
-            const block = document.createElement("div");
-            this.renderReplyMarkdown(block, rest, undefined, this.committedLen + this.segBase(seg), undefined, undefined, undefined, seg);
+            const block = element("div", SEG_CHUNK_CLASS);
             this.segCommittedEl.appendChild(block);
+            this.renderReplyMarkdown(block, rest, undefined, this.committedLen + this.segBase(seg), undefined, undefined, undefined, seg);
           }
           this.segTailEl.remove();
+          finishChatReply(seg);
         } else {
           this.renderReplyMarkdown(seg, this.assistantBuffer);
         }
@@ -4250,15 +4263,13 @@ export class Tab {
       this.logRunningLabels.set(id, update);
       update(Date.now());
     } else if (row && data?.status === "running" && data.startedAt > 0) {
-      const summary = row.querySelector("summary")!;
-      let elapsed = summary.querySelector<HTMLElement>(".tool-elapsed");
-      if (!elapsed) { elapsed = document.createElement("span"); elapsed.className = "tool-elapsed"; summary.appendChild(elapsed); }
-      const update = (now: number) => { elapsed!.textContent = formatDuration(Math.max(0, now - data.startedAt)); };
+      const elapsed = toolElapsedElement(row.querySelector("summary")!);
+      const update = (now: number) => { elapsed.textContent = formatDuration(Math.max(0, now - data.startedAt)); };
       this.logRunningLabels.set(id, update);
       update(Date.now());
     }
     if (row) for (const pre of Array.from(row.querySelectorAll<HTMLElement>(":scope > pre"))) {
-      pre.dataset.label = pre.classList.contains("tool-input") ? l10n.t("INPUT") : pre.classList.contains("tool-result-error") ? l10n.t("ERROR") : l10n.t("RESULT");
+      pre.dataset.label = toolBlockLabel(pre.classList.contains("tool-input") ? "input" : "result", pre.classList.contains("tool-result-error"));
     }
     if (agent) for (const result of Array.from(agent.card.querySelectorAll<HTMLElement>(":scope > .agent-result"))) result.dataset.label = l10n.t("REPORT");
   }
@@ -4478,7 +4489,7 @@ export class Tab {
     const { button, status } = createCopyButton("msg-copy-button", l10n.t("Copy reply"), source);
     const time = Tab.footerTime(at, "reply-footer-time");
     if (time !== null) footer.appendChild(time);
-    footer.appendChild(this.replyTodoButton("todoAdd", l10n.t("Add to ToDo"), replyId, false));
+    footer.appendChild(this.replyTodoButton("todoAdd", todoAddReplyLabel(), replyId, false));
     footer.appendChild(this.replyTodoButton("todoStart", l10n.t("Add to ToDo and start a new conversation"), replyId, true));
     const separator = document.createElement("span");
     separator.className = "reply-todo-separator";
@@ -5320,8 +5331,7 @@ export class Tab {
         : ev.role === "system" ? this.addBlock("system", ev.text)
         : this.addBlock("assistant replayed", ev.text, false, "conv", ev.model ?? null);
     if (ev.role === "assistant") {
-      if (ev.uuid) this.recordReplyIds.add(ev.uuid);
-      this.renderReplyMarkdown(block, ev.text, ev.uuid ?? `replay:${ev.generation}:${ev.seq}`, 0, ev.recordedAt ?? 0, ev.seq, ev.generation);
+      this.renderReplayedReply(block, ev);
       this.prependTurnLabel(block, "assistant", ev.model ?? null);
       if (this.tabId === activeTabId) refreshFind();
     }
@@ -5330,10 +5340,28 @@ export class Tab {
       appendImageSlots(block, this.tabId, ev.imageRefs);
       scheduleImageLoads(this);
     }
-    this.observeSessionTime(ev.recordedAt ?? ev.sentAt);
-    if (ev.role === "user") this.appendUserFoot(block, ev.recordedAt ?? ev.sentAt ?? undefined, ev.text);
-    else if (ev.role === "assistant") this.appendReplyFooter(ev.recordedAt, () => ev.text, () => ev.uuid || undefined);
+    this.observeSessionTime(replayedMessageAt(ev));
+    if (ev.role === "user") this.appendUserFoot(block, replayedFootAt(ev), ev.text);
+    else if (ev.role === "assistant") this.appendReplyFooter(replayedFootAt(ev), () => ev.text, () => ev.uuid || undefined);
     this.scrollToBottom("conv");
+  }
+
+  private renderReplayedReply(div: HTMLElement, ev: Extract<NormalizedEvent, { kind: "replayed_message" }>): void {
+    if (ev.uuid) this.recordReplyIds.add(ev.uuid);
+    this.renderReplyMarkdown(div, ev.text, ev.uuid ?? `replay:${ev.generation}:${ev.seq}`, 0, ev.recordedAt ?? 0, ev.seq, ev.generation);
+  }
+
+  private appendPastMessageFoot(
+    frag: DocumentFragment,
+    div: HTMLElement,
+    role: PastMessageRef["role"],
+    at: number | undefined,
+    text: string,
+    source: () => string | Promise<string>,
+    replyId: () => string | undefined
+  ): void {
+    if (role === "user") this.appendUserFoot(div, at, text, source);
+    else if (role === "assistant") frag.appendChild(this.buildReplyFooter(at, source, replyId));
   }
 
   private finishTurnWork(work: WorkEventInfo | undefined): void {
@@ -5563,24 +5591,19 @@ export class Tab {
       }
     }
 
-    if (ev.work.agents?.some((agent) => agent.toolUseId === ev.toolUseId)) {
-      this.flushDelta();
-      const card = this.createAgentCard(ev);
-      if (isHistory) card.classList.add("replayed");
-      this.placeWork(card, placement, `🤖 ${toolSummary(ev)}`);
-      this.renderAgentMeta(ev.toolUseId);
-      if (!isHistory) this.updateStrip();
-      this.scrollToBottom("work");
-      return;
-    }
-
     this.flushDelta();
-    const summaryText = toolSummary(ev);
-    const row = this.buildToolRow(ev, summaryText);
-    if (isHistory) row.classList.add("replayed");
-    this.placeWork(row, placement, `${ev.toolName}: ${summaryText}`);
+    this.placeStartedWork(ev, placement, isHistory ? ["replayed"] : []);
     if (!isHistory) this.updateStrip();
     this.scrollToBottom("work");
+  }
+
+  private placeStartedWork(ev: Extract<NormalizedEvent, { kind: "tool_call_started" }>, placement: WorkPlacementView, classes: readonly string[]): void {
+    const summaryText = toolSummary(ev);
+    const isAgent = ev.work?.agents?.some((agent) => agent.toolUseId === ev.toolUseId) === true;
+    const el = isAgent ? this.createAgentCard(ev) : this.buildToolRow(ev, summaryText);
+    el.classList.add(...classes);
+    this.placeWork(el, placement, isAgent ? `🤖 ${summaryText}` : `${ev.toolName}: ${summaryText}`);
+    if (isAgent) this.renderAgentMeta(ev.toolUseId);
   }
 
   private onToolCallFinished(ev: Extract<NormalizedEvent, { kind: "tool_call_finished" }>, activityChanged: boolean): void {
@@ -5653,42 +5676,7 @@ export class Tab {
         return true;
       }
 
-      const row = this.toolCards.get(targetId);
-      if (row) {
-        row.classList.remove("running");
-        row.classList.remove("failed", "done");
-        if (finalStatus !== "stale") row.classList.add(finalStatus);
-        const status = row.querySelector<HTMLElement>(".tool-status");
-        if (status) {
-          status.className = `tool-status ${finalStatus}`;
-          status.textContent = finalGlyph;
-        }
-        const rowSummary = row.querySelector("summary");
-        if (rowSummary) {
-          if (finalStatus === "stale") setToolMeta(rowSummary, notifiedStaleText(notifStatus));
-          else rowSummary.querySelector(".tool-meta")?.remove();
-          if (startedAt !== undefined) {
-            let elapsedEl = rowSummary.querySelector<HTMLElement>(".tool-elapsed");
-            if (!elapsedEl) {
-              elapsedEl = document.createElement("span");
-              elapsedEl.className = "tool-elapsed";
-              rowSummary.appendChild(elapsedEl);
-            }
-            elapsedEl.textContent = formatDuration(elapsedMs);
-          }
-        }
-        if (ev.resultPreview) {
-          let resultPre = row.querySelector<HTMLPreElement>(".tool-result");
-          if (!resultPre) {
-            resultPre = document.createElement("pre");
-            row.appendChild(resultPre);
-          }
-          resultPre.className = finalStatus === "failed" ? "tool-result tool-result-error" : "tool-result";
-          resultPre.textContent = ev.resultPreview;
-        }
-        return true;
-      }
-      return false;
+      return this.repaintToolRow(targetId);
     }
 
     const isAsyncAck =
@@ -5702,30 +5690,7 @@ export class Tab {
         data.metaText = l10n.t("Running in background");
         if (ev.resultPreview) data.resultPreview = ev.resultPreview;
       }
-      const row = this.toolCards.get(ev.toolUseId);
-      if (row) {
-        row.classList.add("running");
-        row.classList.remove("failed", "done");
-        const status = row.querySelector<HTMLElement>(".tool-status");
-        if (status) {
-          status.className = "tool-status running bg-running";
-          status.replaceChildren(createLoader(12));
-        }
-        const rowSummary = row.querySelector("summary");
-        if (rowSummary) {
-          setToolMeta(rowSummary, l10n.t("Running in background"));
-        }
-        if (ev.resultPreview) {
-          let resultPre = row.querySelector<HTMLPreElement>(".tool-result");
-          if (!resultPre) {
-            resultPre = document.createElement("pre");
-            row.appendChild(resultPre);
-          }
-          resultPre.className = "tool-result";
-          resultPre.textContent = ev.resultPreview;
-        }
-        return true;
-      }
+      if (this.repaintToolRow(ev.toolUseId)) return true;
       const agentEntry = this.agentCards.get(ev.toolUseId);
       if (agentEntry) {
         agentEntry.statusEl.className = "tool-status running bg-running";
@@ -5758,31 +5723,15 @@ export class Tab {
       return true;
     }
 
-    const row = this.toolCards.get(ev.toolUseId);
-    if (row) {
-      row.classList.remove("running");
-      row.classList.add(failed ? "failed" : "done");
-      const status = row.querySelector<HTMLElement>(".tool-status");
-      if (status) {
-        status.className = `tool-status ${failed ? "failed" : "done"}`;
-        status.textContent = failed ? TOOL_STATUS_GLYPH.failed : TOOL_STATUS_GLYPH.done;
-      }
-      const resultPre = document.createElement("pre");
-      resultPre.className = failed ? "tool-result tool-result-error" : "tool-result";
-      resultPre.textContent = ev.resultPreview;
-      row.appendChild(resultPre);
-      const rowSummary = row.querySelector("summary");
-      if (rowSummary && startedAt !== undefined) {
-        let elapsedEl = rowSummary.querySelector<HTMLElement>(".tool-elapsed");
-        if (!elapsedEl) {
-          elapsedEl = document.createElement("span");
-          elapsedEl.className = "tool-elapsed";
-          rowSummary.appendChild(elapsedEl);
-        }
-        elapsedEl.textContent = formatDuration(elapsedMs);
-      }
-    }
-    return row !== undefined;
+    return this.repaintToolRow(ev.toolUseId);
+  }
+
+  private repaintToolRow(toolUseId: string): boolean {
+    const row = this.toolCards.get(toolUseId);
+    if (row === undefined) return false;
+    const data = this.rowData.get(toolUseId);
+    if (data) paintToolRow(row, data);
+    return true;
   }
 
   private rememberOrphanFinish(ev: Extract<NormalizedEvent, { kind: "tool_call_finished" }>): void {
@@ -5988,23 +5937,22 @@ export class Tab {
       el.querySelectorAll("button").forEach((b) => ((b as HTMLButtonElement).disabled = true));
       el.querySelectorAll("input, select").forEach((i) => ((i as HTMLInputElement | HTMLSelectElement).disabled = true));
       const verdict = approvalVerdict(ev);
-      const tone = approvalVerdictTone(verdict);
-      el.classList.add(approvalCardTone(verdict));
       const det = el.querySelector<HTMLDetailsElement>("details.approval-det");
       const titleEl = det?.querySelector<HTMLElement>("summary.approval-title");
+      let verdictEl: HTMLElement | null = null;
       if (titleEl && !titleEl.querySelector(".approval-verdict")) {
-        const verdictEl = document.createElement("span");
-        verdictEl.className = `approval-verdict ${tone}`;
+        verdictEl = document.createElement("span");
         verdictEl.textContent = approvalVerdictLabel(verdict, ev.elicitation?.mode);
         titleEl.appendChild(verdictEl);
       }
+      markApprovalVerdict(el, verdictEl, verdict);
       if (det) det.open = false;
       if (ev.answers && Object.keys(ev.answers).length > 0 && !el.querySelector(".askq-answers-summary")) {
         const summary = document.createElement("div");
         summary.className = "askq-answers-summary";
         for (const [q, a] of Object.entries(ev.answers)) {
           const line = document.createElement("div");
-          line.textContent = l10n.t("Answer: {0} → {1}", q, a);
+          line.textContent = approvalAnswerText(q, a);
           summary.appendChild(line);
         }
         el.appendChild(summary);
@@ -6056,18 +6004,9 @@ export class Tab {
   private renderApproval(ev: Extract<NormalizedEvent, { kind: "approval_request" }>): void {
     const { requestId, toolName, rawInputJson, questions } = ev;
     this.endAssistantTurnBeforeConvBlock();
-    const div = document.createElement("div");
-    div.className = "block approval";
-    div.dataset.approval = requestId;
-    div.id = youAnchor(this.tabId, approvalItemId(requestId));
+    const { div, det, title } = approvalCardShell(this.tabId, requestId, "block approval", approvalTitle(toolName, questions !== undefined, ev.elicitation?.mode), true);
     this.approvalCards.set(requestId, div);
     const savedDraft = approvalDraftOf(this.tabId, requestId);
-    const det = document.createElement("details");
-    det.className = "approval-det";
-    det.open = true;
-    const title = document.createElement("summary");
-    title.className = "approval-title";
-    title.textContent = approvalTitle(toolName, questions !== undefined, ev.elicitation?.mode);
 
     if (ev.elicitation) {
       div.classList.add("elicitation-approval");
@@ -6114,9 +6053,7 @@ export class Tab {
       const restoredQuestions: Array<(resolved: Record<string, string> | undefined) => void> = [];
       if (savedQuestions !== undefined) this.restoredApprovalInputs.set(requestId, (resolved) => { for (const settle of restoredQuestions) settle(resolved); });
       const cards = questions.questions.map((q, questionIndex) => {
-        const card = document.createElement("div");
-        card.className = "askq-item laisora-ask ask-decide";
-        card.append(...askHeading("decide", q.question, `${questionIndex + 1} / ${questions.questions.length}`, q.header));
+        const card = askQuestionItem("div", q, questionIndex, questions.questions.length);
 
         const optsEl = document.createElement("div");
         optsEl.className = "askq-options ask-options";
@@ -6374,7 +6311,7 @@ export class Tab {
       Tab.applyFooterTime(footer, this.pastTurnCompletedAt.get(turnId));
     }
     this.refreshLatestReplyFooter();
-    this.convPrependedTotal += rendered;
+    const connection = this.noteConvPrepended(rendered);
     scheduleImageLoads(this);
     return {
       total: events.length,
@@ -6384,10 +6321,14 @@ export class Tab {
       continued,
       failed,
       failures,
-      connected: this.convEl.querySelectorAll("[data-conv-past]").length,
-      expectedConnected: this.convPrependedTotal,
+      ...connection,
     };
     });
+  }
+
+  private noteConvPrepended(added: number): { connected: number; expectedConnected: number } {
+    this.convPrependedTotal += added;
+    return { connected: this.convEl.querySelectorAll("[data-conv-past]").length, expectedConnected: this.convPrependedTotal };
   }
 
   private firstFrameOf(turnId: string, turns: PastTurns): HTMLElement | undefined {
@@ -6564,14 +6505,10 @@ export class Tab {
       }
       const div = pastMessageBlock(ev.role);
       this.registerConvMessageUuid(div, uuid);
-      if (ev.role === "assistant") {
-        if (uuid) this.recordReplyIds.add(uuid);
-        this.renderReplyMarkdown(div, ev.text, ev.uuid ?? `replay:${ev.generation}:${ev.seq}`, 0, ev.recordedAt ?? 0, ev.seq, ev.generation);
-      }
+      if (ev.role === "assistant") this.renderReplayedReply(div, ev);
       else div.textContent = ev.text;
-      this.placePastMessage(frag, div, ev, ev.recordedAt ?? ev.sentAt);
-      if (ev.role === "user") this.appendUserFoot(div, ev.recordedAt ?? ev.sentAt ?? undefined, ev.text);
-      else if (ev.role === "assistant") frag.appendChild(this.buildReplyFooter(ev.recordedAt, () => ev.text, () => uuid || undefined));
+      this.placePastMessage(frag, div, ev, replayedMessageAt(ev));
+      this.appendPastMessageFoot(frag, div, ev.role, replayedFootAt(ev), ev.text, () => ev.text, () => uuid || undefined);
       return "created";
     }
     if (ev.kind === "user_message") {
@@ -6671,8 +6608,7 @@ export class Tab {
           if (!loaded) throw new Error("the rest of the message did not load");
           return clipped.text;
         });
-        if (m.role === "user") this.appendUserFoot(div, m.timestamp, m.text, copySource);
-        else if (m.role === "assistant") frag.appendChild(this.buildReplyFooter(m.timestamp, copySource, () => m.uuid || undefined));
+        this.appendPastMessageFoot(frag, div, m.role, m.timestamp, m.text, copySource, () => m.uuid || undefined);
         if (clipped !== undefined && m.asksPastCut) void this.loadClippedRest(clipped, true, true);
       } catch (error) {
         failed++;
@@ -6684,7 +6620,7 @@ export class Tab {
     }
     this.prependConvHistory(frag);
     this.refreshLatestReplyFooter();
-    this.convPrependedTotal += rendered + dividersCreated;
+    const connection = this.noteConvPrepended(rendered + dividersCreated);
     scheduleImageLoads(this);
     return {
       total: items.length,
@@ -6692,8 +6628,7 @@ export class Tab {
       duplicates,
       failed,
       failures,
-      connected: this.convEl.querySelectorAll("[data-conv-past]").length,
-      expectedConnected: this.convPrependedTotal,
+      ...connection,
     };
     });
   }
@@ -7071,15 +7006,7 @@ export class Tab {
     const placement = ev.work?.placement;
     if (!placement) return "skipped";
     this.toolStartTimes.set(ev.toolUseId, ev.timestamp);
-    const isAgent = ev.work?.agents?.some((agent) => agent.toolUseId === ev.toolUseId) === true;
-    const el = isAgent ? this.createAgentCard(ev) : this.buildToolRow(ev, toolSummary(ev));
-    el.classList.add("replayed", "hll-past");
-    this.placeWork(
-      el,
-      placement,
-      isAgent ? `🤖 ${toolSummary(ev)}` : `${ev.toolName}: ${toolSummary(ev)}`
-    );
-    if (isAgent) this.renderAgentMeta(ev.toolUseId);
+    this.placeStartedWork(ev, placement, ["replayed", "hll-past"]);
     this.drainOrphanUpdates(ev.toolUseId);
     return "created";
   }

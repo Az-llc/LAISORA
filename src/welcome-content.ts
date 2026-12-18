@@ -18,6 +18,10 @@ export interface WelcomeUiNames { menuGlyph: string; handoffItem: string; appear
 
 export function welcomeNews(): Readonly<Record<string, readonly WelcomeNewsItem[]>> {
   return {
+    "1.23.0": [
+      { kind: "new", text: l10n.t("Claude's replies can now be laid out for easier reading: pick a look, align the numbers in a column, fold the parts from the evidence down, and change the text size and line spacing. Turn on the reply shape at the top of the same page first: the look, the column and the folding apply to replies written in it."), setting: "replyFormat" },
+      { kind: "new", text: l10n.t("Reply figures and the reply shape are no longer beta. When LAISORA updates, it also updates the reply shape you installed, unless you have edited the file.") },
+    ],
     "1.22.1": [
       { kind: "new", text: l10n.t("Click an image thumbnail in the message box to see it full size before you send it.") },
     ],
@@ -97,6 +101,7 @@ export function welcomeTips(ui: WelcomeUiNames): readonly WelcomeTip[] {
     { id: "resumeClaudeCode", kind: connecting, title: l10n.t("Resume Claude Code conversations too"), body: l10n.t("History ({0}) also lists conversations started in Claude Code or Claude Desktop. Pick one to continue it in LAISORA.", ui.historyButton) },
     { id: "roster", kind: delegating, title: l10n.t("Use a different model for each role"), body: l10n.t("With the agent roster, research, implementation and review each go to the model you chose. Work can also go to Codex or Antigravity."), setting: "orchestration" },
     { id: "workViews", kind: viewing, title: l10n.t("See how the work went"), body: l10n.t("Open SUMMARY, GRAPH, ANALYSIS or LOG from the view switch beside the conversation to see what took how long and what went to whom.") },
+    { id: "replyFormat", kind: viewing, title: l10n.t("Lay out replies for easier reading"), body: l10n.t("In the settings, turn on the reply shape, then choose how Claude's replies look, their text size and their line spacing while you watch a preview."), setting: "replyFormat" },
     { id: "editDiff", kind: viewing, title: l10n.t("Compare before and after an edit"), body: l10n.t("Click an edited file listed at the end of a reply to open the difference between before and after that turn.") },
     { id: "markdownExport", kind: tidying, title: l10n.t("Keep a conversation as Markdown"), body: l10n.t("From the tab menu ({0}), write the conversation out to a Markdown file.", ui.menuGlyph) },
     { id: "appearance", kind: tidying, title: l10n.t("Change LAISORA's colour and name"), body: l10n.t("Change the accent colour and the display name under \"{0}\" in the settings.", ui.appearanceSection), setting: "appearance" },

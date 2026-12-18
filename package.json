@@ -2,7 +2,7 @@
   "name": "laisora",
   "displayName": "LAISORA",
   "description": "%extension.description%",
-  "version": "1.22.1",
+  "version": "1.23.0",
   "publisher": "az-llc",
   "categories": [
     "AI",
@@ -260,6 +260,70 @@
           "default": false,
           "scope": "application",
           "description": "%config.laisora.replyFigures.enabled.description%"
+        },
+        "laisora.replyFormat.style": {
+          "type": "string",
+          "enum": [
+            "plain",
+            "label",
+            "card",
+            "lane",
+            "off"
+          ],
+          "default": "plain",
+          "scope": "application",
+          "description": "%config.laisora.replyFormat.style.description%",
+          "enumDescriptions": [
+            "%config.laisora.replyFormat.style.plain%",
+            "%config.laisora.replyFormat.style.label%",
+            "%config.laisora.replyFormat.style.card%",
+            "%config.laisora.replyFormat.style.lane%",
+            "%config.laisora.replyFormat.style.off%"
+          ]
+        },
+        "laisora.replyFormat.alignNumbers": {
+          "type": "boolean",
+          "default": true,
+          "scope": "application",
+          "description": "%config.laisora.replyFormat.alignNumbers.description%"
+        },
+        "laisora.replyFormat.foldSections": {
+          "type": "boolean",
+          "default": false,
+          "scope": "application",
+          "description": "%config.laisora.replyFormat.foldSections.description%"
+        },
+        "laisora.replyFormat.lineHeight": {
+          "type": "string",
+          "enum": [
+            "standard",
+            "wide",
+            "wider"
+          ],
+          "default": "standard",
+          "scope": "application",
+          "description": "%config.laisora.replyFormat.lineHeight.description%",
+          "enumDescriptions": [
+            "%config.laisora.replyFormat.lineHeight.standard%",
+            "%config.laisora.replyFormat.lineHeight.wide%",
+            "%config.laisora.replyFormat.lineHeight.wider%"
+          ]
+        },
+        "laisora.replyFormat.fontSize": {
+          "type": [
+            "string",
+            "number"
+          ],
+          "enum": [
+            "vscode",
+            12,
+            13,
+            14,
+            15
+          ],
+          "default": "vscode",
+          "scope": "application",
+          "description": "%config.laisora.replyFormat.fontSize.description%"
         },
         "laisora.remoteControl.showCard": {
           "type": "boolean",
@@ -695,7 +759,7 @@
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
-    "@anthropic-ai/claude-agent-sdk": "^0.3.347",
+    "@anthropic-ai/claude-agent-sdk": "^0.3.352",
     "@types/node": "^24.0.0",
     "@types/vscode": "^1.90.0",
     "@vscode/l10n": "0.0.18",

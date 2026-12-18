@@ -582,7 +582,8 @@ export function programName(word: string): string {
   return base.replace(/\.(exe|cmd|bat)$/i, "").toLowerCase();
 }
 
-const SHELL_CONDITION_WORDS = new Set(["if", "then", "else", "elif", "elseif", "do", "while", "until", "!"]);
+export const SHELL_CONDITION_WORD_LIST = ["if", "then", "else", "elif", "elseif", "do", "while", "until", "!"] as const;
+const SHELL_CONDITION_WORDS: ReadonlySet<string> = new Set(SHELL_CONDITION_WORD_LIST);
 const POWERSHELL_VARIABLE_RE = /^\$[A-Za-z_][\w:]*$/;
 export const POWERSHELL_ASSIGNMENT_RE = /^(?:[-+*/%]|\?\?)?=$/;
 export const POWERSHELL_ATTACHED_ASSIGNMENT_RE = /^\$[A-Za-z_][\w:]*(?:[-+*/%]|\?\?)?=$/;

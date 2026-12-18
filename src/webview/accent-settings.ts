@@ -1,5 +1,5 @@
 import * as l10n from "@vscode/l10n";
-import { DEFAULT_ACCENT_SETTINGS, isCustomAccent, resolveAccent, THEME_ACCENT, type AccentColor, type AccentSetting, type AccentSettings } from "../accent";
+import { ACCENT_COLORS, DEFAULT_ACCENT_SETTINGS, isCustomAccent, resolveAccent, THEME_ACCENT, type AccentColor, type AccentSetting, type AccentSettings } from "../accent";
 import { installAccent } from "./accent";
 import { handleSegmentedArrow, setRovingState } from "./segmented-keys";
 import { onUserLabelChange, userLabel } from "./user-label";
@@ -25,14 +25,16 @@ export function createAccentSettings(root: HTMLElement, write: (setting: AccentS
   choice.id = "setting-accent-color";
   choice.className = "settings-swatches";
   choice.setAttribute("role", "radiogroup");
-  const swatches = ([
-    ["theme", l10n.t("Follow theme")],
-    ["blue", l10n.t("Blue")],
-    ["orange", l10n.t("Orange")],
-    ["pink", l10n.t("Pink")],
-    ["green", l10n.t("Green")],
-    ["custom", l10n.t("Custom colour")],
-  ] as Array<[AccentColor, string]>).map(([value, text]) => {
+  const labels: Record<AccentColor, string> = {
+    theme: l10n.t("Follow theme"),
+    blue: l10n.t("Blue"),
+    orange: l10n.t("Orange"),
+    pink: l10n.t("Pink"),
+    green: l10n.t("Green"),
+    custom: l10n.t("Custom colour"),
+  };
+  const swatches = ACCENT_COLORS.map((value) => {
+    const text = labels[value];
     const button = buttonElement("settings-swatch");
     button.dataset.value = value;
     button.setAttribute("role", "radio");

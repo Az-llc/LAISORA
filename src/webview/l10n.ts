@@ -1,4 +1,5 @@
 import * as l10n from "@vscode/l10n";
+import { uiLanguageLocale } from "../ui-language";
 
 export function configureWebviewL10n(bundle: Record<string, string> | undefined): void {
   l10n.config({ contents: bundle ?? {} });
@@ -9,8 +10,7 @@ export function loadingHistoryText(): string {
 }
 
 export function uiLocale(): string {
-  const lang = typeof document === "undefined" ? "" : (document.documentElement?.lang ?? "");
-  return lang.toLowerCase().startsWith("ja") ? "ja-JP" : "en-US";
+  return uiLanguageLocale(typeof document === "undefined" ? "" : document.documentElement?.lang);
 }
 
 export function formatDateTime(ms: number | null): string {

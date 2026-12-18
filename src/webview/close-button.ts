@@ -8,3 +8,7 @@ export function closeGlyphButton<T extends HTMLButtonElement>(button: T, title =
   button.setAttribute("aria-label", label);
   return button;
 }
+
+export function clearSearchLabel(): string {
+  return l10n.t("Clear search");
+}

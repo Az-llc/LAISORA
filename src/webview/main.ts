@@ -5,9 +5,11 @@ import * as l10n from "@vscode/l10n";
 import { CLOSE_GLYPH, closeGlyphButton } from "./close-button";
 import { closeOnOutsideClick, popupToggle } from "./popup";
 import { installMarkProperties } from "./marks";
+import { installChatReplyFormat } from "./reply-format";
 
 const applyAccent = installAccent();
 installMarkProperties(document.documentElement);
+installChatReplyFormat();
 
 import type {
   AccountUsageRow,
@@ -29,7 +31,10 @@ import type {
 } from "../protocol";
 import { ACCOUNT_USAGE_REPLY_WAIT_MS, ALLOWED_IMAGE_MEDIA_TYPES, clearDuringTurnText, fallbackUnresolved, handoffSendLockedText, renameUsageText, isCurrentAccountUsageRow, isHistoryEvent, PROTOCOL_VERSION, RENAME_TITLE_MAX, isHostToWebview, transcriptWriteLockedText, withLocalEventDrop } from "../protocol";
 import { composerActionState, composerLockOf, type ComposerLockReason } from "./composer-action";
+import { paintComposerAction } from "./chrome-buttons";
 import { hasSessionRecord } from "../session-record";
+import { contextUsageTitle } from "../context-breakdown";
+import { planTokens } from "./plan-panel";
 import { followsDirectly, historyAnchorIndex, transcriptAnchorUuids, windowEvents } from "../event-window";
 import { findModelRow, modelsLoadingText, resolveModelDisplayName } from "../model-display-name";
 import { CLAUDE_EFFORTS, isOrchestrationEffort } from "../orchestration-executors";
@@ -66,6 +71,7 @@ import {
   closeAuthPicker,
   closeModeMenu,
   composerPlaceholder,
+  effortSelection,
   isComposerSendKey,
   initMenu,
   openAuthPicker,
@@ -417,14 +423,28 @@ function saveLeavingTabState(tabId: string): void {
   leaving.noteLeavingScroll();
 }
 
-export function setActiveTab(tabId: string, user = true): void {
-  if (!tabs.has(tabId)) return;
-  todoTab.setShown(false);
+function closeSurfacePopups(): void {
   closeSuggest();
   closeModeMenu();
   closeAuthPicker();
   closeLightbox();
   closeFindBar(false);
+}
+
+function markActiveTabButtons(activeId: string | null): void {
+  for (const [id, t] of tabs) {
+    const active = id === activeId;
+    t.tabBtn.classList.toggle("active", active);
+    t.tabBtn.setAttribute("aria-selected", active ? "true" : "false");
+    t.logEl.classList.toggle("active", active);
+    t.setSessionMenuActive(active);
+  }
+}
+
+export function setActiveTab(tabId: string, user = true): void {
+  if (!tabs.has(tabId)) return;
+  todoTab.setShown(false);
+  closeSurfacePopups();
   if (activeTabId && activeTabId !== tabId && tabs.has(activeTabId)) {
     saveLeavingTabState(activeTabId);
   }
@@ -440,12 +460,7 @@ export function setActiveTab(tabId: string, user = true): void {
     renderAttachments();
     persistState();
     vscode.postMessage({ type: "activeTab", tabId, ...(user ? { user: true as const } : {}) });
-    for (const [id, t] of tabs) {
-      t.tabBtn.classList.toggle("active", id === tabId);
-      t.tabBtn.setAttribute("aria-selected", id === tabId ? "true" : "false");
-      t.logEl.classList.toggle("active", id === tabId);
-      t.setSessionMenuActive(id === tabId);
-    }
+    markActiveTabButtons(tabId);
     revealActiveTabButton();
     tabs.get(tabId)!.updateStrip();
     refreshComposer();
@@ -465,11 +480,7 @@ function showTodoTab(): void {
     todoShowPending = true;
     return;
   }
-  closeSuggest();
-  closeModeMenu();
-  closeAuthPicker();
-  closeLightbox();
-  closeFindBar(false);
+  closeSurfacePopups();
   closeUsagePanel();
   if (activeTabId && tabs.has(activeTabId)) {
     saveLeavingTabState(activeTabId);
@@ -480,12 +491,7 @@ function showTodoTab(): void {
   todoDrawer.setActiveTab(null);
   workStageDrawer.setActiveTab(null);
   noteSurfaceChange();
-  for (const t of tabs.values()) {
-    t.tabBtn.classList.remove("active");
-    t.tabBtn.setAttribute("aria-selected", "false");
-    t.logEl.classList.remove("active");
-    t.setSessionMenuActive(false);
-  }
+  markActiveTabButtons(null);
   todoTab.setShown(true);
   revealActiveTabButton();
   logsEl.scrollTop = 0;
@@ -583,16 +589,7 @@ export function refreshChrome(): void {
   const t = activeTab();
   const lock = t === null ? null : composerLockOf(t);
   const action = composerActionState(t?.turnState ?? "idle", lock !== null);
-  if (action.action === "send") {
-    actionBtn.textContent = "➤";
-    actionBtn.className = "icon";
-    actionBtn.title = l10n.t("Send (Enter)");
-    actionBtn.setAttribute("aria-label", l10n.t("Send"));
-  } else {
-    actionBtn.textContent = "◼";
-    actionBtn.className = "icon stop";
-    setTitleAndAriaLabel(actionBtn, l10n.t("Stop"));
-  }
+  paintComposerAction(actionBtn, action.action);
   actionBtn.disabled = action.disabled;
   renderComposerLock(lock);
   convPrevBtn.disabled = t === null;
@@ -623,11 +620,11 @@ export function displayModelName(t: Tab | null): string | undefined {
 
 export function renderAuth(t: Tab | null): void {
   const auth = t?.auth ?? null;
-  const effort = auth?.effort === null ? l10n.t("Not used")
-    : auth?.effort ?? (t?.effortOverride ? l10n.t("{0} (requested)", t.effortOverride)
-      : t?.configEffort ? sourcedEffortLabel(t.configEffort, "configured")
-        : t?.defaultEffort ? sourcedEffortLabel(t.defaultEffort, "default")
-          : t?.appliedEffort === null ? l10n.t("Not used") : t?.appliedEffort ?? l10n.t("Unconfirmed"));
+  const { level, source } = effortSelection(t);
+  const effort = level === null ? l10n.t("Not used")
+    : level === undefined ? l10n.t("Unconfirmed")
+      : source === "requested" ? l10n.t("{0} (requested)", level)
+        : source === "configured" || source === "default" ? sourcedEffortLabel(level, source) : level;
   const model = displayModelName(t) || l10n.t("Model unconfirmed");
   const fallback = t !== null && fallbackUnresolved(t.modelFallback);
 
@@ -677,12 +674,16 @@ function omittedEventsNote(n: number): string {
   return l10n.t("{0} older events were omitted", n);
 }
 
+function tokenCountText(value: number | undefined): string {
+  return typeof value === "number" ? String(value) : l10n.t("not fetched");
+}
+
 function costText(totalCostUsd: number | undefined): string {
   return typeof totalCostUsd === "number" ? `$${totalCostUsd.toFixed(4)}` : l10n.t("cost not fetched");
 }
 
 function renderUsage(u: UsageSnapshot | null, contextUsage: Tab["contextUsage"] | null): void {
-  const contextTitle = contextUsage ? contextUsageLine(contextUsage) : null;
+  const contextTitle = contextUsage ? contextUsageTitle(contextUsageLine(contextUsage), contextUsage.breakdown, planTokens) : null;
   const chipText = contextUsage ? `ctx ${contextUsage.percentage}%` : CONTEXT_CHIP_EMPTY;
   if (!u) {
     usageEl.textContent = chipText;
@@ -690,19 +691,18 @@ function renderUsage(u: UsageSnapshot | null, contextUsage: Tab["contextUsage"] 
     else usageEl.removeAttribute("title");
     return;
   }
-  const f = (v: number | undefined) => (typeof v === "number" ? `${v}` : l10n.t("not fetched"));
   const cost = costText(u.totalCostUsd);
   const usageText =
     u.cacheCreationInputTokens !== undefined || u.cacheReadInputTokens !== undefined
       ? l10n.t(
           "Input {0} (cache write {1} / read {2}) · Output {3} · {4}",
-          f(u.inputTokens),
-          f(u.cacheCreationInputTokens),
-          f(u.cacheReadInputTokens),
-          f(u.outputTokens),
+          tokenCountText(u.inputTokens),
+          tokenCountText(u.cacheCreationInputTokens),
+          tokenCountText(u.cacheReadInputTokens),
+          tokenCountText(u.outputTokens),
           cost
         )
-      : l10n.t("Input {0} · Output {1} · {2}", f(u.inputTokens), f(u.outputTokens), cost);
+      : l10n.t("Input {0} · Output {1} · {2}", tokenCountText(u.inputTokens), tokenCountText(u.outputTokens), cost);
   usageEl.textContent = chipText;
   usageEl.title = `${contextTitle ? `${contextTitle}\n` : ""}${l10n.t("This turn's usage: {0}", usageText)}`;
 }
@@ -762,14 +762,13 @@ export function renderUsagePanel(): void {
   line.className = "usage-line";
   const curTab = activeTab();
   const u = curTab?.usage;
-  const nf = (v: number | undefined) => (v === undefined ? l10n.t("not fetched") : String(v));
   line.textContent = u
     ? l10n.t(
         "Last turn: input {0} / output {1} / cache write {2} read {3} / {4}",
-        nf(u.inputTokens),
-        nf(u.outputTokens),
-        nf(u.cacheCreationInputTokens),
-        nf(u.cacheReadInputTokens),
+        tokenCountText(u.inputTokens),
+        tokenCountText(u.outputTokens),
+        tokenCountText(u.cacheCreationInputTokens),
+        tokenCountText(u.cacheReadInputTokens),
         costText(u.totalCostUsd)
       )
     : l10n.t("Last turn: not measured yet");
@@ -1045,11 +1044,17 @@ function pagerRequestTimeoutMs(pager: HistoryPager): number {
   return pager.phase === "transcript" && pager.cursor === undefined ? CONV_FIRST_TRANSCRIPT_TIMEOUT_MS : HISTORY_REQUEST_TIMEOUT_MS;
 }
 
-function beginPagerRequest(pager: HistoryPager, requestId: string): number {
+function beginPagerRequest(pager: HistoryPager, requestId: string, onTimeout: () => void): void {
   pager.requestId = requestId;
   pager.status = "inflight";
   if (pager.timer !== undefined) clearTimeout(pager.timer);
-  return pagerRequestTimeoutMs(pager);
+  pager.timer = setTimeout(() => {
+    if (pager.requestId !== requestId) return;
+    pager.timer = undefined;
+    pager.status = "error";
+    pager.requestId = undefined;
+    onTimeout();
+  }, pagerRequestTimeoutMs(pager));
 }
 
 function cursorOrAnchor(pager: HistoryPager, anchor: HistoryPager["anchor"]): { cursor: string } | { anchor: NonNullable<HistoryPager["anchor"]> } {
@@ -1114,6 +1119,45 @@ function reportPrependConnectedMismatch(
     `${label} prepend accounting mismatch: connected=${result.connected} ` +
       `expected=${result.expectedConnected} (tab=${tabId})`
   );
+}
+
+function reportPrependAccounting(label: string, total: number, counts: Readonly<Record<string, number>>, tabId: string): void {
+  if (Object.values(counts).reduce((sum, count) => sum + count, 0) === total) return;
+  const parts = Object.entries(counts).map(([name, count]) => `${name}=${count}`).join(" ");
+  reportWebviewDiagnostic("error", `${label} prepend accounting mismatch: total=${total} ${parts} (tab=${tabId})`);
+}
+
+function pauseHiddenConvPager(tabId: string, pager: HistoryPager): boolean {
+  pager.retried = false;
+  if (convPaneVisible(tabId)) return false;
+  pager.status = "idle";
+  pager.chasePaused = true;
+  return true;
+}
+
+function prependConvPage<R extends { total: number; failed: number; failures: string[]; connected: number; expectedConnected: number }>(
+  tabId: string,
+  t: Tab,
+  pager: HistoryPager,
+  label: string,
+  prepend: () => R,
+  counts: (result: R) => Record<string, number>
+): R | undefined {
+  let result: R;
+  try {
+    result = prependPreservingView(logsEl, t.convEl, prepend);
+    t.noteConvContentShift();
+  } catch (error) {
+    pager.status = "error";
+    stopConvChase(pager);
+    failConvChaseProgress(tabId, "prepend-failed");
+    reportWebviewDiagnostic("error", `${label} prepend failed: ${String(error)} (tab=${tabId})`);
+    return undefined;
+  }
+  reportPrependPartialFailure(label, result, tabId);
+  reportPrependAccounting(label, result.total, counts(result), tabId);
+  reportPrependConnectedMismatch(label, result, tabId);
+  return result;
 }
 
 function isTransientChunkError(reason: string): boolean {
@@ -1246,15 +1290,10 @@ function requestConversationChunk(tabId: string): void {
     return;
   }
   const requestId = `conv-${++convRequestSeq}`;
-  const timeoutMs = beginPagerRequest(pager, requestId);
-  pager.timer = setTimeout(() => {
-    if (pager.requestId !== requestId) return;
-    pager.timer = undefined;
-    pager.status = "error";
-    pager.requestId = undefined;
+  beginPagerRequest(pager, requestId, () => {
     stopConvChase(pager);
     failConvChaseProgress(tabId, "timeout");
-  }, timeoutMs);
+  });
   if (pager.phase === "events") {
     vscode.postMessage({ type: "historyChunkRequest", tabId, requestId, ...cursorOrAnchor(pager, pager.eventAnchor) });
     return;
@@ -1283,38 +1322,11 @@ function onConvEventChunkResult(
     dropPager(convPagers, tabId);
     return;
   }
-  if (!convPaneVisible(tabId)) {
-    pager.retried = false;
-    pager.status = "idle";
-    pager.chasePaused = true;
-    return;
-  }
-  pager.retried = false;
+  if (pauseHiddenConvPager(tabId, pager)) return;
   const usedCursor = pager.cursor;
-  let result;
-  try {
-    result = prependPreservingView(logsEl, t.convEl, () => t.prependPastConvEvents(page.items));
-    t.noteConvContentShift();
-  } catch (error) {
-    pager.status = "error";
-    stopConvChase(pager);
-    failConvChaseProgress(tabId, "prepend-failed");
-    reportWebviewDiagnostic("error", `conv event prepend failed: ${String(error)} (tab=${tabId})`);
-    return;
-  }
-  reportPrependPartialFailure("conv event", result, tabId);
-  if (
-    result.rendered + result.continued + result.skipped + result.duplicates + result.failed !==
-    result.total
-  ) {
-    reportWebviewDiagnostic(
-      "error",
-      `conv event prepend accounting mismatch: total=${result.total} rendered=${result.rendered} ` +
-        `continued=${result.continued} skipped=${result.skipped} ` +
-        `duplicates=${result.duplicates} failed=${result.failed} (tab=${tabId})`
-    );
-  }
-  reportPrependConnectedMismatch("conv event", result, tabId);
+  const result = prependConvPage(tabId, t, pager, "conv event", () => t.prependPastConvEvents(page.items),
+    (r) => ({ rendered: r.rendered, continued: r.continued, skipped: r.skipped, duplicates: r.duplicates, failed: r.failed }));
+  if (result === undefined) return;
   if (result.failed > 0) {
     pager.renderFailedTotal = (pager.renderFailedTotal ?? 0) + result.failed;
     const renderNote = conversationRenderFailureNote(pager.renderFailedTotal);
@@ -1327,13 +1339,11 @@ function onConvEventChunkResult(
   if (continueConvPaging(tabId, pager, usedCursor, page)) return;
   pager.cursor = undefined;
   pager.eventAnchor = undefined;
-  pager.anchorUuids = convTranscriptAnchors(t, tabId);
-  if (pager.anchorUuids.length > 0) {
-    pager.phase = "transcript";
-    pager.status = "idle";
+  const anchorUuids = convTranscriptAnchors(t, tabId);
+  pager.anchorUuids = anchorUuids;
+  if (anchorUuids.length > 0) {
+    enterTranscriptPhase(pager, anchorUuids);
     if (pager.autoSteps !== undefined) {
-      pager.lastRemainingOlder = undefined;
-      pager.phaseInitialRemaining = undefined;
       pager.chaseBudget = pager.autoSteps + 1;
       requestConversationChunk(tabId);
     } else {
@@ -1344,6 +1354,17 @@ function onConvEventChunkResult(
   pager.status = "exhausted";
   stopConvChase(pager);
   finishConvChaseProgress(tabId);
+}
+
+function enterTranscriptPhase(pager: HistoryPager, anchorUuids: string[]): void {
+  pager.phase = "transcript";
+  pager.cursor = undefined;
+  pager.eventAnchor = undefined;
+  pager.anchorUuids = anchorUuids;
+  pager.phaseInitialRemaining = undefined;
+  pager.lastRemainingOlder = undefined;
+  pager.retried = false;
+  pager.status = "idle";
 }
 
 function continueConvPaging(
@@ -1379,36 +1400,13 @@ function onConversationHistoryResult(
     dropPager(convPagers, tabId);
     return;
   }
-  if (!convPaneVisible(tabId)) {
-    pager.retried = false;
-    pager.status = "idle";
-    pager.chasePaused = true;
-    return;
-  }
-  pager.retried = false;
+  if (pauseHiddenConvPager(tabId, pager)) return;
   pager.receivedTranscriptChunk = true;
   pager.firstChunkRetries = 0;
   const usedCursor = pager.cursor;
-  let result;
-  try {
-    result = prependPreservingView(logsEl, t.convEl, () => t.prependPastMessages(page.items));
-    t.noteConvContentShift();
-  } catch (error) {
-    pager.status = "error";
-    stopConvChase(pager);
-    failConvChaseProgress(tabId, "prepend-failed");
-    reportWebviewDiagnostic("error", `conversation prepend failed: ${String(error)} (tab=${tabId})`);
-    return;
-  }
-  reportPrependPartialFailure("conversation", result, tabId);
-  if (result.rendered + result.duplicates + result.failed !== result.total) {
-    reportWebviewDiagnostic(
-      "error",
-      `conversation prepend accounting mismatch: total=${result.total} ` +
-        `rendered=${result.rendered} duplicates=${result.duplicates} failed=${result.failed} (tab=${tabId})`
-    );
-  }
-  reportPrependConnectedMismatch("conversation", result, tabId);
+  const result = prependConvPage(tabId, t, pager, "conversation", () => t.prependPastMessages(page.items),
+    (r) => ({ rendered: r.rendered, duplicates: r.duplicates, failed: r.failed }));
+  if (result === undefined) return;
   const gapNote = conversationHistoryGapNote(page.coverage);
   if (result.failed > 0) pager.renderFailedTotal = (pager.renderFailedTotal ?? 0) + result.failed;
   const renderNote = conversationRenderFailureNote(pager.renderFailedTotal ?? 0);
@@ -1438,13 +1436,7 @@ function onConvEventChunkError(tabId: string, reason: string): void {
   stopConvChase(pager);
   const anchorUuids = t === undefined ? [] : convTranscriptAnchors(t, tabId);
   if (anchorUuids.length > 0) {
-    pager.phase = "transcript";
-    pager.cursor = undefined;
-    pager.eventAnchor = undefined;
-    pager.anchorUuids = anchorUuids;
-    pager.phaseInitialRemaining = undefined;
-    pager.retried = false;
-    pager.status = "idle";
+    enterTranscriptPhase(pager, anchorUuids);
     failConvChaseProgress(tabId, reason);
     return;
   }
@@ -1821,13 +1813,7 @@ function prependWorklogPage(
 }
 
 function reportWorklogPrependMismatch(label: string, result: ReturnType<Tab["prependPastEvents"]>, tabId: string): void {
-  if (result.rendered + result.skipped + result.duplicates + result.failed !== result.total) {
-    reportWebviewDiagnostic(
-      "error",
-      `${label} prepend accounting mismatch: total=${result.total} rendered=${result.rendered} ` +
-        `skipped=${result.skipped} duplicates=${result.duplicates} failed=${result.failed} (tab=${tabId})`
-    );
-  }
+  reportPrependAccounting(label, result.total, { rendered: result.rendered, skipped: result.skipped, duplicates: result.duplicates, failed: result.failed }, tabId);
   reportPrependConnectedMismatch(label, result, tabId);
 }
 
@@ -1940,14 +1926,7 @@ function requestHistoryChunk(tabId: string): void {
   if (activeTabId !== tabId) return;
   if (!mayRequestBackfill(tabId)) return;
   const requestId = `hist-${++historyRequestSeq}`;
-  const timeoutMs = beginPagerRequest(pager, requestId);
-  pager.timer = setTimeout(() => {
-    if (pager.requestId !== requestId) return;
-    pager.timer = undefined;
-    pager.status = "error";
-    pager.requestId = undefined;
-    failWorklogBackfill(tabId, "timeout");
-  }, timeoutMs);
+  beginPagerRequest(pager, requestId, () => failWorklogBackfill(tabId, "timeout"));
   if (pager.phase === "transcript") {
     vscode.postMessage({ type: "worklogTranscriptRequest", tabId, requestId, ...cursorOrAnchor(pager, pager.anchor) });
     return;
@@ -2226,13 +2205,17 @@ function disposeTab(t: Tab): void {
   overviews.delete(t.tabId);
 }
 
+function tabLoadStateMaps(): Map<string, unknown>[] {
+  return [localEventDrops, hostDroppedAtInstall, lastWorkModels, lastSemanticModels, resumeCoordinators, historyPagers, convPagers];
+}
+
 function forgetTabLoadState(tabId: string): void {
-  localEventDrops.delete(tabId);
-  hostDroppedAtInstall.delete(tabId);
-  lastWorkModels.delete(tabId);
-  lastSemanticModels.delete(tabId);
-  resumeCoordinators.delete(tabId);
   dropTabPagers(tabId);
+  for (const state of tabLoadStateMaps()) state.delete(tabId);
+}
+
+function forgetAllTabLoadState(): void {
+  for (const tabId of new Set(tabLoadStateMaps().flatMap((state) => [...state.keys()]))) forgetTabLoadState(tabId);
 }
 
 function discardTab(tabId: string): void {
@@ -2278,15 +2261,8 @@ function initMessageBus(): void {
       case "init": {
         const initAt = performance.now();
         const scrollCarries = new Map([...tabs].map(([tabId, t]) => [tabId, t.captureScrollCarry()]));
-        for (const t of tabs.values()) t.destroy();
-        tabs.clear();
-        overviews.clear();
-        for (const tabId of [...historyPagers.keys()]) dropPager(historyPagers, tabId);
-        for (const tabId of [...convPagers.keys()]) dropPager(convPagers, tabId);
-        lastWorkModels.clear();
-        lastSemanticModels.clear();
-        localEventDrops.clear();
-        hostDroppedAtInstall.clear();
+        for (const t of [...tabs.values()]) disposeTab(t);
+        forgetAllTabLoadState();
         initReceived = true;
         if (initRetryTimer) clearTimeout(initRetryTimer);
         const versionMismatch = msg.protocolVersion !== PROTOCOL_VERSION;

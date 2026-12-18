@@ -1,7 +1,8 @@
 import * as l10n from "@vscode/l10n";
 import type { WebviewToHost } from "../protocol";
 import type { ApprovalDrafts } from "./approval-drafts";
-import { CLOSE_GLYPH } from "./close-button";
+import { CLOSE_GLYPH, clearSearchLabel } from "./close-button";
+import { EXPORT_GLYPH, exportConversationLabel, HANDOFF_GLYPH, handoffMenuLabel, paintComposerAction } from "./chrome-buttons";
 
 export interface WebviewState {
   activeTabId: string | null;
@@ -18,7 +19,7 @@ export interface WebviewState {
   workStageOpen?: boolean;
 }
 
-type VsCodeWebviewApi = {
+export type VsCodeWebviewApi = {
   postMessage(msg: WebviewToHost): void;
   getState(): WebviewState | undefined;
   setState(s: WebviewState): void;
@@ -42,9 +43,9 @@ const app = document.getElementById("app")!;
 app.innerHTML = `
   <header id="topbar">
     <nav id="tabbar" role="tablist" aria-label="${l10n.t("Conversation tabs")}"></nav>
-    <button hidden id="exportbtn" title="${l10n.t("Export conversation to Markdown")}" aria-label="${l10n.t("Export conversation to Markdown")}">↧</button>
+    <button hidden id="exportbtn" title="${exportConversationLabel()}" aria-label="${exportConversationLabel()}">${EXPORT_GLYPH}</button>
     <button id="histbtn" type="button" title="${l10n.t("Resume from history")}" aria-label="${l10n.t("Resume from history")}" aria-haspopup="dialog" aria-expanded="false" aria-controls="histpanel"><span class="l-icon l-icon-history" aria-hidden="true"></span></button>
-    <button hidden id="handoffbtn" title="${l10n.t("Hand off to a new conversation (keeps the original conversation and copies the summary and messages)")}" aria-label="${l10n.t("Hand off to a new conversation")}">⇉</button>
+    <button hidden id="handoffbtn" title="${l10n.t("Hand off to a new conversation (keeps the original conversation and copies the summary and messages)")}" aria-label="${handoffMenuLabel()}">${HANDOFF_GLYPH}</button>
     <button id="newtab" title="${l10n.t("New conversation")}" aria-label="${l10n.t("New conversation")}">＋</button>
     <div id="session-actions-slot"></div>
     <div id="histpanel" class="hist-panel hidden" role="dialog" aria-label="${l10n.t("Resume from history")}">
@@ -57,7 +58,7 @@ app.innerHTML = `
           <div class="hist-search">
             <span class="l-icon l-icon-search" aria-hidden="true"></span>
             <input id="histsearch" type="text" role="combobox" aria-expanded="true" aria-autocomplete="list" aria-controls="histlist" autocomplete="off" spellcheck="false" placeholder="${l10n.t("Search by title")}" aria-label="${l10n.t("Search by title")}" />
-            <button id="histclear" class="hist-clear" type="button" title="${l10n.t("Clear search")}" aria-label="${l10n.t("Clear search")}" hidden>${CLOSE_GLYPH}</button>
+            <button id="histclear" class="hist-clear" type="button" title="${clearSearchLabel()}" aria-label="${clearSearchLabel()}" hidden>${CLOSE_GLYPH}</button>
           </div>
         </div>
       </header>
@@ -95,7 +96,7 @@ app.innerHTML = `
           <button id="convprev" class="headbtn" type="button" title="${l10n.t("Go to your previous message")}" aria-label="${l10n.t("Go to your previous message")}">↑</button>
           <button id="convnext" class="headbtn" type="button" title="${l10n.t("Jump to latest")}" aria-label="${l10n.t("Jump to latest")}">↓</button>
           <button id="modebtn" class="mode-chip" title="${l10n.t("Permission mode")}" aria-label="${l10n.t("Permission mode")}" aria-haspopup="menu" aria-expanded="false">default</button>
-          <button id="action" class="icon" title="${l10n.t("Send (Enter)")}" aria-label="${l10n.t("Send")}">➤</button>
+          <button id="action"></button>
         </div>
       </div>
       <div id="suggest" class="suggest-menu hidden" role="listbox"></div>
@@ -111,6 +112,7 @@ export const tabbarEl = document.getElementById("tabbar")!;
 export const logsEl = document.getElementById("logs")!;
 export const inputEl = document.getElementById("input") as HTMLTextAreaElement;
 export const actionBtn = document.getElementById("action") as HTMLButtonElement;
+paintComposerAction(actionBtn, "send");
 export const sendLockEl = document.getElementById("send-lock") as HTMLDivElement;
 export const composerLockableEls: readonly HTMLElement[] = ["composer-top", "input", "composer-actions-left", "convprev", "convnext", "modebtn", "suggest", "modemenu", "authpicker", "authsubmenu", "usagepanel"]
   .map((id) => document.getElementById(id)!);

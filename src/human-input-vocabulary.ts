@@ -29,8 +29,11 @@ const CLI_SYNTHETIC_EXACT_TEXTS: readonly string[] = [
   "[Tool call result not in this copy: this session was copied from another session before that session recorded this call's result. The call may have finished there, may still be running there, or may never have run. Check whether it took effect before relying on it or running it again.]",
 ];
 
+export const PERMISSION_NOT_SETTLED_HEAD = "Permission for this action was not settled";
+
 export const CLI_SYNTHETIC_PREFIXED_TEXTS: readonly string[] = [
   "The user doesn't want to take this action right now. STOP what you are doing and wait for the user to tell you how to proceed.",
+  `${PERMISSION_NOT_SETTLED_HEAD}: auto mode flagged it, and a new message ended the turn. The action did not run, and the user did not decline it. In auto mode, a re-run is judged again.`,
   "[Tool call skipped: the turn was stopped before this call ran, by the check whose denial is on another call in this batch. Nothing refused this call and it had no effects; re-run it if still needed.]",
   "[Tool call skipped: the turn ended to deliver the message that follows before this call ran. Nothing refused it; re-run it if still needed.]",
 ];

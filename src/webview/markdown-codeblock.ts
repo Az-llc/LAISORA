@@ -126,6 +126,10 @@ export function forgetCodeBlockStates(tabId: string, replyId?: string): void {
   }
 }
 
+export function copyCodeBlockLabel(): string {
+  return l10n.t("Copy code block");
+}
+
 export const CODE_CONTROL_CLASSES = {
   wrap: "code-wrap-button",
   copy: "code-copy-button",
@@ -297,7 +301,7 @@ class CodeReader {
     this.opener = opener;
     this.openerKey = key;
     this.content = content;
-    const { button, status } = this.deps.createCopyButton("wi-act code-reader-copy-button", l10n.t("Copy code block"), () => this.content);
+    const { button, status } = this.deps.createCopyButton("wi-act code-reader-copy-button", copyCodeBlockLabel(), () => this.content);
     this.copySlot.replaceChildren(button, status);
     const lineCount = renderCodeLines(this.code, content, "code-reader-line");
     this.label.textContent = blockLabel(lang, lineCount);

@@ -18,6 +18,12 @@ export interface PlanNestedRange { start: number; count: number }
 export interface PlanFrameMembers { agents: AgentSpanView[]; bgTasks: BackgroundTaskSpanView[]; externalRuns: ExternalRunCallView[];
   nested?: PlanNestedMember[]; nestedRanges?: ReadonlyMap<string, PlanNestedRange>; unknown?: AgentSpanView[] }
 
+export function planRowMembers(members: Pick<PlanFrameMembers, "agents" | "bgTasks" | "externalRuns" | "nested" | "unknown">):
+  (AgentSpanView | BackgroundTaskSpanView | ExternalRunCallView)[] {
+  return [...members.agents, ...members.bgTasks, ...members.externalRuns,
+    ...(members.nested ?? []).flatMap(entry => entry.agent ?? entry.extRun ?? []), ...members.unknown ?? []];
+}
+
 export function foregroundExternalCalls(view: Pick<TimeBucketView, "externalRunCalls" | "backgroundTasks">): ExternalRunCallView[] {
   const backgrounded = new Set((view.backgroundTasks ?? []).map(bg => bg.toolUseId));
   return (view.externalRunCalls ?? []).filter(call => !backgrounded.has(call.toolUseId));
@@ -157,14 +163,17 @@ export const UNMEASURED_LABEL = "—";
 
 export interface ConductorModelPart<T> { model: ConductorModel | null; intervals: T[] }
 
+export const conductorModelKey = (model: ConductorModel | null): string => model === null ? "" : JSON.stringify([model.model, model.effort ?? null]);
+
 export function splitByConductorModel<T extends { start: number; end: number }>(spans: readonly MainModelSpan[] | undefined,
   intervals: readonly T[]): ConductorModelPart<T>[] {
   const sorted = [...spans ?? []].sort((a, b) => a.start - b.start);
   const parts = new Map<string, ConductorModelPart<T>>();
   const put = (span: MainModelSpan | undefined, interval: T) => {
-    const key = span === undefined ? "" : JSON.stringify([span.model, span.effort ?? null]);
+    const model = span === undefined ? null : { model: span.model, ...(span.effort ? { effort: span.effort } : {}) };
+    const key = conductorModelKey(model);
     let part = parts.get(key);
-    if (part === undefined) parts.set(key, part = { model: span === undefined ? null : { model: span.model, ...(span.effort ? { effort: span.effort } : {}) }, intervals: [] });
+    if (part === undefined) parts.set(key, part = { model, intervals: [] });
     part.intervals.push(interval);
   };
   for (const interval of [...intervals].sort((a, b) => a.start - b.start)) {
@@ -357,8 +366,7 @@ export function planRowPeriod(row: Pick<PlanFrameRow, "kind" | "block" | "item" 
     spans.forEach((span, index) => parts.push({ ...span, open: live && inProgress && index === spans.length - 1 }));
   }
   // A block row is its own window: its members have their own rows, and stretching it would draw later blocks' work on it.
-  if (row.kind === "item") for (const member of [...row.members.agents, ...row.members.bgTasks.filter(bg => bg.subagent), ...row.members.externalRuns,
-    ...(row.members.nested ?? []).flatMap(entry => entry.agent ?? entry.extRun ?? []), ...row.members.unknown ?? []]) {
+  if (row.kind === "item") for (const member of planRowMembers({ ...row.members, bgTasks: row.members.bgTasks.filter(bg => bg.subagent) })) {
     const memberParts = planMemberSpans(member);
     memberParts.forEach((span, index) => parts.push({ ...span, open: live && member.open === true && index === memberParts.length - 1 }));
   }

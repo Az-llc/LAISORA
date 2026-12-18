@@ -14,7 +14,7 @@ import { exportMigration, importMigration, MigrationError, migrationFailureOf, p
   type MigrationExportResult, type MigrationImportResult, type MigrationPlace, type MigrationProgressReport, type MigrationScan } from "./migration";
 import { formatBytes, isMigrationCategory, MIGRATION_CATEGORIES, migrationCategoryTitle, type MigrationCategory, type MigrationOperation, type MigrationProgress } from "./migration-categories";
 import { folderHolds, MIGRATION_README, normalizedWorkFolder, type MigrationManifest } from "./migration-plan";
-import { PORTABLE_CONFIGURATION_KEYS } from "./configuration-defaults";
+import { LAISORA_COMMANDS, PORTABLE_CONFIGURATION_KEYS } from "./configuration-defaults";
 import { transcriptWriteLockedText, type MigrationNotice } from "./protocol";
 import { transcriptWriteLockedForNewTab } from "./transcript-write-lock";
 import { openTitledConversationTab } from "./store-surfaces";
@@ -204,7 +204,7 @@ async function revealSettingsStartView(): Promise<vscode.Webview | null> {
   for (const deadline = Date.now() + VIEW_ATTACH_WAIT_MS; store?.settingsStartTarget() == null && Date.now() < deadline;) await new Promise(resolve => setTimeout(resolve, 50));
   const shown = store?.settingsStartTarget() ?? null;
   if (shown !== null) return shown;
-  await vscode.commands.executeCommand("laisora.open");
+  await vscode.commands.executeCommand(LAISORA_COMMANDS.open);
   return store?.panel?.webview ?? null;
 }
 

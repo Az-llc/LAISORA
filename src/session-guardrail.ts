@@ -18,6 +18,8 @@ import {
   recordLedger,
   selectAutoActions,
   settleReportSend,
+  steeringSignalSummary,
+  type SettleReportSendOutput,
   noteReportsQueued,
   noteReportTurnEvent,
   NO_UNDELIVERED_REPORTS,
@@ -108,18 +110,7 @@ export class SessionGuardrail {
     signals: GuardrailSignal[]
   ): GuardrailActionOutcome {
     const level = STEER_LEVEL_BY_MODE[mode];
-    const summaries = signals.map((s) => ({
-      signalId: s.signalId,
-      kind: s.kind,
-      target: s.target,
-      subjectId: s.subjectId,
-      ...(s.taskId !== undefined ? { taskId: s.taskId } : {}),
-      count: s.count,
-      confidence: s.confidence,
-      firstAt: s.firstAt,
-      lastAt: s.lastAt,
-      ...(s.evidence.lostMs !== undefined ? { lostMs: s.evidence.lostMs } : {}),
-    }));
+    const summaries = signals.map((s) => steeringSignalSummary(s, s.taskId));
     const key = decisionKey(decision);
     const envelope = buildSteeringEnvelope({
       schema: "gs1",
@@ -217,12 +208,15 @@ export class SessionGuardrail {
     if (outcome.kind === "sent") {
       this.undeliveredReports = noteReportsQueued(this.undeliveredReports, sendIds);
     }
-    const settled = settleReportSend(
+    this.applySettledReports(settleReportSend(
       sendIds,
       outcome,
       this.reportedSignalIds,
       this.pendingReportSignalIds
-    );
+    ));
+  }
+
+  private applySettledReports(settled: SettleReportSendOutput): void {
     this.reportedSignalIds = settled.reportedSignalIds;
     this.pendingReportSignalIds = settled.pendingSignalIds;
     this.logPendingOverflow(settled.droppedPendingCount);
@@ -247,22 +241,12 @@ export class SessionGuardrail {
     const sent = [...this.undeliveredReports.sentAtTurnStarts.keys()];
     this.undeliveredReports = NO_UNDELIVERED_REPORTS;
     if (sent.length === 0) return;
-    const settled = settleReportSend(
+    this.applySettledReports(settleReportSend(
       sent,
       "conversation_lost",
       this.reportedSignalIds,
       this.pendingReportSignalIds
-    );
-    this.reportedSignalIds = settled.reportedSignalIds;
-    this.pendingReportSignalIds = settled.pendingSignalIds;
-    if (settled.droppedPendingCount > 0) {
-      output.appendLine(
-        `[${this.host.title}] [guardrail] report pending overflow: dropped ${settled.droppedPendingCount} oldest signals (cap=${MAX_PENDING_REPORT_SIGNALS})`
-      );
-    }
-    if (settled.logLine) {
-      output.appendLine(`[${this.host.title}] ${settled.logLine}`);
-    }
+    ));
   }
 
   clearGuardrailRefreshTimer(): void {

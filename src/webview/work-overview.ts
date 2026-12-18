@@ -4,7 +4,7 @@ import { deriveEarlierPlanViews, derivePlanView, planStepCounted } from "./plan-
 import { ANALYSIS_TIME_PART_KEYS, MAIN_PROCESSING_BUCKETS, timePartShown, viewTimePartValues, type ShownTimePartKey, viewTimeProvisional, planContextOf, timeWindowMeasured, planLive, planNow, planRowPeriods, planPeriodEnd, droppedWorkBlockCount, UNMEASURED_LABEL } from "../plan-steps";
 import { renderPlanSection, planTokens, planWork } from "./plan-panel";
 import { createLoader } from "./loader";
-import { EXECUTORS, externalRunStatus } from "../orchestration-executors";
+import { EXECUTORS, externalRunStatus, type UsageKey } from "../orchestration-executors";
 import { delegationCount } from "../claude-tool-names";
 import { externalRunStatusWord, workEndStatusWord } from "../protocol";
 import type {
@@ -18,7 +18,7 @@ import type { TimeBucketView } from "../time-buckets";
 import { phaseCallTotals, type ExecLogFindingView, type ExecLogMark, type FailureKindView, type FailureSummaryView } from "../exec-log-marks";
 import { renderAnalysisFactsView } from "./analysis-facts-view";
 import { vscode } from "./dom";
-import { APPROX_MARK, approx, approxTitle, durationParts, formatDuration, measuredDurationText, clock, dayClock } from "./format";
+import { APPROX_MARK, approx, approxTitle, durationOrNotMeasured, durationParts, formatDuration, measuredDurationText, notMeasuredText, clock, dayClock, sameDay } from "./format";
 import { formatDateTime, loadingHistoryText } from "./l10n";
 import { measuredSumNote, termSpan, TIME_PART_TERMS, type TermKey } from "./term";
 import { WorkGraph, applySemanticSource, coverageRowElement, foldAllButton, coverageRows, emptyWorkText, fillProblemCoverage, historyUndetermined, NO_WORK_SUMMARY_TEXT, type GraphScrollPort } from "./work-graph";
@@ -491,9 +491,7 @@ export class WorkOverview {
     if (periods.length > 0) {
       const firstAt = Math.min(...periods.map(([start]) => start));
       const lastAt = Math.max(...periods.map(([, end]) => end));
-      const start = dayClock(firstAt);
-      const end = dayClock(lastAt);
-      facts.appendChild(span("wa-fx-i", `${start} → ${start.slice(0, 5) === end.slice(0, 5) ? clock(lastAt) : end}`));
+      facts.appendChild(span("wa-fx-i", `${dayClock(firstAt)} → ${sameDay(firstAt, lastAt) ? clock(lastAt) : dayClock(lastAt)}`));
     }
     legend.appendChild(facts);
     const body = div("wa-tm");
@@ -522,10 +520,6 @@ export class WorkOverview {
     const { totalMs } = plan.time;
     return this.chartBar("wa-sb-t", totalMs === null ? null : plan.timeWidthPercent ?? 0,
       [{ tone: RUN_TIME_TONE, percent: 100, title: measuredDurationText(totalMs, plan.provisional) }]);
-  }
-
-  private roleName(role: RoleView): string {
-    return role.role === null ? l10n.t("other") : role.label;
   }
 
   private analysisTokenBar(tokens: TokenDisplay, widthPercent: number | null): HTMLElement {
@@ -655,7 +649,7 @@ export class WorkOverview {
         row.setAttribute("aria-controls", list.id);
         const name = span("wa-rname", "");
         const label = document.createElement("b");
-        label.textContent = this.roleName(role);
+        label.textContent = role.label;
         name.append(label, span("wa-rcount", `×${role.count}`));
         row.append(
           this.roleTotal("wa-tv", role.totalMs === null ? null : formatDuration(role.totalMs), role.totalMsPartial, role.running, true),
@@ -721,7 +715,7 @@ export class WorkOverview {
 
   private roleBar(role: RoleView): HTMLElement {
     const track = this.chartBar("wa-sb-t", role.timeWidthPercent,
-      [{ tone: RUN_TIME_TONE, percent: 100, title: `${this.roleName(role)}: ${role.totalMs === null ? UNMEASURED_LABEL : formatDuration(role.totalMs)}` }]);
+      [{ tone: RUN_TIME_TONE, percent: 100, title: `${role.label}: ${role.totalMs === null ? UNMEASURED_LABEL : formatDuration(role.totalMs)}` }]);
     track.setAttribute("aria-hidden", "true");
     return track;
   }
@@ -769,7 +763,7 @@ export class WorkOverview {
 
   private unmeasuredCell(): HTMLElement {
     const el = span("wa-v wa-unmeasured", UNMEASURED_LABEL);
-    el.title = l10n.t("Not measured");
+    el.title = notMeasuredText();
     return el;
   }
 
@@ -981,14 +975,14 @@ export class WorkOverview {
       rows.appendChild(entry);
       return entry;
     };
-    const usageLabels: Record<string, string> = {
+    const usageLabels: Record<UsageKey, string> = {
       input_tokens: l10n.t("Input"), output_tokens: l10n.t("Output"),
       cached_input_tokens: l10n.t("Cached input"), reasoning_output_tokens: l10n.t("Reasoning output"),
       cache_read_input_tokens: l10n.t("Cache read"), cache_creation_input_tokens: l10n.t("Cache write"),
       total_tokens: l10n.t("Total"), thinking_tokens: l10n.t("Thinking"), cache_read_tokens: l10n.t("Cache read"),
     };
     const usage = (value: OrchestrationView["agents"][number]["usage"]): string => value === null ? unknown
-      : Object.entries(value).map(([key, count]) => `${usageLabels[key]} ${planTokens(count)}`).join(" · ");
+      : Object.entries(value).map(([key, count]) => `${usageLabels[key as UsageKey]} ${planTokens(count)}`).join(" · ");
     const children = list(l10n.t("Observed executions"), "agents");
     const recentAgents = [...state.agents].sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt)).slice(0, 50);
     for (const agent of recentAgents) {
@@ -1229,7 +1223,7 @@ export class WorkOverview {
     const value = span("wo-hud-value wo-hud-duration", "");
     if (ms === null || ms === undefined) {
       value.textContent = UNMEASURED_LABEL;
-      value.title = l10n.t("Not measured");
+      value.title = notMeasuredText();
       return value;
     }
     if (provisional) value.append(APPROX_MARK);
@@ -1254,7 +1248,7 @@ export class WorkOverview {
       this.hudFigure("parallel", this.turnRunning ? l10n.t("Parallelism") : l10n.t("Maximum parallelism"),
         view ? String(this.turnRunning ? view.currentParallel : view.maxConcurrency) : "—", true));
     graph.appendChild(figures);
-    const duration = (ms: number | null | undefined, provisional = viewTimeProvisional(view)) => ms == null ? l10n.t("Not measured") : approx(formatDuration(ms), provisional);
+    const duration = (ms: number | null | undefined) => durationOrNotMeasured(ms, viewTimeProvisional(view));
     const key = (tone: string, term: TermKey, ms: number | null) => {
       const item = span("", "");
       item.dataset.tone = tone;

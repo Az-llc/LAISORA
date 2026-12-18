@@ -24,11 +24,15 @@ export function isInSessionStore(filePath: string): boolean {
   return pathIsInside(root, target);
 }
 
+function isSessionRecordFileOf(file: string, sessionId: string): boolean {
+  return basename(file).toLowerCase() === `${sessionId}.jsonl`.toLowerCase();
+}
+
 export type SessionRecordLookup = SessionFileLookup | { path: null; reason: "resume_pair_mismatch" };
 
 export function inspectorSessionFileLookup(session: Session): SessionRecordLookup {
   if (session.resumeSessionId && session.resumeFilePath) {
-    return basename(session.resumeFilePath).toLowerCase() === `${session.resumeSessionId}.jsonl`.toLowerCase()
+    return isSessionRecordFileOf(session.resumeFilePath, session.resumeSessionId)
       ? { path: session.resumeFilePath, reason: null }
       : { path: null, reason: "resume_pair_mismatch" };
   }
@@ -56,7 +60,7 @@ export function sessionTranscriptRef(session: Session): { sessionId: string; fil
 }
 
 function assertSessionRecordOf(realFile: string, sessionId: string): void {
-  if (basename(realFile).toLowerCase() !== `${sessionId}.jsonl`.toLowerCase()) throw new Error("not-session-record");
+  if (!isSessionRecordFileOf(realFile, sessionId)) throw new Error("not-session-record");
   if (!isInSessionStore(realFile)) throw new Error("outside-session-store");
 }
 

@@ -1,10 +1,10 @@
 import { ClaudeConversation, type ClaudeHostOptions } from "./claudeHost";
 import { checkClaudeCodeVersion, resolveClaudeCodeExecutable } from "./claudeCliResolver";
-import { runFailureReason } from "./orchestration-external";
+import { modelListFailureReason, runFailureReason } from "./orchestration-external";
 import { accountErrorReason } from "./account-error";
 import type { ApiKeyPolicy } from "./protocol";
 import { EXTENDED_CONTEXT_SUFFIX, hasExtendedContext, resolveModelDisplayName, withoutExtendedContext } from "./model-display-name";
-import { CLAUDE_ALIASES, claudeModelIdLabel, isOrchestrationEffort, type ExternalModel, type ExternalModelsState, type ExternalDetection } from "./orchestration-executors";
+import { CLAUDE_ALIASES, claudeModelIdLabel, EXECUTOR_PROBE_TIMEOUT_MS, isOrchestrationEffort, MODEL_LIST_REASON, type ExternalModel, type ExternalModelsState, type ExternalDetection } from "./orchestration-executors";
 
 export function claudeAliasModels(rows: readonly { id: string; label?: string; resolvedModel?: string; supportedEffortLevels?: readonly string[] }[]): ExternalModelsState {
   const rank = (row: (typeof rows)[number]) => (row.resolvedModel ? 2 : 0) + (hasExtendedContext(row.id, false) ? 0 : 1);
@@ -27,7 +27,7 @@ export function claudeAliasModels(rows: readonly { id: string; label?: string; r
     if (!models.some((model) => model.id === alias)) models.push({ id: alias, label: alias });
   }
   return models.some((model) => model.resolvedModel) || listed.some((model) => !CLAUDE_ALIASES.some((alias) => alias === model.id))
-    ? { state: "ok", models } : { state: "failed", reason: "empty-model-list" };
+    ? { state: "ok", models } : { state: "failed", reason: MODEL_LIST_REASON.empty };
 }
 
 export function relabelRememberedClaudeModels(models: readonly ExternalModel[]): ExternalModel[] {
@@ -40,12 +40,11 @@ export function relabelRememberedClaudeModels(models: readonly ExternalModel[]):
 type ClaudeListOptions = Pick<ClaudeHostOptions, "apiKeyPolicy" | "claudeCodeExecutablePath">;
 export async function listClaudeModels(cwd: string, log: (message: string) => void, options: ClaudeListOptions = {},
   create = (opts: ClaudeHostOptions): Pick<ClaudeConversation, "start" | "supportedModels" | "setModel" | "appliedSettings" | "dispose"> => new ClaudeConversation(opts),
-  timeoutMs = 10_000): Promise<ExternalModelsState> {
+  timeoutMs = EXECUTOR_PROBE_TIMEOUT_MS): Promise<ExternalModelsState> {
   let failureReason: string | undefined;
   let listedResult: Extract<ExternalModelsState, { state: "ok" }> | undefined;
   const failed = (error: unknown): ExternalModelsState => {
-    const code = (error as { code?: unknown } | undefined)?.code;
-    const reason = failureReason ?? (code === "ENOENT" || code === "CLAUDE_CLI_NOT_FOUND" ? "not-installed" : runFailureReason("model-list-failed", error));
+    const reason = failureReason ?? modelListFailureReason(error);
     log(`R-ORC-25: Claude ${reason}`);
     return { state: "failed", reason };
   };
@@ -99,7 +98,7 @@ export async function listClaudeModels(cwd: string, log: (message: string) => vo
       new Promise<ExternalModelsState>((resolve) => {
         timer = setTimeout(() => {
           log("R-ORC-25: Claude timeout");
-          void dispose().then(() => resolve(listedResult ?? { state: "failed", reason: "timeout" }));
+          void dispose().then(() => resolve(listedResult ?? { state: "failed", reason: MODEL_LIST_REASON.timeout }));
         }, timeoutMs);
       }),
     ]);

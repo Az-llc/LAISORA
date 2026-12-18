@@ -67,19 +67,25 @@ export interface TodoTabMarks {
   readonly tooltip: string;
 }
 
-function tabLinkedItem(links: TodoLinkHub, tabId: string): TodoListItem | undefined {
+type TabLink = { readonly item: TodoListItem } | "deleted" | undefined;
+
+function tabLink(links: TodoLinkHub, tabId: string): TabLink {
   const entry = links.tabItem(tabId);
-  return entry === undefined ? undefined : links.items().find(candidate => candidate.id === entry.itemId);
+  const item = entry === undefined ? undefined : links.items().find(candidate => candidate.id === entry.itemId);
+  return item ? { item } : links.deletedTab(tabId) ? "deleted" : undefined;
 }
+
+const deletedLinkText = (): string => l10n.t("Linked to a deleted ToDo item");
 
 export function todoTabMarks(tabId: string, title: string, extras: { readonly runningAgents: number }): TodoTabMarks | null {
   const links = todoLinkHub();
   if (!links) return null;
-  const item = tabLinkedItem(links, tabId);
-  if (!item) {
-    const outside = links.deletedTab(tabId) ? l10n.t("ToDo item: deleted item") : l10n.t("Group: outside ToDo");
+  const link = tabLink(links, tabId);
+  if (link === undefined || link === "deleted") {
+    const outside = link === "deleted" ? l10n.t("ToDo item: deleted item") : l10n.t("Group: outside ToDo");
     return { color: "", child: false, tooltip: [title, outside].join("\n") };
   }
+  const { item } = link;
   const items = links.items();
   const path = todoItemPath(items, item.id);
   const root = path[0];
@@ -98,12 +104,13 @@ export function todoTabMarks(tabId: string, title: string, extras: { readonly ru
 export function renderTodoCrumbs(container: HTMLElement, tabId: string): void {
   container.replaceChildren();
   const links = todoLinkHub();
-  const item = links ? tabLinkedItem(links, tabId) : undefined;
-  if (!links || !item) {
-    container.hidden = !(links?.deletedTab(tabId) ?? false);
-    if (!container.hidden) container.append(el("span", "todo-crumb todo-crumb-deleted", l10n.t("Linked to a deleted ToDo item")));
+  const link = links ? tabLink(links, tabId) : undefined;
+  if (!links || link === undefined || link === "deleted") {
+    container.hidden = link !== "deleted";
+    if (!container.hidden) container.append(el("span", "todo-crumb todo-crumb-deleted", deletedLinkText()));
     return;
   }
+  const { item } = link;
   container.hidden = false;
   const path = todoItemPath(links.items(), item.id);
   const root = path[0];
@@ -141,9 +148,9 @@ export function todoHistoryLink(sessionId: string): TodoHistoryLink | undefined 
 export function todoTabHistoryLink(tabId: string): TodoHistoryLink | undefined {
   const links = todoLinkHub();
   if (!links) return undefined;
-  const item = tabLinkedItem(links, tabId);
-  if (item) return itemHistoryLink(links, item);
-  return links.deletedTab(tabId) ? { text: l10n.t("Linked to a deleted ToDo item"), color: "", child: false } : undefined;
+  const link = tabLink(links, tabId);
+  if (link === undefined) return undefined;
+  return link === "deleted" ? { text: deletedLinkText(), color: "", child: false } : itemHistoryLink(links, link.item);
 }
 
 function itemHistoryLink(links: TodoLinkHub, item: TodoListItem): TodoHistoryLink {

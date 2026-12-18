@@ -6,7 +6,7 @@ import { deriveExecLogFindings, deriveFailureSummary } from "./exec-log-marks";
 import { readExternalRunsForSession, type ExternalRunRecord, type SessionExternalRuns } from "./orchestration-external";
 import { resolveOrchestrationCacheTtl, resolveOrchestrationRoster } from "./orchestration-roster";
 import type { CacheTtl } from "./claude-prices";
-import { deriveAnalysisPlans, derivePlanPlacements, deriveRoleSummary, subagentRunMeasures, type ExternalRunsCoverage, type PlanPlacement } from "./role-summary";
+import { deriveAnalysisPlans, derivePlanPlacements, deriveRoleSummary, subagentRunMeasures, type ExternalRunsCoverage, type PlanPlacement, type RoleSummaryView } from "./role-summary";
 import {
   attributeSubagent,
   emptyRosterEvidence,
@@ -31,6 +31,7 @@ import {
   type TimeBucketsCoverage,
   type WorkModelPayload,
   flattenAgents,
+  launchedInGeneration,
   projectWorkModel,
   timeBucketsCoverageDegraded,
   withSubagentModels,
@@ -279,7 +280,7 @@ export class SessionSemantic {
     const activity = this.requestActivity();
     if (activity.open) model.requestOpen = true;
     const displayed = this.currentTimeBuckets(activity);
-    const time = displayed === undefined ? undefined : projectWorkBlockTokens(displayed, this.projectedPlanUsage(displayed.blocks));
+    const time = displayed === undefined ? undefined : this.tokenProjected(displayed);
     const block = time === undefined ? undefined : currentWorkBlock(time);
     const tools = this.host.sessionFacts.analysisTools;
     let placementOf: ReturnType<typeof derivePlanPlacements> | undefined;
@@ -288,10 +289,8 @@ export class SessionSemantic {
           agent.toolUseId === undefined ? [] : [{ toolUseId: agent.toolUseId, start: agent.startedAt ?? null }]),
         ...(model.planTools ?? []).map(tool => ({ toolUseId: tool.id, start: tool.startedAt }))];
       const generationBoundaryAt = this.generationBoundaryAt();
-      const roles = deriveRoleSummary({ phases: model.phases, unlinkedAgents: model.unlinkedAgents,
-        ...this.matchExternalCalls(this.knownExternalRuns(this.host.conversation), generationBoundaryAt),
-        rosterEvidence: emptyRosterEvidence(), subagentUsage: this.host.sessionFacts.subagentUsage, timeBuckets: time,
-        analysisTools: tools, generationBoundaryAt });
+      const roles = this.roleSummaryOf(model, this.matchExternalCalls(this.knownExternalRuns(this.host.conversation), generationBoundaryAt),
+        emptyRosterEvidence(), generationBoundaryAt, { timeBuckets: time });
       placementOf = derivePlanPlacements(time, tools, lanes, roles);
       model.blockTotals = placementOf.blockTotals;
       const externalRuns = roles.roles.flatMap(role => role.runs.filter(run => run.source === "external").map(run => ({ label: role.label, run })));
@@ -469,8 +468,7 @@ export class SessionSemantic {
       overlaid !== undefined && this.transcriptTimeBucketsCoverage !== undefined
         ? { ...overlaid, timeBucketsCoverage: this.transcriptTimeBucketsCoverage }
         : overlaid;
-    const withUsage = withCoverage?.timeBuckets ? { ...withCoverage, timeBuckets: projectWorkBlockTokens(withCoverage.timeBuckets,
-      this.projectedPlanUsage(withCoverage.timeBuckets.blocks)) } : withCoverage;
+    const withUsage = withCoverage?.timeBuckets ? { ...withCoverage, timeBuckets: this.tokenProjected(withCoverage.timeBuckets) } : withCoverage;
     const payload = withUsage;
     if (payload === undefined) return undefined;
     const generationBoundaryAt = this.generationBoundaryAt();
@@ -478,27 +476,29 @@ export class SessionSemantic {
     const modelledTime = payload.timeBuckets === undefined ? undefined : withSubagentModels(payload.timeBuckets, flattenAgents(work.phases, work.unlinkedAgents));
     const conv = this.host.conversation;
     const roleExternal = this.roleExternalRuns(conv, generationBoundaryAt);
-    const analysisPlans = deriveAnalysisPlans(payload.timeBuckets, deriveRoleSummary({
-      phases: work.phases, unlinkedAgents: work.unlinkedAgents, ...roleExternal,
-      rosterEvidence: this.rosterEvidence(), subagentUsage: this.host.sessionFacts.subagentUsage, timeBuckets: payload.timeBuckets,
-      analysisTools: this.host.sessionFacts.analysisTools, generationBoundaryAt,
-    }), this.host.sessionFacts.analysisTools, { usage: this.host.sessionFacts.subagentUsage, settings: configuredCacheTtls() });
+    const analysisPlans = deriveAnalysisPlans(payload.timeBuckets,
+      this.roleSummaryOf(work, roleExternal, this.rosterEvidence(), generationBoundaryAt, { timeBuckets: payload.timeBuckets }),
+      this.host.sessionFacts.analysisTools, { usage: this.host.sessionFacts.subagentUsage, settings: configuredCacheTtls() });
     return {
       ...payload,
       ...(modelledTime === undefined ? {} : { timeBuckets: webviewTimeBuckets(modelledTime) }),
       analysisPlans,
-      roleSummary: deriveRoleSummary({
-        phases: work.phases,
-        unlinkedAgents: work.unlinkedAgents,
-        ...roleExternal,
-        rosterEvidence: this.rosterEvidence(),
-        subagentUsage: this.host.sessionFacts.subagentUsage,
-        generationBoundaryAt,
-      }),
+      roleSummary: this.roleSummaryOf(work, roleExternal, this.rosterEvidence(), generationBoundaryAt),
       failureSummary: deriveFailureSummary(payload.execLogFindings ?? [], work.phases),
       summaryAnalysis: projectSummaryAnalysis(payload.execLogFindings),
       mainTokens: summarizeMainTokens(this.host.sessionFacts.planUsage),
     };
+  }
+
+  private tokenProjected(view: TimeBucketView): TimeBucketView {
+    return projectWorkBlockTokens(view, this.projectedPlanUsage(view.blocks));
+  }
+
+  private roleSummaryOf(work: Pick<WorkModelPayload, "phases" | "unlinkedAgents">, external: Pick<Parameters<typeof deriveRoleSummary>[0], "externalRuns" | "externalRunCalls" | "externalRunsCoverage">,
+    rosterEvidence: RosterEvidence, generationBoundaryAt: number | undefined, analysis?: { timeBuckets: TimeBucketView | undefined }): RoleSummaryView {
+    return deriveRoleSummary({ phases: work.phases, unlinkedAgents: work.unlinkedAgents, ...external, rosterEvidence,
+      subagentUsage: this.host.sessionFacts.subagentUsage, generationBoundaryAt,
+      ...(analysis === undefined ? {} : { timeBuckets: analysis.timeBuckets, analysisTools: this.host.sessionFacts.analysisTools }) });
   }
 
   private externalRunsCache: {
@@ -526,7 +526,7 @@ export class SessionSemantic {
     const externalRunCalls: (ExternalRunCall & { running: boolean })[] = [];
     const calls = this.host.sessionFacts.externalRunCalls;
     for (const call of calls === undefined ? [] : keyedValues(calls)) {
-      if (call.rejectedBeforeRun || generationBoundaryAt !== undefined && call.startedAt < generationBoundaryAt) continue;
+      if (call.rejectedBeforeRun || !launchedInGeneration(call.startedAt, generationBoundaryAt)) continue;
       const record = knownByToolUseId.get(call.toolUseId) ?? recorded?.get(call.toolUseId);
       if (record !== undefined) externalRuns.push(record);
       else externalRunCalls.push({ ...call, running: live.has(call.toolUseId) });

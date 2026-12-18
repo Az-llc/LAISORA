@@ -1,4 +1,4 @@
-import { classifyToolFailure, HARNESS_DENIED_TOOL_RESULT_RE, isFailedToolResult, type ToolFailure } from "./tool-result-signals";
+import { classifyToolFailure, HARNESS_DENIED_TOOL_RESULT_RE, INPUT_VALIDATION_TOOL_RESULT_RE, ISOLATION_WORKTREE_REFUSED_RE, isFailedToolResult, type ToolFailure } from "./tool-result-signals";
 import type { NormalizedEvent } from "./protocol";
 import * as l10n from "@vscode/l10n";
 
@@ -52,7 +52,7 @@ interface ConventionRule {
 const textMatches = (pattern: RegExp) => (text: string): boolean => pattern.test(text);
 
 const FAILURE_RULES: readonly FailureRule[] = [
-  { anchor: "fail:guard", get label() { return l10n.t("A guard stopped the execution"); }, matches: textMatches(/This agent is isolated in the worktree|Refusing to use|Blocked: /) },
+  { anchor: "fail:guard", get label() { return l10n.t("A guard stopped the execution"); }, matches: (text) => /This agent is isolated in the worktree|Blocked: /.test(text) || ISOLATION_WORKTREE_REFUSED_RE.test(text) },
   { anchor: "fail:hook", get label() { return l10n.t("A hook denied the execution"); }, matches: (_text, failure) => failure.kind === "hook_denial" },
   { anchor: "fail:read-first", get label() { return l10n.t("Tried to modify a file that had not been read"); }, get category() { return l10n.t("Rule"); }, get fixCandidate() { return l10n.t("Read before Edit or Write"); }, matches: textMatches(/File has not been read yet/) },
   { anchor: "fail:edit", get label() { return l10n.t("The Edit target did not match the actual file"); }, matches: textMatches(/String to replace not found|old_string and new_string are exactly the same/) },
@@ -60,7 +60,7 @@ const FAILURE_RULES: readonly FailureRule[] = [
   { anchor: "fail:syntax", get label() { return l10n.t("The executed code had a syntax error"); }, get category() { return l10n.t("Rule"); }, get fixCandidate() { return l10n.t("How shell arguments are written (quoting, heredocs)"); }, matches: textMatches(/unexpected EOF while looking for matching|unterminated|SyntaxError/) },
   { anchor: "fail:permission", get label() { return l10n.t("The harness denied the execution"); }, get category() { return l10n.t("Settings"); }, get fixCandidate() { return l10n.t("permissions.allow in settings.json"); }, matches: (text, failure) => failure.kind === "classifier_denial" || HARNESS_DENIED_TOOL_RESULT_RE.test(text) },
   { anchor: "fail:limit", get label() { return l10n.t("Could not read because the tool limit was exceeded"); }, matches: textMatches(/File content \([^)]*\) exceeds maximum/) },
-  { anchor: "fail:input", get label() { return l10n.t("The tool input did not match the expected format"); }, matches: textMatches(/InputValidationError/) },
+  { anchor: "fail:input", get label() { return l10n.t("The tool input did not match the expected format"); }, matches: textMatches(INPUT_VALIDATION_TOOL_RESULT_RE) },
   { anchor: "fail:path", get label() { return l10n.t("The specified path was not found"); }, get category() { return l10n.t("Project"); }, get fixCandidate() { return l10n.t("The working directory description in CLAUDE.md"); }, matches: textMatches(/File does not exist|current working directory is/) },
   { anchor: "fail:env", get label() { return l10n.t("Unrecoverable (environment)"); }, matches: (text, failure) => failure.kind === "classifier_unavailable" || /ECONNRESET|ETIMEDOUT|ECONNREFUSED|ENOTFOUND|socket hang up|certificate has expired|curl: \(\d+\)|is not installed\.|Command timed out after|search timed out after|auto mode cannot determine|EPERM|Permission denied/.test(text) },
 ];

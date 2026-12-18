@@ -1,7 +1,7 @@
 import { configurationDefault } from "./configuration-defaults";
 import { CONDUCTOR_CONTROL_LINE } from "./placement-line";
 import { EXECUTORS, EXTERNAL_EXECUTORS, CLAUDE_EFFORTS, CODEX_EFFORTS, canonicalExecutorEfforts, isOrchestrationEffort, claudeAgentName,
-  executorModelList, executorServesRole, isExecutorId, isExternalExecutorId, isExternalModel, rowComplete, EXTERNAL_MODEL_LIST_MAX, EXTERNAL_TIMEOUT_MAX_MINUTES, EXTERNAL_TIMEOUT_MIN_MINUTES,
+  executorModelList, executorServesRole, isExecutorId, isExternalExecutorId, isExternalModel, rowComplete, EXTERNAL_MODEL_LIST_MAX, EXTERNAL_TIMEOUT_DEFAULT_MINUTES, EXTERNAL_TIMEOUT_MAX_MINUTES, EXTERNAL_TIMEOUT_MIN_MINUTES,
   PROBE_REASON, type ExecutorId, type ExecutorRow, type ExternalExecutorId, type ExternalModel, type ExternalModels, type ExternalDetection, type OrchestrationEffort } from "./orchestration-executors";
 import { isExactObjectRecord } from "./object-record";
 export * from "./orchestration-executors";
@@ -250,6 +250,10 @@ export function estimateTokens(text: string): number {
   return Math.ceil(asciiChars / 4 + nonAsciiChars / 1.5);
 }
 export const EXTERNAL_CAPABILITIES = "Explorer and reviewer external targets are read-only and return only text. Worker Codex targets may edit files under the chosen working directory, never commit, and cannot run the build; the conductor runs checks and commits.";
+export const EXTERNAL_EXECUTOR_NAMES = EXTERNAL_EXECUTORS.map((definition) => definition.displayName).join(" and ");
+export function externalUsageNote(subject: string): string {
+  return `${subject} cost no Claude usage. ${EXTERNAL_CAPABILITIES}`;
+}
 export const SUBAGENT_HANDBACK_TOOL = "SubagentHandback";
 export const HANDBACK_OMITTED_MARKER = "Omitted:";
 export const HANDBACK_DENIAL_LIMIT = 2;
@@ -276,7 +280,7 @@ export function conductorInstruction(roster: readonly OrchestrationRow[], policy
       agents: variants.filter((variant) => variant.role === entry.role).map(({ agentKey, model, effort, efforts }) =>
         ({ agentKey, model, ...(effort ? { effort } : {}), ...(efforts.length ? { efforts } : {}) })),
       external: external.filter((target) => target.role === entry.role).map(({ target, executor, model, effort }) => ({ target, executor: externalExecutorName(executor), model, ...(effort ? { effort } : {}) })) })),
-    ...(external.length ? [`External targets (${EXTERNAL_EXECUTORS.map((definition) => definition.displayName).join(" and ")}) cost no Claude usage. ${EXTERNAL_CAPABILITIES} Call the run tool of laisora_external with the exact target key. A background launch acknowledgement means the work is still running; you can respond to new user input, but wait for its completion notification before dependent review or work.`] : []),
+    ...(external.length ? [`${externalUsageNote(`External targets (${EXTERNAL_EXECUTOR_NAMES})`)} Call the run tool of laisora_external with the exact target key. A background launch acknowledgement means the work is still running; you can respond to new user input, but wait for its completion notification before dependent review or work.`] : []),
     HANDBACK_INDEX_INSTRUCTION,
   ].join("\n");
   return [
@@ -287,6 +291,9 @@ export function conductorInstruction(roster: readonly OrchestrationRow[], policy
 }
 export function isExternalTimeout(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value >= EXTERNAL_TIMEOUT_MIN_MINUTES && value <= EXTERNAL_TIMEOUT_MAX_MINUTES;
+}
+export function externalTimeoutMinutesOf(value: unknown): number {
+  return isExternalTimeout(value) ? value : EXTERNAL_TIMEOUT_DEFAULT_MINUTES;
 }
 export function isExternalModels(value: unknown): value is ExternalModels {
   if (!isExactObjectRecord(value, Object.keys(EXECUTORS))) return false;

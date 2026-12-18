@@ -1,15 +1,15 @@
-import { configurationDefault, configurationRegistered, windowMissesContributedSettings } from "./configuration-defaults";
-import { isAccentColor, isAccentSettingValue, type AccentSetting, type AccentSettings } from "./accent";
+import { configurationDefault, configurationRegistered, LAISORA_COMMANDS, windowMissesContributedSettings } from "./configuration-defaults";
+import { ACCENT_SETTING_KEYS, isAccentSettingValue, readAccentSettings, type AccentSetting, type AccentSettings } from "./accent";
 import { createHash } from "node:crypto";
 import { redactAbsolutePaths } from "./path-redaction";
 import { conductorInstruction, estimateTokens, resolveOrchestrationRoster, orchestrationExternalTargets } from "./orchestration-roster";
 import { listClaudeModels, detectClaudeExecutor, relabelRememberedClaudeModels } from "./orchestration-claude";
-import { EXECUTORS, EXTERNAL_TIMEOUT_DEFAULT_MINUTES, EXTERNAL_TIMEOUT_SETTING_KEY, executorMap, PROBE_REASON, type ExecutorId } from "./orchestration-executors";
-import { systemAppExtensions } from "./file-link-open-mode";
+import { EXECUTORS, EXTERNAL_TIMEOUT_SETTING_KEY, executorMap, MODEL_LIST_REASON, PROBE_REASON, type ExecutorId } from "./orchestration-executors";
+import { configuredSystemAppExtensions, FILE_LINK_OPEN_SETTING_KEYS, fileLinkOpenSettingsOf } from "./file-link-settings";
 import { CLI_AUTO_UPDATE_SETTINGS, cliAutoUpdateEnabled } from "./cli-update-policy";
 import { compareSemVer, parseSemVer } from "./semver";
 import { detectExternalExecutor, listExternalModels } from "./orchestration-external";
-import { externalExecutorName, isExternalModels, isExternalTimeout, type ExternalDetection, type ExternalModels, type ExternalModelsState } from "./orchestration-roster";
+import { externalExecutorName, externalTimeoutMinutesOf, isExternalModels, isExternalTimeout, type ExternalDetection, type ExternalModels, type ExternalModelsState } from "./orchestration-roster";
 import { DEFAULT_ORCHESTRATION_ROSTER, buildRecommendedClaudeRoster, isOrchestrationSettingRoster, orchestrationSettingRows, recommendedOrchestrationRoster, recommendedRosterChanges, type OrchestrationSettingRow } from "./orchestration-roster";
 import * as vscode from "vscode";
 import { openSignInTerminal } from "./claude-sign-in";
@@ -65,6 +65,7 @@ import { welcomeNews, welcomeTips } from "./welcome-content";
 import { laterWelcomeVersion, nextWelcomeTip, welcomeNewsVersion } from "./welcome-rules";
 import { enabledUnlessFalse } from "./setting-enabled";
 import { errorText } from "./error-text";
+import { isReplyFormatSettingValue, REPLY_FORMAT_SETTING_KEYS, resolveReplyFormatSettings, type ReplyFormatSetting, type ReplyFormatSettings, VSCODE_CHAT_FONT_SIZE_SETTING } from "./reply-format-settings";
 
 export function editSummarySettingEnabled(): boolean {
   return getLaisoraConfiguration().get<boolean>(EDIT_SUMMARY_SETTING) === true;
@@ -74,6 +75,15 @@ export const REPLY_FIGURES_SETTING = "replyFigures.enabled";
 
 export function replyFiguresEnabled(): boolean {
   return getLaisoraConfiguration().get<boolean>(REPLY_FIGURES_SETTING) === true;
+}
+
+export function replyFormatSettings(): ReplyFormatSettings {
+  const cfg = getLaisoraConfiguration();
+  return resolveReplyFormatSettings((key) => cfg.get<unknown>(key), vscode.workspace.getConfiguration().get<unknown>(VSCODE_CHAT_FONT_SIZE_SETTING));
+}
+
+export async function writeReplyFormatSetting(setting: ReplyFormatSetting, value: unknown): Promise<SettingWriteFailure | undefined> {
+  return isReplyFormatSettingValue(setting, value) ? updateUserSetting(REPLY_FORMAT_SETTING_KEYS[setting], value) : undefined;
 }
 
 export function improvementMenuEnabled(): boolean {
@@ -168,18 +178,11 @@ export async function writeWelcomeSetting(setting: WelcomeSetting, enabled: bool
 
 export function accentSettings(): AccentSettings {
   const cfg = getLaisoraConfiguration();
-  const color = cfg.get<unknown>("appearance.accentColor");
-  const light = cfg.get<unknown>("appearance.accentCustomLight");
-  const dark = cfg.get<unknown>("appearance.accentCustomDark");
-  return {
-    accentColor: isAccentColor(color) ? color : "theme",
-    accentCustomLight: typeof light === "string" ? light : "",
-    accentCustomDark: typeof dark === "string" ? dark : "",
-  };
+  return readAccentSettings((key) => cfg.get<unknown>(key));
 }
 
 export async function writeAccentSetting(setting: AccentSetting, value: string): Promise<SettingWriteFailure | undefined> {
-  return isAccentSettingValue(setting, value) ? updateUserSetting(`appearance.${setting}`, value) : undefined;
+  return isAccentSettingValue(setting, value) ? updateUserSetting(ACCENT_SETTING_KEYS[setting], value) : undefined;
 }
 
 export async function writeDisplayName(value: string): Promise<SettingWriteFailure | undefined> {
@@ -193,6 +196,7 @@ function commonSettingsFields() {
     composerSendKey: normalizeComposerSendKey(getLaisoraConfiguration().get<string>("composer.sendKey")!),
     editSummaryEnabled: editSummarySettingEnabled(),
     replyFiguresEnabled: replyFiguresEnabled(),
+    replyFormat: replyFormatSettings(),
     remoteControlCard: remoteControlCardEnabled(),
     improvementMenu: improvementMenuEnabled(),
   };
@@ -202,7 +206,7 @@ export function userSettingsMessage(): Extract<HostToWebview, { type: "userSetti
   return {
     type: "userSettings",
     ...commonSettingsFields(),
-    askQualityCheck: getLaisoraConfiguration().get<boolean>("claude.askQualityCheck") === true,
+    askQualityCheck: askQualityCheckEnabled(getLaisoraConfiguration()),
     waitNotify: waitNotifySettings().enabled,
     welcome: welcomeState(),
     workStage: workStagePresent() && workStageEnabled(),
@@ -210,8 +214,14 @@ export function userSettingsMessage(): Extract<HostToWebview, { type: "userSetti
   };
 }
 
+export const ASK_QUALITY_CHECK_SETTING = "claude.askQualityCheck";
+
+export function askQualityCheckEnabled(cfg: vscode.WorkspaceConfiguration): boolean {
+  return cfg.get<boolean>(ASK_QUALITY_CHECK_SETTING) === true;
+}
+
 export const FILE_LINK_SETTING_KEYS: Record<FileLinkSetting, string> = {
-  openWithSystemApp: "fileLinks.openWithSystemApp",
+  ...FILE_LINK_OPEN_SETTING_KEYS,
   fileLinkInstruction: "claude.fileLinkInstruction",
   planInstruction: "claude.planInstruction",
   termInstruction: "claude.termInstruction",
@@ -219,11 +229,27 @@ export const FILE_LINK_SETTING_KEYS: Record<FileLinkSetting, string> = {
   chromeIntegration: CHROME_INTEGRATION_SETTING_KEY,
   mcpElicitation: MCP_ELICITATION_SETTING_KEY,
   writesLostNotice: WRITES_LOST_NOTICE_SETTING_KEY,
-  revealInExplorer: "fileLinks.revealInExplorer",
-  allowOutsideWorkspace: "fileLinks.allowOutsideWorkspace",
-  confirmOutsideWorkspace: "fileLinks.confirmOutsideWorkspace",
-  openOutsideReadOnly: "fileLinks.openOutsideReadOnly",
 };
+
+export function instructionSettingsOf(cfg: vscode.WorkspaceConfiguration) {
+  return {
+    fileLinkInstruction: enabledUnlessFalse(cfg.get<boolean>(FILE_LINK_SETTING_KEYS.fileLinkInstruction)),
+    planInstruction: enabledUnlessFalse(cfg.get<boolean>(FILE_LINK_SETTING_KEYS.planInstruction)),
+    termInstruction: enabledUnlessFalse(cfg.get<boolean>(FILE_LINK_SETTING_KEYS.termInstruction)),
+  };
+}
+
+export function orchestrationSettingsOf(cfg: vscode.WorkspaceConfiguration) {
+  const placementSettings = placementSettingsOf(cfg);
+  return {
+    orchestrationEnabled: cfg.get<boolean>("orchestration.enabled") === true,
+    guardEnabled: placementSettings.guardEnabled,
+    memoryBlockProjectType: placementSettings.blockProjectType,
+    orchestrationAgents: cfg.get<unknown>("orchestration.agents"),
+    externalTimeoutMinutes: externalTimeoutMinutesOf(cfg.get<unknown>(EXTERNAL_TIMEOUT_SETTING_KEY)),
+    conductorPolicy: cfg.get<string>("orchestration.conductorPolicy")!,
+  };
+}
 
 let externalDetection: Record<ExecutorId, ExternalDetection> = executorMap(() => ({ state: "checking" }));
 const knownVersions: Partial<Record<ExecutorId, string>> = {};
@@ -310,19 +336,19 @@ export function refreshExternalDetection(detect = detectorOverride ?? detectExte
       for (const listener of detectionListeners) listener();
       let list: ExternalModelsState;
       try {
-        list = detected.state === "notInstalled" ? { state: "failed", reason: "not-installed" } : await (executor === "claude"
+        list = detected.state === "notInstalled" ? { state: "failed", reason: MODEL_LIST_REASON.notInstalled } : await (executor === "claude"
           ? (claudeListerOverride ?? listClaudeModels)(cwd, (message) => output.appendLine(message), { apiKeyPolicy: policy, claudeCodeExecutablePath: configuredPath })
           : (externalListerOverride ?? listExternalModels)(executor, policy));
-      } catch { list = { state: "failed", reason: "model-list-failed" }; }
+      } catch { list = { state: "failed", reason: MODEL_LIST_REASON.failed }; }
       if (list.state === "ok") {
         const remembered = { models: structuredClone(list.models), fetchedAt: Date.now() };
         rememberedModelLists[executor] = remembered;
         externalModels[executor] = { state: "ok", ...remembered };
       } else {
-        output.appendLine(`R-ORC-12: ${externalExecutorName(executor)} ${list.state === "failed" ? list.reason : "model-list-failed"}`);
+        const reason = list.state === "failed" ? list.reason : MODEL_LIST_REASON.failed;
+        output.appendLine(`R-ORC-12: ${externalExecutorName(executor)} ${reason}`);
         const remembered = rememberedModelLists[executor];
-        externalModels[executor] = remembered ? { state: "ok", ...remembered, refresh: "failed", refreshReason: list.state === "failed" ? list.reason : "model-list-failed" }
-          : { state: "failed", reason: list.state === "failed" ? list.reason : "model-list-failed" };
+        externalModels[executor] = remembered ? { state: "ok", ...remembered, refresh: "failed", refreshReason: reason } : { state: "failed", reason };
       }
       for (const listener of detectionListeners) listener();
       if (list.state === "ok") await saveRememberedModelLists();
@@ -330,23 +356,12 @@ export function refreshExternalDetection(detect = detectorOverride ?? detectExte
   return detectionPending;
 }
 
-export function configuredSystemAppExtensions(): string[] {
-  let value: unknown;
-  try {
-    value = getLaisoraConfiguration().get<unknown>(FILE_LINK_SETTING_KEYS.openWithSystemApp);
-  } catch (error) {
-    return systemAppExtensions(undefined, () => output.appendLine(
-      `R-CNV-20: Could not read ${FILE_LINK_SETTING_KEYS.openWithSystemApp}; using defaults: ${String(error)}`));
-  }
-  return systemAppExtensions(value,
-    () => output.appendLine(l10n.t("R-CNV-20: Invalid or blocked extensions in the default app setting were ignored.")));
-}
-
 export function projectConductorPreview(policy?: string): { text: string; tokens: number } {
   const cfg = getLaisoraConfiguration();
-  const roster = resolveOrchestrationRoster(cfg.get<unknown>("orchestration.agents")).roster;
-  const text = cfg.get<boolean>("orchestration.enabled")!
-    ? conductorInstruction(roster, policy ?? cfg.get<string>("orchestration.conductorPolicy")!, orchestrationExternalTargets(roster, externalModels), externalModels,
+  const settings = orchestrationSettingsOf(cfg);
+  const roster = resolveOrchestrationRoster(settings.orchestrationAgents).roster;
+  const text = settings.orchestrationEnabled
+    ? conductorInstruction(roster, policy ?? settings.conductorPolicy, orchestrationExternalTargets(roster, externalModels), externalModels,
       placementOf(placementSettingsOf(cfg)).line)
     : l10n.t("The agent roster is disabled, so no instruction is added.");
   return { text, tokens: estimateTokens(text) };
@@ -355,8 +370,8 @@ export function projectConductorPreview(policy?: string): { text: string; tokens
 export function settingsStateMessage(): Extract<HostToSettingsPage, { type: "settingsState" }> {
   loadRememberedModelLists();
   const cfg = getLaisoraConfiguration();
-  const timeout = cfg.get<number>(EXTERNAL_TIMEOUT_SETTING_KEY)!;
-  const placementSettings = placementSettingsOf(cfg);
+  const orchestration = orchestrationSettingsOf(cfg);
+  const rosters = rosterSettingsOf(cfg);
   const claudeCodeSettings = readClaudeCodeSettings(true);
   return {
     type: "settingsState",
@@ -364,12 +379,12 @@ export function settingsStateMessage(): Extract<HostToSettingsPage, { type: "set
     recommendedRosterSame: recommendedRosterPlan().changes.every((change) => change.change === "same"),
     ...commonSettingsFields(),
     openWithSystemApp: configuredSystemAppExtensions(),
-    externalTimeoutMinutes: isExternalTimeout(timeout) ? timeout : EXTERNAL_TIMEOUT_DEFAULT_MINUTES,
+    externalTimeoutMinutes: orchestration.externalTimeoutMinutes,
     externalDetection: structuredClone(externalDetection),
     externalModels: cachedExternalModels(),
-    orchestrationEnabled: cfg.get<boolean>("orchestration.enabled")! === true,
-    guardEnabled: placementSettings.guardEnabled,
-    memoryBlockProjectType: placementSettings.blockProjectType,
+    orchestrationEnabled: orchestration.orchestrationEnabled,
+    guardEnabled: orchestration.guardEnabled,
+    memoryBlockProjectType: orchestration.memoryBlockProjectType,
     todoEnabled: todoFeatureEnabled(cfg),
     ...(workStagePresent() ? { workStage: { enabled: workStageEnabled(), cast: workStageCast(), characters: [...workStageChoices().characters], rooms: [...workStageChoices().rooms] } } : {}),
     reloadNeeded: settingsReloadNeeded(cfg),
@@ -377,9 +392,9 @@ export function settingsStateMessage(): Extract<HostToSettingsPage, { type: "set
     welcome: welcomeSettings(),
     handoffAuto: resolveHandoffAutoSettings((key) => cfg.get<unknown>(key)),
     ...waitNotifyState(),
-    orchestrationAgents: readRoster(cfg.get<unknown>("orchestration.agents")),
-    orchestrationDefaults: readRoster(cfg.inspect("orchestration.agents")?.defaultValue ?? DEFAULT_ORCHESTRATION_ROSTER),
-    conductorPolicy: cfg.get<string>("orchestration.conductorPolicy")!,
+    orchestrationAgents: rosters.current,
+    orchestrationDefaults: rosters.defaults,
+    conductorPolicy: orchestration.conductorPolicy,
     conductorPolicyDefault: configurationDefault<string>("orchestration.conductorPolicy"),
     apiKeyPolicy: configuredApiKeyPolicy(cfg),
     restoreTabsOnStartup: restoreTabsOnStartupEnabled(),
@@ -389,17 +404,12 @@ export function settingsStateMessage(): Extract<HostToSettingsPage, { type: "set
     transcriptRetentionFallback: transcriptRetentionFallback(cfg.get<string[]>("claude.settingSources")!, claudeCodeSettings.cleanupPeriodDays),
     initialModel: cfg.get<string>("claude.initialModel")!.trim(),
     autoContinueAtUsageLimit: claudeCodeSettings.autoContinueAtUsageLimit !== false,
-    fileLinkInstruction: enabledUnlessFalse(cfg.get<boolean>(FILE_LINK_SETTING_KEYS.fileLinkInstruction)),
-    planInstruction: enabledUnlessFalse(cfg.get<boolean>(FILE_LINK_SETTING_KEYS.planInstruction)),
-    termInstruction: enabledUnlessFalse(cfg.get<boolean>(FILE_LINK_SETTING_KEYS.termInstruction)),
+    ...instructionSettingsOf(cfg),
     closingSummary: closingSummaryEnabled((key) => cfg.get<unknown>(key)),
     chromeIntegration: chromeIntegrationEnabled((key) => cfg.get<unknown>(key)),
     mcpElicitation: mcpElicitationEnabled((key) => cfg.get<unknown>(key)),
     writesLostNotice: writesLostNoticeOn(),
-    revealInExplorer: enabledUnlessFalse(cfg.get<boolean>(FILE_LINK_SETTING_KEYS.revealInExplorer)),
-    allowOutsideWorkspace: cfg.get<boolean>(FILE_LINK_SETTING_KEYS.allowOutsideWorkspace)! === true,
-    confirmOutsideWorkspace: enabledUnlessFalse(cfg.get<boolean>(FILE_LINK_SETTING_KEYS.confirmOutsideWorkspace)),
-    openOutsideReadOnly: enabledUnlessFalse(cfg.get<boolean>(FILE_LINK_SETTING_KEYS.openOutsideReadOnly)),
+    ...fileLinkOpenSettingsOf(cfg),
   };
 }
 
@@ -546,12 +556,17 @@ export async function writeOrchestrationSetting(setting: "enabled" | "agents" | 
   return updateUserSetting(`orchestration.${setting}`, setting === "agents" ? orchestrationSettingRows(value as OrchestrationSettingRow[]) : value);
 }
 
+function rosterSettingsOf(cfg: vscode.WorkspaceConfiguration) {
+  return {
+    current: readRoster(cfg.get<unknown>("orchestration.agents")),
+    defaults: readRoster(cfg.inspect("orchestration.agents")?.defaultValue ?? DEFAULT_ORCHESTRATION_ROSTER),
+  };
+}
+
 function recommendedRosterPlan() {
-  const cfg = getLaisoraConfiguration();
-  const current = readRoster(cfg.get<unknown>("orchestration.agents"));
+  const { current, defaults } = rosterSettingsOf(getLaisoraConfiguration());
   const models = cachedExternalModels().claude;
-  const recommendation = buildRecommendedClaudeRoster(
-    readRoster(cfg.inspect("orchestration.agents")?.defaultValue ?? DEFAULT_ORCHESTRATION_ROSTER), models.state === "ok" ? models.models : []);
+  const recommendation = buildRecommendedClaudeRoster(defaults, models.state === "ok" ? models.models : []);
   const next = recommendedOrchestrationRoster(current, recommendation);
   const revision = createHash("sha256").update(JSON.stringify([current, recommendation, next])).digest("hex");
   return { next, revision, changes: recommendedRosterChanges(current, next) };
@@ -596,7 +611,7 @@ async function openInvalidConfigFile(tabId: string, ref: InvalidConfigEventRef, 
 
 export async function runHostActionMessage(msg: Extract<WebviewToHost, { type: "runHostAction" }>, sender?: vscode.Webview): Promise<void> {
   if (msg.action === "openSettings" && sender) store?.requestSettingsFrom(sender);
-  if (msg.action === "openSettings") await vscode.commands.executeCommand("laisora.openSettings", ...(msg.target === undefined ? [] : [msg.target]));
+  if (msg.action === "openSettings") await vscode.commands.executeCommand(LAISORA_COMMANDS.openSettings, ...(msg.target === undefined ? [] : [msg.target]));
   if (msg.action === "signInAgain") await openSignInTerminal(store?.sessions.get(msg.tabId));
   if (msg.action === "openInvalidConfigFile") await openInvalidConfigFile(msg.tabId, { generation: msg.generation, seq: msg.seq }, msg.file);
   if (msg.action === "addClaudeModel") {

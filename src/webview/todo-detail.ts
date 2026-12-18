@@ -15,7 +15,7 @@ import {
   type TodoListItem,
   type WebviewToHost,
 } from "../protocol";
-import { TODO_LAISORA, TODO_DOC_LABEL_MAX, TODO_DOC_TARGET_MAX, TODO_ESTIMATE_PATTERN, TODO_TIME_UNKNOWN, TODO_TITLE_MAX, todoDecisionGroups, todoFinishedIds, type TodoDecision, type TodoImageMediaType, type TodoState, type WorkMemoSection } from "../todo-model";
+import { TODO_LAISORA, TODO_DOC_LABEL_MAX, TODO_DOC_TARGET_MAX, TODO_ESTIMATE_PATTERN, TODO_TIME_UNKNOWN, todoDecisionGroups, todoFinishedIds, type TodoDecision, type TodoImageMediaType, type TodoState, type WorkMemoSection } from "../todo-model";
 import { askAnswerPrefix } from "../ask-parser";
 import { IMAGE_EXTENSIONS } from "../image-extensions";
 import { formatDateTime } from "./l10n";
@@ -36,13 +36,11 @@ import {
   todoSetNotice,
   todoCloseButton,
   TodoTypingGuard,
-  todoDateInput,
   todoDateEl,
   todoGroupSelect,
   todoPlayButton,
   todoGuessMark,
   todoParentSelect,
-  todoPriorityOptions,
   todoRepeatLabel,
   todoDot,
   todoEstimateField,
@@ -54,14 +52,15 @@ import {
   todoSpan,
   todoStateIcon,
   todoStateMenu,
-  todoStateOptions,
   todoTalkMark,
   todoTextField,
   todoMenuToggle,
-  todoTitleEdit,
+  todoTitleInput,
+  todoFieldGrid,
+  todoScheduleRows,
+  TODO_FIELD_LABELS,
   todoControlPressed,
   todoStatePressLabel,
-  todoTitleLabel,
   todoGenerationField,
 } from "./todo-edit";
 import { todoMoveSteps } from "./todo-organize";
@@ -93,7 +92,7 @@ export const TODO_HISTORY_FILTERS = ["all", "talk", "split", "handoff", "change"
 export type TodoHistoryFilter = typeof TODO_HISTORY_FILTERS[number];
 
 const SECTION_LABELS: Record<TodoDetailSection, () => string> = {
-  note: () => l10n.t("Your memo"),
+  note: TODO_FIELD_LABELS.memo,
   now: () => l10n.t("Where it stands → Next steps"),
   memo: () => l10n.t("Claude's work memo"),
   docs: () => l10n.t("References"),
@@ -110,31 +109,40 @@ const firstLine = (text: string) => text.split("\n").find(line => line.trim()) ?
 const IMAGE_CACHE_MAX = 50;
 const FOCUSABLE = "button:not([disabled]), input:not([disabled]):not([type=\"file\"]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex=\"-1\"])";
 
+interface TodoItemView {
+  item: TodoDetailItem | null;
+  work: TodoWorkView | undefined;
+  loaded: boolean;
+  loadFailed: boolean;
+  revision: number;
+  addingLink: boolean;
+  editingTitle: boolean;
+  memoDraft: string | null;
+  viewer: number | null;
+  editingDoc: string | null;
+  readonly openTexts: Set<string>;
+}
+
+const freshItemView = (): TodoItemView => ({
+  item: null, work: undefined, loaded: false, loadFailed: false, revision: -1,
+  addingLink: false, editingTitle: false, memoDraft: null, viewer: null, editingDoc: null, openTexts: new Set(),
+});
+
 export class TodoDetail {
   readonly root: HTMLDivElement;
   private readonly dialog: HTMLDivElement;
   private id: string | null = null;
-  private item: TodoDetailItem | null = null;
-  private work: TodoWorkView | undefined;
-  private loaded = false;
-  private loadFailed = false;
+  private view = freshItemView();
   private loadTimer: ReturnType<typeof setTimeout> | undefined;
-  private revision = -1;
   private order: TodoDetailSection[] = [...TODO_DETAIL_SECTIONS];
   private readonly expanded = new Set<TodoDetailSection>(["fields", "note", "docs", "kids"]);
   private readonly images = new Map<string, string | null>();
-  private addingLink = false;
   private maximized = false;
-  private editingTitle = false;
-  private memoDraft: string | null = null;
   private readonly typing: TodoTypingGuard;
   private returnFocus: HTMLElement | null = null;
   private dragging: TodoDetailSection | null = null;
   private readonly noticeEl: HTMLElement;
   private historyFilter: TodoHistoryFilter = "all";
-  private readonly openTexts = new Set<string>();
-  private viewer: number | null = null;
-  private editingDoc: string | null = null;
 
   constructor(private readonly host: TodoDetailHost) {
     this.root = todoEl("div", "todo-dlg-wrap");
@@ -186,16 +194,7 @@ export class TodoDetail {
   show(id: string): void {
     if (this.id === null) this.returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     this.id = id;
-    this.item = null;
-    this.work = undefined;
-    this.loaded = false;
-    this.loadFailed = false;
-    this.revision = -1;
-    this.editingTitle = false;
-    this.memoDraft = null;
-    this.viewer = null;
-    this.editingDoc = null;
-    this.openTexts.clear();
+    this.view = freshItemView();
     this.root.hidden = false;
     this.render();
     this.dialog.focus();
@@ -205,7 +204,7 @@ export class TodoDetail {
   hide(): void {
     if (this.id === null) return;
     this.id = null;
-    this.item = null;
+    this.view = freshItemView();
     clearTimeout(this.loadTimer);
     this.root.hidden = true;
     this.dialog.replaceChildren();
@@ -218,38 +217,38 @@ export class TodoDetail {
     const id = this.id;
     if (id === null) return;
     this.host.post({ type: "todoDetailRequest", id });
-    if (this.loaded) return;
+    if (this.view.loaded) return;
     clearTimeout(this.loadTimer);
     this.loadTimer = setTimeout(() => {
-      if (this.id !== id || this.loaded) return;
-      this.loadFailed = true;
+      if (this.id !== id || this.view.loaded) return;
+      this.view.loadFailed = true;
       this.render();
     }, TODO_REPLY_WAIT_MS);
   }
 
   private retryLoad(): void {
-    this.loadFailed = false;
+    this.view.loadFailed = false;
     this.render();
     this.refresh();
   }
 
   private isStale(message: { readonly id: string; readonly revision: number }): boolean {
-    return message.id !== this.id || message.revision < this.revision;
+    return message.id !== this.id || message.revision < this.view.revision;
   }
 
   applyWork(message: TodoWorkMessage): void {
     if (this.isStale(message)) return;
-    this.work = message.work;
-    if (this.item) this.typing.update();
+    this.view.work = message.work;
+    if (this.view.item) this.typing.update();
   }
 
   apply(message: TodoDetailMessage): void {
     if (this.isStale(message)) return;
-    if (message.item === null) this.work = undefined;
-    this.revision = message.revision;
-    this.item = message.item;
-    this.loaded = true;
-    this.loadFailed = false;
+    if (message.item === null) this.view.work = undefined;
+    this.view.revision = message.revision;
+    this.view.item = message.item;
+    this.view.loaded = true;
+    this.view.loadFailed = false;
     clearTimeout(this.loadTimer);
     if (!this.dragging) this.order = [...message.sectionOrder];
     this.typing.update();
@@ -309,12 +308,12 @@ export class TodoDetail {
       return;
     }
     const state = TODO_STATE_KEYS[e.key];
-    if (state && !e.ctrlKey && !e.metaKey && !e.altKey && !isTextEntryTarget(e.target) && this.item && this.item.state !== state) {
+    if (state && !e.ctrlKey && !e.metaKey && !e.altKey && !isTextEntryTarget(e.target) && this.view.item && this.view.item.state !== state) {
       e.preventDefault();
-      this.edit({ kind: "setState", id: this.item.id, state });
+      this.edit({ kind: "setState", id: this.view.item.id, state });
       return;
     }
-    if (e.key === "Escape" && !isTextEntryTarget(e.target) && !this.editingTitle) {
+    if (e.key === "Escape" && !isTextEntryTarget(e.target) && !this.view.editingTitle) {
       e.preventDefault();
       e.stopPropagation();
       this.hide();
@@ -325,11 +324,11 @@ export class TodoDetail {
     this.typing.rendered();
     this.dialog.classList.toggle("max", this.maximized);
     if (this.id === null) return;
-    const item = this.item;
+    const item = this.view.item;
     if (!item) {
       const head = todoEl("header", "todo-dlg-h");
-      head.append(todoEl("div", "todo-dlg-ht", this.loaded ? l10n.t("This item was deleted or no longer exists.") : this.loadFailed ? l10n.t("The item's details could not be loaded.") : l10n.t("Loading…")),
-        ...(this.loaded || !this.loadFailed ? [] : [todoButton("todo-link", l10n.t("Retry"), () => this.retryLoad())]), this.closeButton());
+      head.append(todoEl("div", "todo-dlg-ht", this.view.loaded ? l10n.t("This item was deleted or no longer exists.") : this.view.loadFailed ? l10n.t("The item's details could not be loaded.") : l10n.t("Loading…")),
+        ...(this.view.loaded || !this.view.loadFailed ? [] : [todoButton("todo-link", l10n.t("Retry"), () => this.retryLoad())]), this.closeButton());
       this.dialog.replaceChildren(head);
       return;
     }
@@ -441,13 +440,13 @@ export class TodoDetail {
   }
 
   private titleEl(item: TodoDetailItem): HTMLElement {
-    if (!this.editingTitle) {
+    if (!this.view.editingTitle) {
       const title = todoEl("span", "todo-dlg-title", item.title);
       title.tabIndex = 0;
       title.setAttribute("role", "button");
       title.title = l10n.t("Press to edit the title");
       const start = () => {
-        this.editingTitle = true;
+        this.view.editingTitle = true;
         this.render();
       };
       title.addEventListener("click", start);
@@ -459,25 +458,12 @@ export class TodoDetail {
       });
       return title;
     }
-    const input = textInput("todo-dlg-title-in", { maxLength: TODO_TITLE_MAX, label: todoTitleLabel() });
-    input.value = item.title;
-    let done = false;
-    const finish = (save: boolean) => {
-      if (done) return;
-      done = true;
-      this.editingTitle = false;
-      const edit = save ? todoTitleEdit(item, input.value) : null;
+    return todoTitleInput("todo-dlg-title-in", item, "escape", edit => {
+      this.view.editingTitle = false;
       if (edit) this.edit(edit);
       this.render();
       (this.dialog.querySelector(".todo-dlg-title") as HTMLElement | null)?.focus();
-    };
-    onCommitCancelKeys(input, finish, "escape");
-    input.addEventListener("blur", () => finish(true));
-    queueMicrotask(() => {
-      input.focus();
-      input.select();
     });
-    return input;
   }
 
   private changeActions() {
@@ -670,9 +656,9 @@ export class TodoDetail {
   }
 
   private textToggle(key: string, show: string, hide: string): HTMLButtonElement {
-    const open = this.openTexts.has(key);
+    const open = this.view.openTexts.has(key);
     const toggle = todoButton("todo-link todo-change-revert", open ? hide : show, () => {
-      if (!this.openTexts.delete(key)) this.openTexts.add(key);
+      if (!this.view.openTexts.delete(key)) this.view.openTexts.add(key);
       this.render();
     });
     toggle.setAttribute("aria-expanded", open ? "true" : "false");
@@ -681,7 +667,7 @@ export class TodoDetail {
 
   private appendText(row: HTMLElement, key: string, show: string, hide: string, text: string): void {
     row.append(this.textToggle(key, show, hide));
-    if (this.openTexts.has(key)) row.append(todoEl("pre", "todo-hist-text", text));
+    if (this.view.openTexts.has(key)) row.append(todoEl("pre", "todo-hist-text", text));
   }
 
   private historyBody(item: TodoDetailItem): HTMLElement {
@@ -714,7 +700,7 @@ export class TodoDetail {
       const key = `d:${group.key}`;
       const toggle = this.textToggle(key, l10n.t("Earlier decisions ({0})", group.earlier.length), l10n.t("Hide earlier decisions"));
       list.append(this.decisionRow(group.latest, toggle));
-      if (this.openTexts.has(key)) for (const entry of group.earlier) list.append(this.decisionRow(entry));
+      if (this.view.openTexts.has(key)) for (const entry of group.earlier) list.append(this.decisionRow(entry));
     }
     return list;
   }
@@ -752,7 +738,7 @@ export class TodoDetail {
       const strip = todoEl("div", "todo-doc-images");
       for (const doc of images) {
         const figure = todoEl("figure", "todo-doc-image");
-        const thumb = todoButton("todo-doc-thumb", "", () => { this.viewer = images.indexOf(doc); this.render(); }, l10n.t("Open the image"));
+        const thumb = todoButton("todo-doc-thumb", "", () => { this.view.viewer = images.indexOf(doc); this.render(); }, l10n.t("Open the image"));
         thumb.setAttribute("aria-label", doc.label ?? l10n.t("Open the image"));
         thumb.append(this.imageEl(doc));
         const caption = todoEl("figcaption", "todo-mb");
@@ -770,23 +756,23 @@ export class TodoDetail {
         const icon = todoEl("span", "todo-doc-kind", doc.kind === "url" ? "↗" : "▤");
         icon.setAttribute("aria-hidden", "true");
         const text = doc.label ?? doc.target;
-        const link = this.editingDoc === doc.id ? this.labelEl(item.id, doc, "")
+        const link = this.view.editingDoc === doc.id ? this.labelEl(item.id, doc, "")
           : todoButton("todo-link todo-doc-open", text, () => open(doc), doc.kind === "url" ? l10n.t("Open in the browser: {0}", doc.target) : l10n.t("Open in the editor: {0}", doc.target));
-        const rename = todoButton("todo-link todo-doc-rm", l10n.t("Edit the name"), () => { this.editingDoc = doc.id; this.render(); }, l10n.t("Change the name shown for this link"));
-        row.append(icon, link, todoEl("span", "todo-mb", formatDateTime(doc.at)), ...(this.editingDoc === doc.id ? [] : [rename]), remove(doc));
+        const rename = todoButton("todo-link todo-doc-rm", l10n.t("Edit the name"), () => { this.view.editingDoc = doc.id; this.render(); }, l10n.t("Change the name shown for this link"));
+        row.append(icon, link, todoEl("span", "todo-mb", formatDateTime(doc.at)), ...(this.view.editingDoc === doc.id ? [] : [rename]), remove(doc));
         list.append(row);
       }
       wrap.append(list);
     }
     if (item.docs.length === 0) wrap.append(todoEl("p", "todo-note", l10n.t("None yet")));
     const actions = todoEl("div", "todo-doc-actions");
-    if (this.addingLink) {
+    if (this.view.addingLink) {
       const input = textInput("todo-doc-in", { maxLength: TODO_DOC_TARGET_MAX, placeholder: l10n.t("A web address or a workspace file"), label: l10n.t("Add a link") });
       let done = false;
       const finish = (save: boolean) => {
         if (done) return;
         done = true;
-        this.addingLink = false;
+        this.view.addingLink = false;
         const target = input.value.trim();
         if (save && target) this.edit({ kind: "addLink", id: item.id, target });
         this.render();
@@ -805,7 +791,7 @@ export class TodoDetail {
         for (const file of Array.from(picker.files ?? [])) this.addImage(file);
       });
       actions.append(
-        todoButton("todo-link", l10n.t("Add a link"), () => { this.addingLink = true; this.render(); }),
+        todoButton("todo-link", l10n.t("Add a link"), () => { this.view.addingLink = true; this.render(); }),
         todoButton("todo-link", l10n.t("Add an image"), () => picker.click(), l10n.t("Images can also be pasted (Ctrl+V) or dropped here")),
         picker,
       );
@@ -815,8 +801,8 @@ export class TodoDetail {
   }
 
   private labelEl(itemId: string, doc: TodoDocView, empty: string, inViewer = false): HTMLElement {
-    if (this.editingDoc !== doc.id || (this.viewer !== null) !== inViewer) {
-      const label = todoButton("todo-link todo-doc-label", doc.label ?? empty, () => { this.editingDoc = doc.id; this.render(); }, l10n.t("Press to edit the caption"));
+    if (this.view.editingDoc !== doc.id || (this.view.viewer !== null) !== inViewer) {
+      const label = todoButton("todo-link todo-doc-label", doc.label ?? empty, () => { this.view.editingDoc = doc.id; this.render(); }, l10n.t("Press to edit the caption"));
       return label;
     }
     const input = textInput("todo-doc-in", { maxLength: TODO_DOC_LABEL_MAX, placeholder: doc.kind === "image" ? l10n.t("Caption") : l10n.t("Name shown for the link"), label: doc.kind === "image" ? l10n.t("Caption") : l10n.t("Link name") });
@@ -825,7 +811,7 @@ export class TodoDetail {
     const finish = (save: boolean) => {
       if (done) return;
       done = true;
-      this.editingDoc = null;
+      this.view.editingDoc = null;
       if (save && input.value.trim() !== (doc.label ?? "")) this.edit({ kind: "docLabel", id: itemId, docId: doc.id, label: input.value.trim() });
       this.render();
     };
@@ -838,18 +824,18 @@ export class TodoDetail {
 
   private viewerEl(item: TodoDetailItem): HTMLElement | null {
     const images = item.docs.filter(doc => doc.kind === "image");
-    if (this.viewer === null || images.length === 0) return null;
-    const index = Math.max(0, Math.min(this.viewer, images.length - 1));
+    if (this.view.viewer === null || images.length === 0) return null;
+    const index = Math.max(0, Math.min(this.view.viewer, images.length - 1));
     const doc = images[index];
     const wrap = labelledElement("div", "todo-viewer", "dialog", l10n.t("Image {0} of {1}", index + 1, images.length));
     wrap.tabIndex = -1;
     const go = (step: number, keepFocus = false) => {
-      this.viewer = (index + step + images.length) % images.length;
+      this.view.viewer = (index + step + images.length) % images.length;
       this.render();
       if (keepFocus) this.dialog.querySelector<HTMLElement>(`.todo-viewer-step[data-step="${step}"]`)?.focus();
     };
     const close = () => {
-      this.viewer = null;
+      this.view.viewer = null;
       this.render();
       (this.dialog.querySelectorAll<HTMLElement>(".todo-doc-thumb")[index] ?? this.dialog).focus();
     };
@@ -885,13 +871,13 @@ export class TodoDetail {
   }
 
   private noteBody(item: TodoDetailItem): HTMLElement {
-    if (this.memoDraft === null) {
+    if (this.view.memoDraft === null) {
       const view = todoEl("div", `todo-note-v${item.userMemo ? "" : " empty"}`, item.userMemo);
       view.tabIndex = 0;
       view.setAttribute("role", "button");
       view.setAttribute("aria-label", l10n.t("Write your memo"));
       const start = () => {
-        this.memoDraft = item.userMemo;
+        this.view.memoDraft = item.userMemo;
         this.render();
       };
       view.addEventListener("click", start);
@@ -904,17 +890,17 @@ export class TodoDetail {
       return view;
     }
     const wrap = todoEl("div", "todo-note-edit");
-    const area = todoMemoArea("todo-note-in", 4, this.memoDraft);
+    const area = todoMemoArea("todo-note-in", 4, this.view.memoDraft);
     let done = false;
     const finish = (save: boolean) => {
       if (done) return;
       done = true;
-      this.memoDraft = null;
+      this.view.memoDraft = null;
       if (save && area.value !== item.userMemo) this.edit({ kind: "update", id: item.id, userMemo: area.value });
       this.render();
       (this.dialog.querySelector(".todo-note-v") as HTMLElement | null)?.focus();
     };
-    area.addEventListener("input", () => { this.memoDraft = area.value; });
+    area.addEventListener("input", () => { this.view.memoDraft = area.value; });
     area.addEventListener("keydown", (e) => {
       if (isComposingKey(e)) return;
       if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
@@ -932,50 +918,40 @@ export class TodoDetail {
     return wrap;
   }
 
-  private fieldGrid(): { grid: HTMLElement; field: (label: string, ...controls: Node[]) => void } {
-    const grid = todoEl("div", "todo-fg");
-    const field = (label: string, ...controls: Node[]) => {
-      const value = todoEl("span", "todo-fv");
-      value.append(...controls);
-      grid.append(todoEl("span", "todo-fl", label), value);
-    };
-    return { grid, field };
-  }
-
   private fieldsBody(item: TodoDetailItem): HTMLElement {
-    const { grid, field } = this.fieldGrid();
-    field(l10n.t("State"), todoSegment(l10n.t("State"), todoStateOptions(), item.state,
-      state => this.edit({ kind: "setState", id: item.id, state })));
-    field(l10n.t("Priority"), todoSegment(l10n.t("Priority"), todoPriorityOptions(), item.priority ?? "",
-      priority => this.edit({ kind: "update", id: item.id, priority: priority || null })));
-    field(l10n.t("Start date"), todoDateInput(l10n.t("Start date"), item.start, start => this.edit({ kind: "update", id: item.id, start })));
-    field(l10n.t("Due date"), todoDateInput(l10n.t("Due date"), item.due, due => this.edit({ kind: "update", id: item.id, due })));
+    const { grid, field } = todoFieldGrid("todo-fg");
+    for (const [key, control] of todoScheduleRows({ state: item.state, priority: item.priority ?? "", start: item.start, due: item.due }, {
+      state: state => this.edit({ kind: "setState", id: item.id, state }),
+      priority: priority => this.edit({ kind: "update", id: item.id, priority: priority || null }),
+      start: start => this.edit({ kind: "update", id: item.id, start }),
+      due: due => this.edit({ kind: "update", id: item.id, due }),
+    })) field(TODO_FIELD_LABELS[key](), control);
     return grid;
   }
 
   private infoBody(item: TodoDetailItem): HTMLElement {
-    const { grid, field } = this.fieldGrid();
+    const { grid, field } = todoFieldGrid("todo-fg");
     if (item.decisionLog?.length) field(TODO_MEMO_LABELS.decisions(), this.decisionsEl(item.decisionLog));
     if (item.parentId === null) {
-      field(l10n.t("Group"), todoGroupSelect(item.group, this.host.groups(), group => this.edit({ kind: "update", id: item.id, group })));
+      field(TODO_FIELD_LABELS.group(), todoGroupSelect(item.group, this.host.groups(), group => this.edit({ kind: "update", id: item.id, group })));
     } else {
-      field(l10n.t("Group"), todoEl("span", "todo-ro", l10n.t("{0} (follows the parent)", todoGroupLabel(todoRootGroup(this.host.items(), item.id)))));
+      field(TODO_FIELD_LABELS.group(), todoEl("span", "todo-ro", l10n.t("{0} (follows the parent)", todoGroupLabel(todoRootGroup(this.host.items(), item.id)))));
     }
-    field(l10n.t("Parent"), todoParentSelect(this.host.items(), id => this.host.numberOf(id), item.parentId, item.id,
+    field(TODO_FIELD_LABELS.parent(), todoParentSelect(this.host.items(), id => this.host.numberOf(id), item.parentId, item.id,
       parentId => this.moveUnder(item.id, parentId)));
     const text = (value: string | undefined, save: (next: string | null) => void) => (next: string) => {
       const trimmed = next.trim();
       if (trimmed !== (value ?? "")) save(trimmed || null);
     };
-    field(l10n.t("Waiting on"), todoWaitingField(item.waiting ?? "", () => {},
+    field(TODO_FIELD_LABELS.waiting(), todoWaitingField(item.waiting ?? "", () => {},
       text(item.waiting, waiting => this.edit({ kind: "update", id: item.id, waiting }))));
-    field(l10n.t("Repeat"), todoRepeatSelect(item.repeat ?? "", repeat => this.edit({ kind: "update", id: item.id, repeat: repeat || null })),
+    field(TODO_FIELD_LABELS.repeat(), todoRepeatSelect(item.repeat ?? "", repeat => this.edit({ kind: "update", id: item.id, repeat: repeat || null })),
       todoEl("span", "todo-mb", l10n.t("A mark only; completing it does not create the next item")));
-    field(l10n.t("Estimate (hours)"), todoEstimateField(item.estimate ?? "", () => {}, text(item.estimate, estimate => {
+    field(TODO_FIELD_LABELS.estimate(), todoEstimateField(item.estimate ?? "", () => {}, text(item.estimate, estimate => {
       if (estimate === null || TODO_ESTIMATE_PATTERN.test(estimate)) this.edit({ kind: "update", id: item.id, estimate });
       else this.host.notify(l10n.t("Enter the estimate as a number of hours, such as 1.5."));
     })));
-    field(l10n.t("Tags"), todoTagsField(item.tags ?? "", () => {},
+    field(TODO_FIELD_LABELS.tags(), todoTagsField(item.tags ?? "", () => {},
       text(item.tags, tags => this.edit({ kind: "update", id: item.id, tags }))));
     field(l10n.t("Source"), todoEl("span", "todo-ro", item.by === TODO_LAISORA ? l10n.t("Added by LAISORA") : item.by !== "claude" ? l10n.t("Added by you")
       : item.source?.title !== undefined ? l10n.t("Added by Claude in the conversation “{0}”", item.source.title)
@@ -1018,7 +994,7 @@ export class TodoDetail {
       if (totals.firstStartedAt !== undefined) rows.push([l10n.t("First sub-item started"), formatDateTime(totals.firstStartedAt)]);
       if (totals.lastDoneAt !== undefined) rows.push([l10n.t("Last sub-item done"), formatDateTime(totals.lastDoneAt)]);
     }
-    const work = this.work;
+    const work = this.view.work;
     if (work) {
       rows.push([l10n.t("Actual work"), todoSpan(work.ms)]);
       if (work.withChildrenMs !== undefined) rows.push([l10n.t("Actual work with sub-items"), todoSpan(work.withChildrenMs)]);

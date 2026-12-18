@@ -5,14 +5,24 @@ import fs, { readdirSync, statSync, readFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { execFileSync, spawnSync, type ExecFileSyncOptionsWithStringEncoding } from "node:child_process";
 import { realPathOrNearestSync, resolveNearestRealPathSync, expandHomePath, windowsProgramFilesDir, GIT_BASH_DRIVE_RE } from "./path-containment";
-import { claudeUserSettingsFile } from "./claude-env";
+import { CLAUDE_DIR_NAME, CLAUDE_PROJECT_SETTINGS_FILE_NAMES, CLAUDE_USER_SETTINGS_FILE_NAME, claudeUserSettingsFile } from "./claude-env";
 import { isAbsentPathError } from "./transient-fs";
 import { CLAUDE_MODEL_FAMILIES } from "./model-display-name";
 
 export type ProtectedKind = "memory" | "CLAUDE.md" | "AGENTS.md" | "rules";
 export type GuardReason = "cooccurrence" | "model-name" | "shell" | "edit-not-applied";
-export const CONTROL_FILE_NAMES: readonly string[] = ["CLAUDE.md", "CLAUDE.local.md", "AGENTS.md"];
+const CONTROL_FILE_KINDS: Readonly<Record<string, ProtectedKind>> = { "CLAUDE.md": "CLAUDE.md", "CLAUDE.local.md": "CLAUDE.md", "AGENTS.md": "AGENTS.md" };
+export const CONTROL_FILE_NAMES: readonly string[] = Object.keys(CONTROL_FILE_KINDS);
 const CONTROL_FILE_NAMES_FOLDED = CONTROL_FILE_NAMES.map(name => name.toLowerCase());
+const CONTROL_FILE_KINDS_FOLDED: ReadonlyMap<string, ProtectedKind> = new Map(Object.entries(CONTROL_FILE_KINDS).map(([name, kind]) => [name.toLowerCase(), kind]));
+export const CONFIG_CONTROL_DIRECTORIES: Readonly<Record<string, ProtectedKind | "control">> = { rules: "rules", hooks: "control" };
+const PROJECTS_DIR_NAME = "projects", MEMORY_DIR_NAME = "memory";
+export function projectsDirectory(configDir: string): string {
+  return join(configDir, PROJECTS_DIR_NAME);
+}
+export function memoryDirectory(configDir: string, project: string): string {
+  return join(projectsDirectory(configDir), project, MEMORY_DIR_NAME);
+}
 
 import { MODEL_NOTES_RULE, DELEGATE_CONTROL_RULE, DELEGATE_MEMORY_RULE, DELEGATE_PROPOSAL, type Placement } from "./placement-line";
 export { placementOf } from "./placement-line";
@@ -240,37 +250,66 @@ function absentPath(path: string): boolean {
   catch (error) { return isAbsentPathError(error); }
 }
 
+type ControlRoot = { readonly path: string; readonly requested: string; readonly kind: ProtectedKind | "control"; readonly directory: boolean };
+
 export function controlFileContext(configDir: string) {
-  const roots: { path: string; requested: string; kind: ProtectedKind | "control"; directory: boolean; present: boolean }[] = [];
-  let unknown = false;
+  const roots: ControlRoot[] = [];
+  const unresolved: (ProtectedKind | "control")[] = [];
+  let listingUnknown = false;
   const add = (path: string, kind: ProtectedKind | "control", directory = true) => {
     const canonical = canonicalPlacement(path);
-    if (canonical === UNREADABLE_REAL_PATH) unknown = true;
-    else if (canonical) roots.push({ requested: path, path: normalizedPath(canonical, process.platform).replace(/\/$/, ""), kind, directory, present: !absentPath(path) });
+    if (canonical === UNREADABLE_REAL_PATH) unresolved.push(kind);
+    else if (canonical) roots.push({ requested: path, path: normalizedPath(canonical, process.platform).replace(/\/$/, ""), kind, directory });
   };
-  try { for (const project of readdirSync(join(configDir, "projects"))) add(join(configDir, "projects", project, "memory"), "memory"); }
-  catch (error) { unknown = !isAbsentPathError(error); }
-  add(join(configDir, "rules"), "rules");
-  add(join(configDir, "hooks"), "control");
+  try { for (const project of readdirSync(projectsDirectory(configDir))) add(memoryDirectory(configDir, project), "memory"); }
+  catch (error) { listingUnknown = !isAbsentPathError(error); }
+  for (const [name, kind] of Object.entries(CONFIG_CONTROL_DIRECTORIES)) add(join(configDir, name), kind);
   add(claudeUserSettingsFile(configDir), "control", false);
-  return { roots, unknown };
+  const unknown = listingUnknown || unresolved.length > 0;
+  const unknownKind: ProtectedKind | undefined = listingUnknown ? "memory"
+    : unresolved.find((kind): kind is ProtectedKind => kind !== "control") ?? (unknown ? "memory" : undefined);
+  return { roots, unknown, unknownKind };
 }
 type ControlFileContext = ReturnType<typeof controlFileContext>;
 
-function lexicalProtectedKind(path: string, configDir: string, platform: NodeJS.Platform): ProtectedKind | undefined {
-  const config = normalizedPath(configDir, platform).replace(/\/$/, "");
-  const target = normalizedPath(path, platform);
-  const name = target.split("/").pop() ?? "";
-  const fold = (value: string) => foldsCase(platform) ? value.toLowerCase() : value;
-  const underConfig = (sub: string) => target === `${config}/${sub}` || target.startsWith(`${config}/${sub}/`) || target.startsWith(`~/.claude/${sub}/`) || target.startsWith(`$home/.claude/${sub}/`);
-  if (new RegExp(`^${escape(config)}/projects/[^/]+/memory(?:/|$)`).test(target) || /(^|\/)\.claude\/projects\/[^/]+\/memory(?:\/|$)/.test(target)) return "memory";
-  if ([fold("CLAUDE.md"), fold("CLAUDE.local.md")].includes(name)) return "CLAUDE.md";
-  if (name === fold("AGENTS.md")) return "AGENTS.md";
-  if (underConfig("rules") || /(^|\/)\.claude\/rules(?:\/|$)/.test(target)) return "rules";
+const rootHolds = (root: ControlRoot, target: string): boolean => target === root.path || root.directory && target.startsWith(root.path + "/");
+const rootPresent = (root: ControlRoot): boolean => !absentPath(root.requested);
+
+const underClaudeDirectory = (rest: string): RegExp => new RegExp(`(?:^|/)${escape(CLAUDE_DIR_NAME)}/${rest}`);
+const MEMORY_BELOW = `${PROJECTS_DIR_NAME}/[^/]+/${MEMORY_DIR_NAME}(?:/|$)`;
+const CLAUDE_DIRECTORY_MEMORY = underClaudeDirectory(MEMORY_BELOW);
+const NESTED_MEMORY = new RegExp(`/${MEMORY_BELOW}`);
+const CLAUDE_DIRECTORY_SETTINGS = underClaudeDirectory(`(?:${CLAUDE_PROJECT_SETTINGS_FILE_NAMES.map(escape).join("|")})$`);
+const CLAUDE_DIRECTORY_CONTROL_DIRECTORIES = Object.entries(CONFIG_CONTROL_DIRECTORIES)
+  .map(([name, kind]) => ({ name, kind, pattern: underClaudeDirectory(`${escape(name)}(?:/|$)`) }));
+
+const normalizedConfigDir = (configDir: string, platform: NodeJS.Platform): string => normalizedPath(configDir, platform).replace(/\/$/, "");
+
+function normalizedControlKind(target: string, config: string, platform: NodeJS.Platform): ProtectedKind | "control" | undefined {
+  const name = target.slice(target.lastIndexOf("/") + 1);
+  if (CLAUDE_DIRECTORY_MEMORY.test(target) || target.startsWith(`${config}/${PROJECTS_DIR_NAME}/`) && NESTED_MEMORY.test(target)) return "memory";
+  const file = foldsCase(platform) ? CONTROL_FILE_KINDS_FOLDED.get(name) : Object.hasOwn(CONTROL_FILE_KINDS, name) ? CONTROL_FILE_KINDS[name] : undefined;
+  if (file) return file;
+  const directory = CLAUDE_DIRECTORY_CONTROL_DIRECTORIES.find(({ name: control, pattern }) =>
+    pattern.test(target) || target === `${config}/${control}` || target.startsWith(`${config}/${control}/`));
+  if (directory) return directory.kind;
+  if (CLAUDE_DIRECTORY_SETTINGS.test(target) || target === `${config}/${CLAUDE_USER_SETTINGS_FILE_NAME}`) return "control";
   return undefined;
 }
 
-export function protectedDestination(filePath: string, configDir: string, platform: NodeJS.Platform = process.platform, context?: ControlFileContext): ProtectedKind | undefined {
+function lexicalControlKind(path: string, configDir: string, platform: NodeJS.Platform): ProtectedKind | "control" | undefined {
+  return normalizedControlKind(normalizedPath(path, platform), normalizedConfigDir(configDir, platform), platform);
+}
+
+function lexicalProtectedKind(path: string, configDir: string, platform: NodeJS.Platform): ProtectedKind | undefined {
+  const kind = lexicalControlKind(path, configDir, platform);
+  return kind === "control" ? undefined : kind;
+}
+
+const isNormalizedClaudeDirectory = (target: string): boolean => target.replace(/\/$/, "").split("/").pop() === CLAUDE_DIR_NAME;
+const isClaudeDirectory = (path: string, platform: NodeJS.Platform): boolean => isNormalizedClaudeDirectory(normalizedPath(path, platform));
+
+function protectedDestinationIn(filePath: string, configDir: string, platform: NodeJS.Platform, contextOf: () => ControlFileContext): ProtectedKind | undefined {
   const requested = platform === process.platform ? placementPath(filePath, process.cwd(), false) ?? filePath : filePath;
   const classify = (path: string) => lexicalProtectedKind(path, configDir, platform);
   const lexical = classify(requested);
@@ -280,53 +319,25 @@ export function protectedDestination(filePath: string, configDir: string, platfo
   if (!canonical) return undefined;
   const direct = classify(canonical);
   if (direct) return direct;
-  if (context) {
-    const target = normalizedPath(canonical, platform);
-    return context.roots.find(root => root.kind !== "control" && (target === root.path || root.directory && target.startsWith(root.path + "/")))?.kind as ProtectedKind | undefined
-      ?? (context.unknown ? "memory" : undefined);
-  }
-  const roots: { path: string; kind: ProtectedKind }[] = [];
-  let memoryRootsUnknown = false;
-  try {
-    for (const project of readdirSync(join(configDir, "projects"))) roots.push({ path: join(configDir, "projects", project, "memory"), kind: "memory" });
-  } catch (error) {
-    memoryRootsUnknown = !isAbsentPathError(error);
-  }
-  roots.push({ path: join(configDir, "rules"), kind: "rules" });
   const target = normalizedPath(canonical, platform);
-  let unresolvedRoot: ProtectedKind | undefined;
-  for (const root of roots) {
-    const real = canonicalPlacement(root.path);
-    if (real === UNREADABLE_REAL_PATH) { unresolvedRoot ??= root.kind; continue; }
-    if (!real) continue;
-    const normalized = normalizedPath(real, platform).replace(/\/$/, "");
-    if (target === normalized || target.startsWith(`${normalized}/`)) return root.kind;
-  }
-  return memoryRootsUnknown ? "memory" : unresolvedRoot;
+  const context = contextOf();
+  return context.roots.find(root => root.kind !== "control" && rootHolds(root, target))?.kind as ProtectedKind | undefined ?? context.unknownKind;
+}
+
+export function protectedDestination(filePath: string, configDir: string, platform: NodeJS.Platform = process.platform, context?: ControlFileContext): ProtectedKind | undefined {
+  return protectedDestinationIn(filePath, configDir, platform, () => context ??= controlFileContext(configDir));
 }
 
 /** Lexical filter: safe to use before any filesystem probes on Git listings. */
 export function isControlPath(filePath: string, configDir: string, platform: NodeJS.Platform = process.platform): boolean {
   const target = normalizedPath(filePath, platform);
-  const config = normalizedPath(configDir, platform).replace(/\/$/, "");
-  const names = foldsCase(platform) ? CONTROL_FILE_NAMES_FOLDED : CONTROL_FILE_NAMES;
-  return names.includes(target.slice(target.lastIndexOf("/") + 1))
-    || /(^|\/)\.claude$/.test(target)
-    || /(^|\/)\.claude\/(?:settings(?:\.local)?\.json$|(?:rules|hooks)(?:\/|$)|projects\/[^/]+\/memory(?:\/|$))/.test(target)
-    || target === config + "/settings.json"
-    || ["rules", "hooks"].some(part => target === config + "/" + part || target.startsWith(config + "/" + part + "/"))
-    || target.startsWith(config + "/projects/") && /\/projects\/[^/]+\/memory(?:\/|$)/.test(target);
+  return normalizedControlKind(target, normalizedConfigDir(configDir, platform), platform) !== undefined || isNormalizedClaudeDirectory(target);
 }
 
 export function isControlFile(filePath: string, configDir: string, platform: NodeJS.Platform = process.platform, context?: ControlFileContext): boolean {
-  if (protectedDestination(filePath, configDir, platform, context) !== undefined) return true;
-  const config = normalizedPath(configDir, platform).replace(/\/$/, "");
-  const classify = (path: string): boolean => {
-    const target = normalizedPath(path, platform);
-    return /(^|\/)\.claude\/settings(?:\.local)?\.json$/.test(target)
-      || /(^|\/)\.claude\/hooks(?:\/|$)/.test(target)
-      || target === config + "/settings.json" || target === config + "/hooks" || target.startsWith(config + "/hooks/");
-  };
+  const contextOf = () => context ??= controlFileContext(configDir);
+  if (protectedDestinationIn(filePath, configDir, platform, contextOf) !== undefined) return true;
+  const classify = (path: string): boolean => lexicalControlKind(path, configDir, platform) !== undefined;
   const requested = platform === process.platform ? placementPath(filePath, process.cwd(), false) ?? filePath : filePath;
   if (classify(requested)) return true;
   if (platform !== process.platform) return false;
@@ -335,15 +346,8 @@ export function isControlFile(filePath: string, configDir: string, platform: Nod
   if (!canonical) return false;
   if (classify(canonical)) return true;
   const target = normalizedPath(canonical, platform);
-  if (context) return context.unknown || context.roots.some(root => target === root.path || root.directory && target.startsWith(root.path + "/"));
-  for (const [path, directory] of [[claudeUserSettingsFile(configDir), false], [join(configDir, "hooks"), true]] as const) {
-    const real = canonicalPlacement(path);
-    if (real === UNREADABLE_REAL_PATH) return true;
-    if (!real) continue;
-    const normalized = normalizedPath(real, platform).replace(/\/$/, "");
-    if (target === normalized || directory && target.startsWith(normalized + "/")) return true;
-  }
-  return false;
+  const resolved = contextOf();
+  return resolved.unknown || resolved.roots.some(root => rootHolds(root, target));
 }
 
 export interface GuardDecision {
@@ -424,12 +428,16 @@ function readMemoryFile(path: string): string | undefined {
   try { return readGuardedFile(path); } catch { return undefined; }
 }
 
+export function delegateMemoryDecision(): MemoryDecision {
+  return { destination: "memory", blocked: true, reasons: ["delegate"], blockedLines: [] };
+}
+
 export function judgeMemoryWrite(tool: string, input: unknown, current: string | undefined, actor: MemoryActor, memoryTypes: readonly string[], configDir: string,
   platform: NodeJS.Platform = process.platform, readFile: (path: string) => string | undefined = readMemoryFile): MemoryDecision {
   const write = protectedWrite(input, configDir, platform);
   if (write?.destination !== "memory") return { blocked: false, reasons: [], blockedLines: [] };
   const { filePath, destination } = write;
-  if (actor === "delegate") return { destination, blocked: true, reasons: ["delegate"], blockedLines: [] };
+  if (actor === "delegate") return delegateMemoryDecision();
   const content = writtenContent(tool, input, current);
   if (content && "unapplied" in content) return { destination, blocked: true, reasons: ["edit-not-applied"], blockedLines: [] };
   if (content === undefined || content.after.trim() === "") return { destination, blocked: false, reasons: [], blockedLines: [] };
@@ -725,11 +733,11 @@ function containsControlLocation(path: string, configDir: string): FolderControl
   if (!canonical) return undefined;
   try { if (!statSync(canonical).isDirectory()) return undefined; }
   catch (error) { return isAbsentPathError(error) ? undefined : { kind: "folder-unreadable", path: "." }; }
-  if (normalizedPath(path, process.platform).replace(/\/$/, "").split("/").pop() === ".claude") return { kind: "folder-control-dir", path: "." };
+  if (isClaudeDirectory(path, process.platform)) return { kind: "folder-control-dir", path: "." };
   const context = controlFileContext(configDir);
   if (context.unknown) return { kind: "folder-unknown", path: "." };
   const target = normalizedPath(canonical, process.platform).replace(/\/$/, "");
-  const [present] = context.roots.filter(root => root.present && (root.path === target || root.path.startsWith(target + "/")));
+  const [present] = context.roots.filter(root => (root.path === target || root.path.startsWith(target + "/")) && rootPresent(root));
   if (present) {
     const shown = canonicalPlacement(present.requested);
     const inner = typeof shown === "string" ? relativePath(canonical, shown).replace(/\\/g, "/") : "";
@@ -745,15 +753,15 @@ function containsControlLocation(path: string, configDir: string): FolderControl
     if (real === UNREADABLE_REAL_PATH) return { kind: "folder-unreadable", path: relative || "." };
     if (!real || visited.has(real)) continue;
     visited.add(real);
-    if (normalizedPath(real, process.platform).split("/").pop() === ".claude") return { kind: "folder-control-dir", path: relative || "." };
+    if (isClaudeDirectory(real, process.platform)) return { kind: "folder-control-dir", path: relative || "." };
     let entries: fs.Dirent[];
     try { entries = readdirSync(real, { withFileTypes: true }); } catch { return { kind: "folder-unreadable", path: relative || "." }; }
     for (const entry of entries) {
       if (++entriesSeen > CONTROL_SCAN_LIMIT) return { kind: "folder-scan-limit", path: "." };
       const name = foldsCase(process.platform) ? entry.name.toLowerCase() : entry.name;
       const childRelative = below(relative, entry.name);
-      if ([".claude", ...(foldsCase(process.platform) ? CONTROL_FILE_NAMES_FOLDED : CONTROL_FILE_NAMES)].includes(name)) {
-        return { kind: name === ".claude" ? "folder-control-dir" : "folder-control-file", path: childRelative };
+      if ([CLAUDE_DIR_NAME, ...(foldsCase(process.platform) ? CONTROL_FILE_NAMES_FOLDED : CONTROL_FILE_NAMES)].includes(name)) {
+        return { kind: name === CLAUDE_DIR_NAME ? "folder-control-dir" : "folder-control-file", path: childRelative };
       }
       const child = join(real, entry.name);
       let isDirectory: boolean;
@@ -766,6 +774,7 @@ function containsControlLocation(path: string, configDir: string): FolderControl
 
 
 const GLOB_CHARACTERS = /[*?[\]{}]/;
+const CONTROL_ENTRY_GLOB_NAME = new RegExp(`^(?:settings.*\\.json|${Object.keys(CONFIG_CONTROL_DIRECTORIES).map(escape).join("|")})$`);
 function globCouldMatch(pattern: string, name: string, platform: NodeJS.Platform): boolean {
   let expression = "", braces = 0;
   for (let i = 0; i < pattern.length; i++) {
@@ -810,7 +819,7 @@ function overlapsControlLocation(path: string, configDir: string): boolean {
   if (canonical === UNREADABLE_REAL_PATH) return true;
   if (canonical) {
     const target = normalizedPath(canonical, process.platform).replace(/\/$/, "");
-    if (context.roots.some(root => root.path === target || root.present && root.path.startsWith(target + "/"))) return true;
+    if (context.roots.some(root => root.path === target || root.path.startsWith(target + "/") && rootPresent(root))) return true;
   }
   return !!containsControlLocation(path, configDir);
 }
@@ -835,7 +844,8 @@ function recursiveCopyControls(source: string, destination: string, configDir: s
   return false;
 }
 
-const CONTROL_PATHSPECS = [...CONTROL_FILE_NAMES.map(name => `**/${name}`), "**/.claude", "**/.claude/settings*.json", "**/.claude/rules/**", "**/.claude/hooks/**", "**/.claude/projects/*/memory/**"]
+const CONTROL_PATHSPECS = [...CONTROL_FILE_NAMES, CLAUDE_DIR_NAME, `${CLAUDE_DIR_NAME}/settings*.json`,
+  ...Object.keys(CONFIG_CONTROL_DIRECTORIES).map(name => `${CLAUDE_DIR_NAME}/${name}/**`), `${CLAUDE_DIR_NAME}/${PROJECTS_DIR_NAME}/*/${MEMORY_DIR_NAME}/**`].map(path => `**/${path}`)
   .map(path => (foldsCase(process.platform) ? ":(top,glob,icase)" : ":(top,glob)") + path);
 
 type GitCache = Map<string, ControlRefusal | false>;
@@ -946,7 +956,7 @@ const LOOP_HEADERS = new Set(["for", "while", "until"]);
 const STASH_ROUND_TRIP_UNCLASSIFIED = /--autostash|reflog|update-ref|--config-env|--git-dir|--work-tree|--namespace|GIT_[A-Z_]+/i;
 const STASH_PUSH_PROVABLE_FLAGS = new Set(["-q", "--quiet", "-u", "--include-untracked", "-k", "--keep-index", "--no-keep-index"]);
 const GIT_WORD = /(?:^|[\s'"(;&|])git(?:\.exe)?(?:[\s'")]|$)/i;
-const CONTROL_WORD = /\.claude|claude(?:\.local)?\.md|agents\.md/i;
+const CONTROL_WORD = new RegExp([CLAUDE_DIR_NAME, ...CONTROL_FILE_NAMES].map(escape).join("|"), "i");
 const SUBSTITUTION_OPENER = /\$\(|`|<\(|>\(/;
 const BRACE_EXPANSION = /\{[^{}]*(?:,|\.\.)[^{}]*\}/;
 
@@ -2007,9 +2017,9 @@ export function shellProtectedWrite(command: string, configDir: string, platform
           if (specific && CONTROL_FILE_NAMES.some(name => globCouldMatch(segment, name, platform))) return true;
           const directory = normalizedPath(path, platform).replace(/\/$/, "");
           const config = normalizedPath(configDir, platform).replace(/\/$/, "");
-          if (directory.endsWith("/.claude") || directory === ".claude" || directory === config) {
-            if (["settings.json", "settings.local.json", "rules", "hooks", segment.replace(/\*/g, "").replace(/\?/g, "x")]
-              .some(name => /^(?:settings.*\.json|rules|hooks)$/.test(name) && globCouldMatch(segment, name, platform))) return true;
+          if (isClaudeDirectory(directory, platform) || directory === config) {
+            if ([...CLAUDE_PROJECT_SETTINGS_FILE_NAMES, ...Object.keys(CONFIG_CONTROL_DIRECTORIES), segment.replace(/\*/g, "").replace(/\?/g, "x")]
+              .some(name => CONTROL_ENTRY_GLOB_NAME.test(name) && globCouldMatch(segment, name, platform))) return true;
           }
         }
         if (platform !== process.platform) return false;

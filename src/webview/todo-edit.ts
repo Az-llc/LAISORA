@@ -7,7 +7,7 @@ import { formatDateTime, uiLocale } from "./l10n";
 import { addDaysKey, dateOfKey, localDateKey } from "./todo-rows";
 import { MARKS } from "./marks";
 import { element as todoEl, buttonElement, labelledElement, menuTrigger, roundStroke, setTitleAndAriaLabel, svgElement, textInput } from "./element";
-import { todoGroupLabel } from "../todo-labels";
+import { todoContinueLabel, todoGroupLabel, todoStartLabel } from "../todo-labels";
 import { clampToViewport } from "./clamp";
 
 const TODO_UNDO_DEPTH = 100;
@@ -25,6 +25,61 @@ export function todoStatePressLabel(state: TodoState): string {
 export function todoTitleLabel(): string {
   return l10n.t("Title");
 }
+
+export const TODO_FIELD_LABELS = {
+  state: () => l10n.t("State"),
+  priority: () => l10n.t("Priority"),
+  start: () => l10n.t("Start date"),
+  due: () => l10n.t("Due date"),
+  group: () => l10n.t("Group"),
+  parent: () => l10n.t("Parent"),
+  waiting: () => l10n.t("Waiting on"),
+  repeat: () => l10n.t("Repeat"),
+  estimate: () => l10n.t("Estimate (hours)"),
+  tags: () => l10n.t("Tags"),
+  memo: () => l10n.t("Your memo"),
+} as const satisfies Record<string, () => string>;
+export type TodoFieldKey = keyof typeof TODO_FIELD_LABELS;
+
+export function todoFieldGrid(className: string): { grid: HTMLElement; field: (label: string, ...controls: Node[]) => void } {
+  const grid = todoEl("div", className);
+  const field = (label: string, ...controls: Node[]) => {
+    const value = todoEl("span", "todo-fv");
+    value.append(...controls);
+    grid.append(todoEl("span", "todo-fl", label), value);
+  };
+  return { grid, field };
+}
+
+export interface TodoScheduleValues {
+  readonly state: TodoState;
+  readonly priority: TodoPriority | "";
+  readonly start: string | undefined;
+  readonly due: string | undefined;
+}
+
+export interface TodoScheduleSetters {
+  state(next: TodoState): void;
+  priority(next: TodoPriority | ""): void;
+  start(next: string | null): void;
+  due(next: string | null): void;
+}
+
+export function todoScheduleRows(values: TodoScheduleValues, set: TodoScheduleSetters): Array<readonly [TodoFieldKey, HTMLElement]> {
+  return [
+    ["state", todoSegment(TODO_FIELD_LABELS.state(), todoStateOptions(), values.state, next => set.state(next))],
+    ["priority", todoSegment(TODO_FIELD_LABELS.priority(), todoPriorityOptions(), values.priority, next => set.priority(next))],
+    ["start", todoDateInput(TODO_FIELD_LABELS.start(), values.start, next => set.start(next))],
+    ["due", todoDateInput(TODO_FIELD_LABELS.due(), values.due, next => set.due(next))],
+  ];
+}
+
+export function todoCountText(total: number, open: number): string {
+  return total === 1 ? l10n.t("1 item · {0} open", open) : l10n.t("{0} items · {1} open", total, open);
+}
+
+export const todoWorkingText = (count: number): string => l10n.t("{0} working", count);
+export const todoWaitingForYouText = (count: number): string => l10n.t("{0} waiting for you", count);
 
 export const TODO_STATE_KEYS: Readonly<Record<string, TodoState>> = { "1": TODO_STATES[0], "2": TODO_STATES[1], "3": TODO_STATES[2] };
 
@@ -60,13 +115,39 @@ export function todoTitleEdit(item: { readonly id: string; readonly title: strin
   return title && title !== item.title ? { kind: "update", id: item.id, title } : null;
 }
 
+export function todoTitleInput(className: string, item: { readonly id: string; readonly title: string }, keys: "every-key" | "escape",
+  done: (edit: Extract<TodoEdit, { kind: "update" }> | null) => void): HTMLInputElement {
+  const input = textInput(className, { maxLength: TODO_TITLE_MAX, label: todoTitleLabel() });
+  input.value = item.title;
+  let finished = false;
+  const finish = (save: boolean) => {
+    if (finished) return;
+    finished = true;
+    done(save ? todoTitleEdit(item, input.value) : null);
+  };
+  input.addEventListener("click", (e) => e.stopPropagation());
+  onCommitCancelKeys(input, finish, keys);
+  input.addEventListener("blur", () => finish(true));
+  queueMicrotask(() => {
+    input.focus();
+    input.select();
+  });
+  return input;
+}
+
 export const ACTIONS_MENU_GLYPH = "☰";
 
-export function todoDot(color: string, className = "todo-dot"): HTMLSpanElement {
+export function todoDot(color: string | undefined, className = "todo-dot"): HTMLSpanElement {
   const dot = todoEl("span", className);
   dot.setAttribute("aria-hidden", "true");
-  dot.style.setProperty("--todo-gc", color);
+  if (color !== undefined) dot.style.setProperty("--todo-gc", color);
   return dot;
+}
+
+export function todoChildMark(className: string): HTMLSpanElement {
+  const mark = todoEl("span", className, "↳");
+  mark.setAttribute("aria-hidden", "true");
+  return mark;
 }
 
 export function todoMenuToggle(className: string, label: string, open: (button: HTMLButtonElement) => void, glyph = ACTIONS_MENU_GLYPH): HTMLButtonElement {
@@ -535,19 +616,19 @@ export function todoTextField(label: string, value: string, maxLength: number, p
 const TODO_ESTIMATE_INPUT_MAX = 7;
 
 export function todoWaitingField(value: string, change: (value: string) => void, commit?: (value: string) => void): HTMLInputElement {
-  return todoTextField(l10n.t("Waiting on"), value, TODO_WAITING_MAX, l10n.t("Whose reply it waits for"), change, commit);
+  return todoTextField(TODO_FIELD_LABELS.waiting(), value, TODO_WAITING_MAX, l10n.t("Whose reply it waits for"), change, commit);
 }
 
 export function todoRepeatSelect(value: string, choose: (value: string) => void): HTMLSelectElement {
-  return todoSelect(l10n.t("Repeat"), todoRepeatOptions(), value, choose);
+  return todoSelect(TODO_FIELD_LABELS.repeat(), todoRepeatOptions(), value, choose);
 }
 
 export function todoEstimateField(value: string, change: (value: string) => void, commit?: (value: string) => void): HTMLInputElement {
-  return todoTextField(l10n.t("Estimate (hours)"), value, TODO_ESTIMATE_INPUT_MAX, "", change, commit);
+  return todoTextField(TODO_FIELD_LABELS.estimate(), value, TODO_ESTIMATE_INPUT_MAX, "", change, commit);
 }
 
 export function todoTagsField(value: string, change: (value: string) => void, commit?: (value: string) => void): HTMLInputElement {
-  return todoTextField(l10n.t("Tags"), value, TODO_TAGS_MAX, "", change, commit);
+  return todoTextField(TODO_FIELD_LABELS.tags(), value, TODO_TAGS_MAX, "", change, commit);
 }
 
 const NEW_GROUP = "\u0000new";
@@ -555,7 +636,7 @@ const NEW_GROUP = "\u0000new";
 export function todoGroupSelect(value: string | undefined, groups: readonly string[], commit: (next: string | null) => void): HTMLElement {
   const wrap = todoEl("span", "todo-group-pick");
   const select = todoEl("select", "todo-group-in");
-  select.setAttribute("aria-label", l10n.t("Group"));
+  select.setAttribute("aria-label", TODO_FIELD_LABELS.group());
   const option = (key: string, text: string) => {
     const node = document.createElement("option");
     node.value = key;
@@ -662,8 +743,8 @@ export function todoGuessMark(reason: string): HTMLElement {
 }
 
 export function todoPlayText(talk: "linked" | "running" | undefined, subItem = false): { readonly label: string; readonly title: string } {
-  if (talk !== undefined) return { label: `${MARKS.start} ${l10n.t("Continue")}`, title: l10n.t("Open the newest conversation of this item") };
-  return { label: `${MARKS.start} ${l10n.t("Start")}`, title: subItem ? l10n.t("Start this sub-item in its own child conversation") : l10n.t("Open this item's parent conversation and start") };
+  if (talk !== undefined) return { label: `${MARKS.start} ${todoContinueLabel()}`, title: l10n.t("Open the newest conversation of this item") };
+  return { label: `${MARKS.start} ${todoStartLabel()}`, title: subItem ? l10n.t("Start this sub-item in its own child conversation") : l10n.t("Open this item's parent conversation and start") };
 }
 
 export function todoPlayButton(talk: "linked" | "running" | undefined, open: () => void, subItem = false): HTMLButtonElement {
@@ -702,7 +783,7 @@ export function todoParentSelect(items: readonly Pick<TodoListItem, "id" | "pare
     }
   };
   visit(null, 0, new Set());
-  return todoSelect(l10n.t("Parent"), options, current ?? "", (value) => {
+  return todoSelect(TODO_FIELD_LABELS.parent(), options, current ?? "", (value) => {
     const parentId = value || null;
     if (parentId !== current) choose(parentId);
   });
@@ -713,7 +794,7 @@ export function todoStateMenu(anchor: HTMLElement, current: TodoState, choose: (
     label: TODO_STATE_LABELS[state](),
     checked: state === current,
     run: () => { if (state !== current) choose(state); },
-  })), l10n.t("State"));
+  })), TODO_FIELD_LABELS.state());
 }
 
 const ERROR_TEXT: Record<TodoEditError, () => string> = {
@@ -969,7 +1050,7 @@ export function todoMemoArea(className: string, rows: number, value: string): HT
   area.maxLength = TODO_USER_MEMO_MAX;
   area.value = value;
   area.spellcheck = false;
-  area.setAttribute("aria-label", l10n.t("Your memo"));
+  area.setAttribute("aria-label", TODO_FIELD_LABELS.memo());
   return area;
 }
 

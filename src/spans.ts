@@ -186,9 +186,13 @@ export function runEnd(runs: DelegationRuns, child: ChildTranscriptSpan | undefi
   return stoppedRunEnd(runs.runStart, stop.at, lastChildAt);
 }
 
+function activityAfterStop(stoppedAt: number | undefined, at: number): stoppedAt is number {
+  return stoppedAt !== undefined && at > stoppedAt;
+}
+
 export function childActivity(run: { runStart: number; earlierRuns?: readonly Span[]; stoppedAt?: number; lastChildAt?: number }, at: number,
   activityStartedAt = at): { lastChildAt?: number; wokeAt?: number; earlierRuns?: Span[] } {
-  if (run.stoppedAt !== undefined && at > run.stoppedAt) {
+  if (activityAfterStop(run.stoppedAt, at)) {
     if (activityStartedAt <= run.stoppedAt) return { lastChildAt: run.lastChildAt };
     return { lastChildAt: at, wokeAt: at, earlierRuns: closeRun(run.earlierRuns, run.runStart, run.stoppedAt, run.lastChildAt, at) };
   }
@@ -208,7 +212,22 @@ export function runElapsedMs(runs: RunTimes): number {
 }
 
 export function childUsageCounts(stoppedAt: number | undefined, woke: boolean, at: number): boolean {
-  return woke || (stoppedAt !== undefined && at > stoppedAt);
+  return woke || activityAfterStop(stoppedAt, at);
+}
+
+export interface RunShape {
+  runStartedAt?: number;
+  elapsedMs?: number | null;
+  earlierRuns?: readonly Span[];
+}
+
+function sameSpans(a: readonly Span[] | undefined, b: readonly Span[] | undefined): boolean {
+  if (a === undefined || b === undefined) return a === b;
+  return a.length === b.length && a.every(([start, end], i) => start === b[i][0] && end === b[i][1]);
+}
+
+export function runsChanged(a: RunShape, b: RunShape): boolean {
+  return a.runStartedAt !== b.runStartedAt || a.elapsedMs !== b.elapsedMs || !sameSpans(a.earlierRuns, b.earlierRuns);
 }
 
 export function isChildCall(parentToolUseId: string | null | undefined): parentToolUseId is string {

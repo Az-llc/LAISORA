@@ -1,3 +1,4 @@
+import { l10n as l10nDirectory, main } from "../package.json";
 import { errorText } from "./error-text";
 
 export const IMPROVEMENT_MENU_SETTING = "improvementAnalysis.showMenuItem";
@@ -11,6 +12,25 @@ export const IMPROVEMENT_CANDIDATE_RETRY_WINDOW = 2;
 export const IMPROVEMENT_MIN_CONVERSATIONS = 2;
 export const IMPROVEMENT_INDEX_LOCATIONS = 3;
 export const IMPROVEMENT_PARTIAL_SUFFIX = ".partial";
+export const IMPROVEMENT_OWNER_TAIL_MIN_CONVERSATIONS = 3;
+export const IMPROVEMENT_CAUSE_DEFINITION = "an error class with its decisive token, a failing test id, an upper-case code, or a program's diagnostic prefix";
+export const IMPROVEMENT_INDEX_SECTIONS = {
+  hooks: "Hooks and gates",
+  classifier: "Auto mode classifier denials",
+  prompts: "Permission prompts not granted",
+  safety: "Claude Code safety checks",
+  mcp: "MCP tool errors",
+  causes: "Causes",
+  commandFailures: "Command failures",
+  otherFailures: "Other failed results",
+  owners: "Masked failures and one-off command failures by owner",
+  okFailures: "MCP and external tool results that report failure inside an ok result",
+  slow: "Slow or backgrounded shell calls",
+  builtin: "Claude Code built-in tool errors",
+  inventory: "Inventory for removal and correction candidates",
+  previous: "Previous verdicts",
+} as const;
+const S = IMPROVEMENT_INDEX_SECTIONS;
 const RUN_NAME_RE = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-[0-9a-f]{8}$/;
 
 export interface ImprovementBriefValues {
@@ -32,18 +52,18 @@ Reply to the user in {{LANGUAGE}}. The user does not read code: explain each fin
 ## Inputs
 
 - {{INDEX}}: the pattern index. Dynamic parts of texts are normalised; retries = the same call re-sent within {{RETRY}} calls; days are MM-DD:n; each line ends with up to {{LOCATIONS}} representative locations. Sections:
-  - Hooks and gates (H): every stop and every hook failure (timeout, non-blocking error), any count. Lines: id, refusal text, count, conversations, retries (same input / changed input), first..last date, main/subagent split, tool split, per-day counts. Stops whose texts match the same source literal for most of its fixed part are one gate entry, with each text, its id and its dates under it (the entry has no id of its own); "stopped operations" breaks an entry down by tool and command shape (path kind for edits; programs, git subcommands, stash round trip, recursive delete, redirect for shell) with a count and one location each. Judge each shape: one shape can be an intended stop while another is a false positive.
-  - Auto mode classifier denials (C), permission prompts not granted (P), Claude Code safety checks (Y): every kind, any count; same fields.
-  - MCP tool errors (M, {{MINCONV}}+ conversations): same fields.
-  - Causes (X, {{MINCONV}}+ conversations): one line per cause (an error class with its decisive token, a FAIL id prefix, or a program's diagnostic prefix), rolled up across command failures, masked and one-off results: results, conversations, days and the last date, the ids of the lines it spans, two locations.
-  - Command failures and other failed results (E, O, {{MINCONV}}+ conversations): same fields without per-day counts; the owner is the command the failure was attributed to. "covered by X…" names the Causes lines that hold every result of the line.
-  - Masked failures and one-off command failures by owner (U, {{MINCONV}}+ conversations): results not marked as errors whose output shows a failure, plus command, MCP and other failures whose own pattern is in fewer conversations, one line per attributed owner command. Results, conversations, number of distinct reasons, markers, and the top reasons each with its pattern id, count, conversations and one location; a compact tail names further owners in 3+ conversations.
-  - MCP and external tool results that report failure inside an ok result: every owner, same fields as the owner lines.
-  - Slow or backgrounded shell calls (S, {{MINCONV}}+ conversations): count, conversations, calls moved to the background, calls checked by the auto mode classifier, median and max duration, dates, split; "chain:" lines list every heavy command when the slow one could not be told.
-  - Claude Code built-in tool errors (B, {{MINCONV}}+ conversations): errors that Claude Code's own tools returned, same fields as the command failures.
+  - ${S.hooks} (H): every stop and every hook failure (timeout, non-blocking error), any count. Lines: id, refusal text, count, conversations, retries (same input / changed input), first..last date, main/subagent split, tool split, per-day counts. Stops whose texts match the same source literal for most of its fixed part are one gate entry, with each text, its id and its dates under it (the entry has no id of its own); "stopped operations" breaks an entry down by tool and command shape (path kind for edits; programs, git subcommands, stash round trip, recursive delete, redirect for shell) with a count and one location each. Judge each shape: one shape can be an intended stop while another is a false positive.
+  - ${S.classifier} (C), ${S.prompts.toLowerCase()} (P), ${S.safety} (Y): every kind, any count; same fields.
+  - ${S.mcp} (M, {{MINCONV}}+ conversations): same fields.
+  - ${S.causes} (X, {{MINCONV}}+ conversations): one line per cause (${IMPROVEMENT_CAUSE_DEFINITION}), rolled up across command failures, masked and one-off results: results, conversations, days and the last date, the ids of the lines it spans, two locations.
+  - ${S.commandFailures} and ${S.otherFailures.toLowerCase()} (E, O, {{MINCONV}}+ conversations): same fields without per-day counts; the owner is the command the failure was attributed to. "covered by X…" names the Causes lines that hold every result of the line.
+  - ${S.owners} (U, {{MINCONV}}+ conversations): results not marked as errors whose output shows a failure, plus command, MCP and other failures whose own pattern is in fewer conversations, one line per attributed owner command. Results, conversations, number of distinct reasons, markers, and the top reasons each with its pattern id, count, conversations and one location; a compact tail names further owners in ${IMPROVEMENT_OWNER_TAIL_MIN_CONVERSATIONS}+ conversations, or {{MINCONV}}+ with a refusal or precondition message.
+  - ${S.okFailures}: every owner, same fields as the owner lines.
+  - ${S.slow} (S, {{MINCONV}}+ conversations): count, conversations, calls moved to the background, calls checked by the auto mode classifier, median and max duration, dates, split; "chain:" lines list every heavy command when the slow one could not be told.
+  - ${S.builtin} (B, {{MINCONV}}+ conversations): errors that Claude Code's own tools returned, same fields as the command failures.
   - Ids: a letter for the kind of item and a hash of the key the scanner groups it by. Pattern letters: H hook stop or failure (also the header of a hook source), C, P, Y, M, E, O, B as above, R masked result, S slow call; line letters: U owner line, X cause, K failure class (patterns.json); inventory letters: I hook registration, T matcher tool name lead, F hook script, rule or CLAUDE.md file. The id depends on that key only, not on the section or the rank, so a pattern keeps its id when it moves between an owner line's reasons and its own line; the same key gives the same id in every run. The order of the lines is the rank.
-  - Inventory for removal and correction candidates: mechanical facts only, no judgement. The Claude Code versions seen in the records with the first and last date of each; every hook registration in the settings files read (I: event, matcher, type with its if condition and shell when set, settings file, the command and args or the other hook content, ×n when the same registration repeats in one file, and for command hooks whether each absolute script path in the command or args exists); matcher tool names of the tool events never seen as a tool_use name in any scanned record (T, a lead); when each hook script, rule and CLAUDE.md file was added (F: author date of the first git commit touching it at that path, else its modification time labelled mtime). A script in a hooks folder whose path no registration resolves to is marked "named by no registration's command": it may be a helper that another hook imports, or a registration through a form the scanner does not resolve; check before calling it dead. See "Removal and correction candidates".
-  - Previous verdicts: the last verdicts block in the assistant text of an earlier analysis conversation, from the conversation whose last block is the most recent, matched by id. "prev:" beside an id gives that verdict, owner group, status and reason, its fix commit with the occurrences before and after the fix time counted by the scanner from the record timestamps, the count in this scan and the last date seen. Previous findings whose id is not shown in this index are listed in that section with the same fields. The section says when there is no earlier analysis conversation, when the newer ones ended without a block, and when a block could not be read.
+  - ${S.inventory}: mechanical facts only, no judgement. The Claude Code versions seen in the records with the first and last date of each; every hook registration in the settings files read (I: event, matcher, type with its if condition and shell when set, settings file, the command and args or the other hook content, ×n when the same registration repeats in one file, and for command hooks whether each absolute script path in the command or args exists); matcher tool names of the tool events never seen as a tool_use name in any scanned record (T, a lead); when each hook script, rule and CLAUDE.md file was added (F: author date of the first git commit touching it at that path, else its modification time labelled mtime). A script in a hooks folder whose path no registration resolves to is marked "named by no registration's command": it may be a helper that another hook imports, or a registration through a form the scanner does not resolve; check before calling it dead. See "Removal and correction candidates".
+  - ${S.previous}: the last verdicts block in the assistant text of an earlier analysis conversation, from the conversation whose last block is the most recent, matched by id. "prev:" beside an id gives that verdict, owner group, status and reason, its fix commit with the occurrences before and after the fix time counted by the scanner from the record timestamps, the count in this scan and the last date seen. Previous findings whose id is not shown in this index are listed in that section with the same fields. The section says when there is no earlier analysis conversation, when the newer ones ended without a block, and when a block could not be read.
 - {{PATTERNS}}: the same patterns with every location (absolute path, line, timestamp, actor, tool). Search it for a pattern id or a conversation prefix; do not read it whole.
 - The raw records. Open a location with the Bash tool (the command starts with an environment variable assignment, which PowerShell does not accept):
   {{RECORD}} <location> [--around N] [--max CHARS]
@@ -288,7 +308,12 @@ export function startsWithImprovementFirstMessage(text: string): boolean {
 }
 
 export const IMPROVEMENT_TOOL_FILE = "improvement.mjs";
-export const LAISORA_SOURCE_FILES: readonly (readonly string[])[] = [["dist", "extension.js"], ["l10n", "bundle.l10n.ja.json"]];
+function packagePathParts(path: string): string[] {
+  return path.split("/").filter(part => part !== "" && part !== ".");
+}
+const EXTENSION_BUNDLE_PATH = packagePathParts(main);
+export const EXTENSION_BUNDLE_DIRECTORY: readonly string[] = EXTENSION_BUNDLE_PATH.slice(0, -1);
+export const LAISORA_SOURCE_FILES: readonly (readonly string[])[] = [EXTENSION_BUNDLE_PATH, [...packagePathParts(l10nDirectory), "bundle.l10n.ja.json"]];
 export const LAISORA_EXTENSION_FOLDER_PREFIX = "az-llc.laisora-";
 
 const bashQuoted = (value: string): string => `'${value.replace(/(?<=[^\\/:])[\\/]+$/, "").replace(/'/g, "'\\''")}'`;

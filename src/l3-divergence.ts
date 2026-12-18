@@ -10,6 +10,7 @@ import type {
   TaskDefinitionNode,
 } from "./semantic-model";
 import { windowsOverlap } from "./spans";
+import { attemptToolUseId } from "./semantic-ids";
 
 export const L3_DIVERGENCE_SPEC_VERSION = 2;
 
@@ -133,7 +134,7 @@ function subjectKeyOf(nodeId: string, index: SubjectKeyIndex): SubjectKey {
   if (task !== undefined) return ["t", task.identity.semanticTaskId];
   const attempt = index.attempts.get(nodeId);
   if (attempt !== undefined) {
-    if (attempt.actor !== undefined) return ["a", nodeId.slice("attempt:".length)];
+    if (attempt.actor !== undefined) return ["a", attemptToolUseId(nodeId) ?? nodeId];
     const parent = attempt.parentId !== undefined ? index.tasks.get(attempt.parentId) : undefined;
     return ["s", parent?.identity.semanticTaskId ?? "", String(attempt.startedAt)];
   }
@@ -224,9 +225,12 @@ function classifySerialization(
 ): SerializationClassification {
   const dd = pair?.observedDataDep ?? [];
   const rc = pair?.resourceConflict ?? [];
-  if (dd.length > 0 || rc.length > 0) return "required";
-  if (taskUnknownEffects(a) === false && taskUnknownEffects(b) === false) return "independent-serial";
-  return "undetermined";
+  return serializationOf(dd.length > 0 || rc.length > 0, taskUnknownEffects(a) === false && taskUnknownEffects(b) === false);
+}
+
+function serializationOf(dependent: boolean, effectsKnown: boolean): SerializationClassification {
+  if (dependent) return "required";
+  return effectsKnown ? "independent-serial" : "undetermined";
 }
 
 function sortRecords(records: DraftDivergenceRecord[]): DraftDivergenceRecord[] {
@@ -329,11 +333,13 @@ function scanAttemptPairs(
       if (windowsOverlap(a.startedAt, a.endedAt, b.startedAt, b.endedAt)) continue;
       counts.attemptPairCount++;
       const key = pairKeyOf(a.nodeId, b.nodeId);
-      if (attemptDataDep.has(key) || attemptConflict.has(key)) {
+      const classification = serializationOf(attemptDataDep.has(key) || attemptConflict.has(key),
+        a.footprint.unknownEffects === false && b.footprint.unknownEffects === false);
+      if (classification === "required") {
         counts.attemptPairRequired++;
         continue;
       }
-      if (!(a.footprint.unknownEffects === false && b.footprint.unknownEffects === false)) {
+      if (classification === "undetermined") {
         counts.attemptPairUndetermined++;
         continue;
       }

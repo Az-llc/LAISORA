@@ -106,8 +106,12 @@ export function toSessionListItems(
   return items;
 }
 
+export function isSessionScanDegraded(d: SessionScanDegradation): boolean {
+  return d.rootFailed || d.unreadableProjects > 0 || d.statFailed > 0 || d.resolveFailed > 0 || d.unresolvedCandidates > 0;
+}
+
 export function sessionScanNote(d: SessionScanDegradation | undefined): string | undefined {
-  if (d === undefined) return undefined;
+  if (d === undefined || !isSessionScanDegraded(d)) return undefined;
   if (d.rootFailed) {
     return l10n.t(
       "Could not read the history storage. 0 items does not mean there are no sessions. Check sync and permissions, then reopen the history."
@@ -118,7 +122,6 @@ export function sessionScanNote(d: SessionScanDegradation | undefined): string |
   if (d.statFailed > 0) parts.push(l10n.t("{0} files", d.statFailed));
   if (d.resolveFailed > 0) parts.push(l10n.t("{0} summaries", d.resolveFailed));
   if (d.unresolvedCandidates > 0) parts.push(l10n.t("{0} candidates (summary unavailable, so they cannot be listed)", d.unresolvedCandidates));
-  if (parts.length === 0) return undefined;
   return l10n.t(
     "Could not read {0}. The list is missing these entries. Check sync and permissions, then reopen the history.",
     parts.join(l10n.t(", "))

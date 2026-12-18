@@ -29,30 +29,31 @@ function clip(text: string, max: number): string {
   return text.length > max ? text.slice(0, max) : text;
 }
 
+const ROW_TEXT_MAX = 100;
+const SEVERITY_MAX = 50;
+
+function usageRow(kind: string, percent: unknown, resetsAtValue: unknown, scope: string | undefined): AccountUsageRow | undefined {
+  if (typeof percent !== "number" || !Number.isFinite(percent)) return undefined;
+  const resetsAt = parseResetsAt(resetsAtValue);
+  if (resetsAt === undefined) return undefined;
+  return { kind, percent, resetsAt, ...(scope !== undefined ? { scope: clip(scope, ROW_TEXT_MAX) } : {}) };
+}
+
 function serverRow(value: unknown): AccountUsageRow | undefined {
   if (!isObjectRecord(value)) return undefined;
   const { kind, percent, severity, scope } = value;
-  if (typeof kind !== "string" || kind.length === 0 || typeof percent !== "number" || !Number.isFinite(percent)) return undefined;
-  const resetsAt = parseResetsAt(value.resets_at);
-  if (resetsAt === undefined) return undefined;
+  if (typeof kind !== "string" || kind.length === 0) return undefined;
   const scopeRecord = isObjectRecord(scope) ? scope : undefined;
   const scopeName = [scopeRecord?.model, scopeRecord?.surface]
     .map((part) => (isObjectRecord(part) && typeof part.display_name === "string" ? part.display_name : undefined))
     .find((name) => name !== undefined && name.length > 0);
-  return {
-    kind: clip(kind, 100),
-    percent,
-    resetsAt,
-    ...(scopeName !== undefined ? { scope: clip(scopeName, 100) } : {}),
-    ...(typeof severity === "string" && severity.length > 0 ? { severity: clip(severity, 50) } : {}),
-  };
+  const row = usageRow(clip(kind, ROW_TEXT_MAX), percent, value.resets_at, scopeName);
+  return row === undefined ? undefined
+    : { ...row, ...(typeof severity === "string" && severity.length > 0 ? { severity: clip(severity, SEVERITY_MAX) } : {}) };
 }
 
 function windowRow(kind: string, value: unknown, scope: string | undefined): AccountUsageRow | undefined {
-  if (!isObjectRecord(value) || typeof value.utilization !== "number" || !Number.isFinite(value.utilization)) return undefined;
-  const resetsAt = parseResetsAt(value.resets_at);
-  if (resetsAt === undefined) return undefined;
-  return { kind, percent: value.utilization, resetsAt, ...(scope !== undefined ? { scope: clip(scope, 100) } : {}) };
+  return isObjectRecord(value) ? usageRow(kind, value.utilization, value.resets_at, scope) : undefined;
 }
 
 export function accountUsageRows(rateLimits: unknown, nowMs: number): AccountUsageRow[] | null {

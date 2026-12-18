@@ -294,13 +294,15 @@ export function deriveTodoList(items: readonly TodoListItem[], options: TodoList
 
   const filtering = options.due !== "all" || options.only !== undefined;
   const scope = options.scope === undefined ? undefined : todoScopeIds(items, options.scope);
+  const inScope = (id: string) => scope === undefined || scope.has(id);
+  const countsOpen = (item: TodoListItem) => inScope(item.id) && !finished.has(item.id);
   const restricted = filtering || scope !== undefined;
   const keep = new Set<string>();
   const hits = new Set<string>();
   if (restricted) {
     const matches = dueMatcher(options.due, options.today);
     for (const item of items) {
-      if ((scope && !scope.has(item.id)) || (options.due !== "all" && finished.has(item.id)) || !matches(item) || (options.only && !options.only.has(item.id))) continue;
+      if (!inScope(item.id) || (options.due !== "all" && finished.has(item.id)) || !matches(item) || (options.only && !options.only.has(item.id))) continue;
       hits.add(item.id);
       for (let at: TodoListItem | undefined = item; at && !keep.has(at.id); at = byId.get(parentOf(at) ?? "")) keep.add(at.id);
     }
@@ -320,7 +322,7 @@ export function deriveTodoList(items: readonly TodoListItem[], options: TodoList
       if (visited.has(item.id) || (restricted && !keep.has(item.id))) return;
       visited.add(item.id);
       const kids = children.get(item.id) ?? [];
-      const collapsible = !filtering && kids.length > 0 && (scope === undefined || scope.has(item.id));
+      const collapsible = !filtering && kids.length > 0 && inScope(item.id);
       const collapsed = collapsible && options.collapsed.has(item.id);
       const color = item.group !== undefined ? colorOf(item.group) : inherited;
       rows.push({
@@ -349,11 +351,11 @@ export function deriveTodoList(items: readonly TodoListItem[], options: TodoList
       const item = stack.pop()!;
       if (counted.has(item.id)) continue;
       counted.add(item.id);
-      if (scope === undefined || scope.has(item.id)) {
+      if (inScope(item.id)) {
         count++;
         ids.push(item.id);
-        if (!finished.has(item.id)) open++;
       }
+      if (countsOpen(item)) open++;
       stack.push(...(children.get(item.id) ?? []));
     }
     return { count, open };
@@ -394,7 +396,7 @@ export function deriveTodoList(items: readonly TodoListItem[], options: TodoList
     group,
     headed: knownGroups.length > 0,
     total: scope?.size ?? items.length,
-    open: items.filter(item => !finished.has(item.id) && (scope === undefined || scope.has(item.id))).length,
+    open: items.filter(countsOpen).length,
     sections,
   };
 }

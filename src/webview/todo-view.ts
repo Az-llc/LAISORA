@@ -1,6 +1,6 @@
 import { isComposingKey } from "./composing";
 import * as l10n from "@vscode/l10n";
-import { CLOSE_GLYPH } from "./close-button";
+import { CLOSE_GLYPH, clearSearchLabel } from "./close-button";
 import type { TodoAskSourceMessageEnvelope, TodoBatchRevert, TodoChangeView, TodoDeletedView, TodoEdit, TodoListItem, TodoLogMessage, TodoLogView, TodoSessionLinkView, TodoSnapshotMessage, TodoTabItem, TodoTemplateView, WebviewToHost } from "../protocol";
 import { TODO_GROUP_COLOR_COUNT, TODO_PRIORITIES, TODO_STATES, TODO_TEMPLATE_NAME_MAX, TODO_TITLE_MAX, todoFinishedIds, todoNameKey, type TodoBatchStep, type TodoState } from "../todo-model";
 import type { TodoApp } from "./todo-app";
@@ -32,6 +32,7 @@ import {
   markRadio,
   releaseMenuTrigger,
   todoWhereParts,
+  TODO_FIELD_LABELS,
 } from "./todo-edit";
 import { todoFocusKey, todoGroupColor as groupColor, TODO_ROW_FLASH_MS, todoFlashList, TodoRowRenderer, type TodoRowGroups, type TodoRowInsert, type TodoRowOrganize } from "./todo-row-view";
 import { startTodoDrag } from "./todo-drag";
@@ -62,7 +63,7 @@ import { parseTodoDate, todoDatePresets } from "./todo-quick";
 import { blankTodoSheetDraft, TodoAddSheet, type TodoSheetDraft } from "./todo-sheet";
 import { MARKS } from "./marks";
 import { element as el, buttonElement, decorativeIcon, labelledElement, menuTrigger, setTitleAndAriaLabel, textInput } from "./element";
-import { todoGroupLabel } from "../todo-labels";
+import { TODO_NAME, todoGroupLabel } from "../todo-labels";
 import { listenerSet } from "../listener-set";
 import { deleteMissing } from "./collections";
 
@@ -120,11 +121,13 @@ function readSavedState(saved: unknown): Required<Omit<TodoViewState, "shown">> 
   };
 }
 
+const todoSelectedText = (count: number): string => l10n.t("{0} selected", count);
+
 function focusKeyOf(node: Element | null): string | undefined {
   return (node?.closest("[data-focus-key]") as HTMLElement | null)?.dataset.focusKey;
 }
 
-export const TODO_TAB_LABEL = "ToDo";
+export const TODO_TAB_LABEL = TODO_NAME;
 
 export class TodoTab {
   readonly tabBtn: HTMLDivElement;
@@ -693,7 +696,7 @@ export class TodoTab {
     this.searchInput.autocomplete = "off";
     this.searchInput.placeholder = l10n.t("Search ToDo");
     this.searchInput.setAttribute("aria-label", l10n.t("Search ToDo, Recently deleted and Claude's moves"));
-    const clear = todoButton("hist-clear", CLOSE_GLYPH, () => { this.searchInput.value = ""; this.setQuery(""); this.searchInput.focus(); }, l10n.t("Clear search"));
+    const clear = todoButton("hist-clear", CLOSE_GLYPH, () => { this.searchInput.value = ""; this.setQuery(""); this.searchInput.focus(); }, clearSearchLabel());
     clear.hidden = true;
     this.searchInput.addEventListener("input", () => { clear.hidden = this.searchInput.value === ""; this.setQuery(this.searchInput.value); });
     this.searchInput.addEventListener("keydown", event => { if (event.key === "Escape" && this.searchInput.value) { event.stopPropagation(); clear.click(); } });
@@ -1072,7 +1075,7 @@ export class TodoTab {
     const ids = [...this.rows.selected];
     const clear = todoButton("todo-link todo-selbar-clear", l10n.t("Clear selection"), () => this.rows.clearSelection(), l10n.t("Clear selection (Esc)"));
     this.selectionEl.append(
-      el("span", "todo-selbar-count", l10n.t("{0} selected", count)),
+      el("span", "todo-selbar-count", todoSelectedText(count)),
       todoButton("todo-link", l10n.t("Mark done"), () => this.organizeActions.setState(ids, "done")),
       clear,
     );
@@ -1084,7 +1087,7 @@ export class TodoTab {
     indent: (ids, direction) => this.moveTo(ids, todoIndentSlot(this.itemsNow, ids, direction, this.groupNames())),
     remove: ids => this.sendSteps(todoSelectionRoots(this.itemsNow, ids, this.groupNames()).map(id => ({ kind: "delete", id }))),
     menu: (id, ids, anchor, point) => openTodoMenu(anchor, this.itemMenu(id, ids), l10n.t("Item menu"),
-      { filter: true, ...(point ? { point } : {}), title: ids.length > 1 ? l10n.t("{0} selected", ids.length) : this.titleOf(id) }),
+      { filter: true, ...(point ? { point } : {}), title: ids.length > 1 ? todoSelectedText(ids.length) : this.titleOf(id) }),
     drag: (id, targets, event) => startTodoDrag({
       list: () => this.listEl,
       targets,
@@ -1126,9 +1129,9 @@ export class TodoTab {
         { section: templates, label: l10n.t("Insert from a template"), children: this.templateEntries(template => { const slot = todoSlotNear(this.itemsNow, id, "below"); if (slot) this.insertTemplate(template, slot); }) },
         { ...this.saveTemplateEntry(id), section: templates },
       ] : []),
-      { section: fields, label: l10n.t("State"), ...(single ? { value: TODO_STATE_LABELS[item.state]() } : {}),
+      { section: fields, label: TODO_FIELD_LABELS.state(), ...(single ? { value: TODO_STATE_LABELS[item.state]() } : {}),
         children: TODO_STATES.map((state: TodoState) => ({ label: TODO_STATE_LABELS[state](), checked: single ? item.state === state : undefined, run: () => this.organizeActions.setState(ids, state) })) },
-      { section: fields, label: l10n.t("Priority"), ...(single && item.priority ? { value: item.priority.toUpperCase() } : {}), children: [
+      { section: fields, label: TODO_FIELD_LABELS.priority(), ...(single && item.priority ? { value: item.priority.toUpperCase() } : {}), children: [
         { label: l10n.t("None"), run: update({ priority: null }) },
         ...TODO_PRIORITIES.map(priority => ({ label: `${priority.toUpperCase()} ${TODO_PRIORITY_LABELS[priority]()}`, run: update({ priority }) })),
       ] },
@@ -1153,7 +1156,7 @@ export class TodoTab {
         } },
         { label: l10n.t("Remove the due date"), run: due(null) },
       ] },
-      { section: fields, label: l10n.t("Group"), ...(single ? { value: todoGroupLabel(this.rootGroupOf(id)) } : {}), children: [
+      { section: fields, label: TODO_FIELD_LABELS.group(), ...(single ? { value: todoGroupLabel(this.rootGroupOf(id)) } : {}), children: [
         ...groups.map(group => ({ label: group, swatch: groupColor(this.colors.get(group) ?? null), run: () => this.sendSteps(todoGroupSteps(this.itemsNow, ids, group, this.groupNames())) })),
         { label: todoGroupLabel(), run: () => this.sendSteps(todoGroupSteps(this.itemsNow, ids, null, this.groupNames())) },
       ] },

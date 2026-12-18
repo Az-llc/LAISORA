@@ -1,5 +1,5 @@
 import * as l10n from "@vscode/l10n";
-import { CLI_USER_INTERRUPTED_TEXTS } from "./human-input-vocabulary";
+import { CLI_USER_INTERRUPTED_TEXTS, PERMISSION_NOT_SETTLED_HEAD } from "./human-input-vocabulary";
 import { isShellTool } from "./shell-tools";
 import { escapeRegExp } from "./regexp-escape";
 import { "Denied by the LAISORA user" as enLaisoraDenial } from "../l10n/bundle.l10n.json";
@@ -56,7 +56,8 @@ const anchored = (...parts: string[]): RegExp => new RegExp(`^(?:${parts.join("|
 export const HUMAN_REJECTED_TOOL_RESULT_RE = anchored(PERMISSION_REFUSED, USER_INTERRUPTED);
 export const HARNESS_DENIED_TOOL_RESULT_RE = new RegExp(HARNESS_DENIED);
 export const INPUT_VALIDATION_TOOL_RESULT_RE = new RegExp(INPUT_VALIDATION);
-const REJECTED_BEFORE_RUN_RE = anchored(HOOK_DENIAL, HARNESS_DENIED, INPUT_VALIDATION, AUTO_MODE_UNEVALUATED,
+export const ISOLATION_WORKTREE_REFUSED_RE = new RegExp(ISOLATION_WORKTREE_REFUSED);
+const REJECTED_BEFORE_RUN_RE = anchored(HOOK_DENIAL, HARNESS_DENIED, PERMISSION_NOT_SETTLED_HEAD, INPUT_VALIDATION, AUTO_MODE_UNEVALUATED,
   CLASSIFIER_NO_VERDICT, AGENT_TYPE_NOT_FOUND, ISOLATION_WORKTREE_REFUSED, ...LAISORA_DENIALS);
 
 export function stripToolUseErrorTags(text: string): string {

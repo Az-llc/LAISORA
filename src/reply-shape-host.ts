@@ -1,28 +1,47 @@
 import * as vscode from "vscode";
 import * as l10n from "@vscode/l10n";
+import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { claudeConfigDir, claudeUserSettingsFile } from "./claude-env";
 import { confirmModal } from "./confirm-modal";
 import { updateClaudeCodeSettings } from "./claude-settings";
 import { extensionContext, output } from "./host-context";
 import { replaceFileThroughLinks } from "./replace-file-through-links";
-import { isBundledReplyShape, otherOutputStyle, outputStyleAfterRemove, readClaudeSettingsText, renderReplyShape, replyShapeLocale, replyShapeState, REPLY_SHAPE_STYLE, REPLY_SHAPE_TEMPLATE, type ReplyShapeState } from "./reply-shape";
+import { isBundledReplyShape, otherOutputStyle, outputStyleAfterRemove, readClaudeSettingsText, renderReplyShape, replyShapeLocale, replyShapeRecordOf, replyShapeRefresh, replyShapeState, REPLY_SHAPE_STYLE, REPLY_SHAPE_TEMPLATE, type ReplyShapeRecord, type ReplyShapeState } from "./reply-shape";
+
+const REPLY_SHAPE_RECORD_KEY = "laisora.replyShape.written";
 
 const styleFile = (): string => join(claudeConfigDir(), "output-styles", `${REPLY_SHAPE_STYLE}.md`);
+
+const sha256 = (text: string): string => createHash("sha256").update(text, "utf8").digest("hex");
+
+async function rememberWritten(record: ReplyShapeRecord | undefined): Promise<void> {
+  await extensionContext?.globalState.update(REPLY_SHAPE_RECORD_KEY, record);
+}
+
+function absentOrThrow(e: unknown): undefined {
+  if ((e as NodeJS.ErrnoException | undefined)?.code === "ENOENT") return undefined;
+  throw e;
+}
 
 function readIfPresent(file: string): string | undefined {
   try {
     return readFileSync(file, "utf8");
   } catch (e) {
-    if ((e as NodeJS.ErrnoException | undefined)?.code === "ENOENT") return undefined;
-    throw e;
+    return absentOrThrow(e);
   }
 }
 
-function bundledTemplate(): string | undefined {
+function bundledTemplateFile(): string | undefined {
   const root = extensionContext?.extensionPath;
-  return root === undefined ? undefined : readFileSync(join(root, ...REPLY_SHAPE_TEMPLATE), "utf8");
+  return root === undefined ? undefined : join(root, ...REPLY_SHAPE_TEMPLATE);
+}
+
+function bundledTemplate(): string | undefined {
+  const file = bundledTemplateFile();
+  return file === undefined ? undefined : readFileSync(file, "utf8");
 }
 
 export function replyShapeStatus(): ReplyShapeState {
@@ -78,7 +97,8 @@ export async function installReplyShape(): Promise<void> {
     const inputs = replyShapeChangeInputs();
     if (inputs === undefined) return;
     const { template, settings, file, existing, lostChanges } = inputs;
-    const expected = renderReplyShape(template, replyShapeLocale(vscode.env.language ?? ""));
+    const locale = replyShapeLocale(vscode.env.language ?? "");
+    const expected = renderReplyShape(template, locale);
     const other = otherOutputStyle(settings.outputStyle);
     const details: string[] = [];
     if (other !== undefined) details.push(l10n.t("Claude Code now uses the output style \"{0}\". It will be replaced by {1}.", other, REPLY_SHAPE_STYLE));
@@ -88,6 +108,7 @@ export async function installReplyShape(): Promise<void> {
       mkdirSync(dirname(file), { recursive: true });
       replaceFileThroughLinks(file, expected);
     }
+    await rememberWritten({ file, sha256: sha256(expected), locale });
     settingsWriteFailed(updateClaudeCodeSettings({ outputStyle: REPLY_SHAPE_STYLE }));
   } catch (e) {
     writeFailed(e);
@@ -102,7 +123,28 @@ export async function removeReplyShape(): Promise<void> {
     if (!await confirmed(l10n.t("Delete the reply shape file?"), lostChanges, l10n.t("Delete"))) return;
     if (outputStyleAfterRemove(settings.outputStyle) === null && settingsWriteFailed(updateClaudeCodeSettings({ outputStyle: null }))) return;
     rmSync(file, { force: true });
+    await rememberWritten(undefined);
   } catch (e) {
     writeFailed(e);
+  }
+}
+
+export async function refreshReplyShape(): Promise<void> {
+  try {
+    const templateFile = bundledTemplateFile();
+    if (templateFile === undefined) return;
+    const file = styleFile();
+    const installed = await readFile(file, "utf8").catch(absentOrThrow);
+    if (installed === undefined) return;
+    const template = await readFile(templateFile, "utf8");
+    const step = replyShapeRefresh(file, installed, template, replyShapeRecordOf(extensionContext?.globalState.get<unknown>(REPLY_SHAPE_RECORD_KEY)), sha256);
+    if (step === undefined) return;
+    if (step.write !== undefined) {
+      replaceFileThroughLinks(file, step.write);
+      output.appendLine(`[reply-shape] refreshed ${file} to the bundled version (${step.record.locale})`);
+    }
+    await rememberWritten(step.record);
+  } catch (e) {
+    output.appendLine(`[reply-shape] refresh failed: ${String(e)}`);
   }
 }

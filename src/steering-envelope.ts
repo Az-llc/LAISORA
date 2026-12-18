@@ -1,4 +1,4 @@
-import type { GuardrailLevel, GuardrailSignalKind } from "./guardrail";
+import { GUARDRAIL_SIGNAL_KINDS, type GuardrailLevel, type GuardrailSignalKind } from "./guardrail";
 import { containsAbsolutePath, redactAbsolutePaths } from "./path-redaction";
 import * as l10n from "@vscode/l10n";
 import { isTodoId, todoToolName } from "./todo-model";
@@ -8,7 +8,7 @@ import { isNonNegativeSafeInteger } from "./number-guards";
 import { closingSummaryInstruction } from "./closing-summary";
 import type { LaisoraInput } from "./laisora-input";
 import { isObjectRecord } from "./object-record";
-import { ENVELOPE_VERSION_RE, envelopeTagPatterns } from "./envelope-tag";
+import { parseEnvelopeFrame, type EnvelopeFrameRejectReason } from "./envelope-tag";
 
 export const STEER_TAG = "laisora-steer";
 export const STEER_SCHEMA = "gs1";
@@ -55,15 +55,10 @@ export interface SteeringEnvelopeBody {
 }
 
 export type SteeringRejectReason =
-  | "no_envelope"
-  | "unterminated"
-  | "missing_version"
-  | "unsupported_version"
-  | "invalid_json"
+  | EnvelopeFrameRejectReason
   | "schema_mismatch"
   | "level_mode_mismatch"
   | "instruction_mismatch"
-  | "trailing_content"
   | "unknown_field";
 
 export type SteeringParseResult =
@@ -72,7 +67,6 @@ export type SteeringParseResult =
 
 export const STEER_LEVEL_BY_MODE: Record<SteeringEnvelopeMode, SteeringLevel> = { steer: 2, escalate: 3, report: 2, handoff_notice: 2 };
 
-const { openRe: OPEN_RE, closeTag: CLOSE_TAG } = envelopeTagPatterns(STEER_TAG);
 
 const ROOT_KEYS = new Set(["schema", "mode", "level", "issuedAt", "trigger", "decision", "signals", "notice", "instruction"]);
 const NOTICE_KEYS: Record<HandoffNoticeFacts["reason"], Set<string>> = {
@@ -83,15 +77,7 @@ export const HANDOFF_NOTICE_DECISION_KEY = "handoff_notice";
 const NOTICE_ITEM_ID_RE = /^[A-Za-z0-9._:-]+$/;
 const DECISION_KEYS = new Set(["key", "signalIds", "taskId", "recommendedLevel", "autoLevel"]);
 const SIGNAL_KEYS = new Set(["signalId", "kind", "target", "subjectId", "taskId", "count", "confidence", "firstAt", "lastAt", "lostMs"]);
-const SIGNAL_KINDS = new Set([
-  "failure_loop",
-  "unsupported_completion",
-  "progress_stagnation",
-  "declared_state_conflict",
-  "stagnation",
-  "output_overrun",
-  "delegation_stopped",
-]);
+const SIGNAL_KINDS: ReadonlySet<string> = new Set(GUARDRAIL_SIGNAL_KINDS);
 const CONFIDENCES = new Set(["turn", "signature", "divergence", "observed"]);
 const hasOnlyKeys = (r: Record<string, unknown>, allowed: Set<string>): boolean => Object.keys(r).every((k) => allowed.has(k));
 const isLevel = (v: unknown): boolean => v === 0 || v === 1 || v === 2 || v === 3 || v === 4;
@@ -211,24 +197,9 @@ export function buildSteeringEnvelope(body: SteeringEnvelopeBody, version = "1")
 }
 
 export function parseSteeringEnvelope(text: string): SteeringParseResult {
-  const trimmed = text.trimStart();
-  const open = OPEN_RE.exec(trimmed);
-  if (!open) return { ok: false, reason: "no_envelope" };
-  const closeAt = trimmed.indexOf(CLOSE_TAG, open[0].length);
-  if (closeAt < 0) return { ok: false, reason: "unterminated" };
-  if (trimmed.slice(closeAt + CLOSE_TAG.length).trim() !== "") return { ok: false, reason: "trailing_content" };
-
-  const version = ENVELOPE_VERSION_RE.exec(open[1] ?? "")?.[1];
-  if (version === undefined) return { ok: false, reason: "missing_version" };
-  if (!STEER_SUPPORTED_VERSIONS.includes(version)) return { ok: false, reason: "unsupported_version" };
-
-  const bodyText = trimmed.slice(open[0].length, closeAt).trim();
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(bodyText);
-  } catch {
-    return { ok: false, reason: "invalid_json" };
-  }
+  const frame = parseEnvelopeFrame(text, STEER_TAG, STEER_SUPPORTED_VERSIONS, true);
+  if (!frame.ok) return frame;
+  const { version, parsed, raw } = frame;
   if (!isObjectRecord(parsed) || parsed.schema !== STEER_SCHEMA) return { ok: false, reason: "schema_mismatch" };
   if (!hasOnlyKeys(parsed, ROOT_KEYS)) return { ok: false, reason: "unknown_field" };
   const mode = parsed.mode;
@@ -272,7 +243,7 @@ export function parseSteeringEnvelope(text: string): SteeringParseResult {
     }
     const noticeBody = parsed as unknown as SteeringEnvelopeBody & { notice: HandoffNoticeFacts };
     if (noticeBody.instruction !== handoffNoticeInstruction(noticeBody.notice)) return { ok: false, reason: "instruction_mismatch" };
-    return { ok: true, version, raw: trimmed.slice(0, closeAt + CLOSE_TAG.length), body: noticeBody };
+    return { ok: true, version, raw, body: noticeBody };
   }
   if (parsed.notice !== undefined) return { ok: false, reason: "unknown_field" };
   if (mode === "report") {
@@ -327,7 +298,7 @@ export function parseSteeringEnvelope(text: string): SteeringParseResult {
   }
   const body = parsed as unknown as SteeringEnvelopeBody;
   if (body.instruction !== steeringInstruction(mode as SteeringMode, body.signals)) return { ok: false, reason: "instruction_mismatch" };
-  return { ok: true, version, raw: trimmed.slice(0, closeAt + CLOSE_TAG.length), body };
+  return { ok: true, version, raw, body };
 }
 
 export type SteeringSendRejectReason =

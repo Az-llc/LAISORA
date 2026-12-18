@@ -1,6 +1,7 @@
 import { SKIP_PROMPT_HISTORY_ENV } from "./skip-prompt-history-env";
 import { clipText } from "./text-clip";
-import { isToolIntentInput, type ToolIntentInput } from "./tool-intent";
+import { basename, capturesFilePath, isToolIntentInput, type ToolIntentInput } from "./tool-intent";
+import { isShellTool } from "./shell-tools";
 import { isAccentSettings, isAccentSettingValue, type AccentSettings, type AccentSetting } from "./accent";
 import { isDisplayName } from "./display-name";
 import * as semanticVocabulary from "./semantic-vocabulary";
@@ -32,6 +33,7 @@ import { FILE_LINK_TARGET_MAX_LEN } from "./file-link-target";
 import { isObjectRecord } from "./object-record";
 import { isNonNegativeNumber, isNonNegativeSafeInteger, isRetainedResponseCount } from "./number-guards";
 import { REPLY_SHAPE_STATES, type ReplyShapeState } from "./reply-shape";
+import { isReplyFormatSettings, isReplyFormatSettingValue, type ReplyFormatSetting, type ReplyFormatSettings } from "./reply-format-settings";
 export { FILE_LINK_TARGET_MAX_LEN } from "./file-link-target";
 import { agentRuns, backgroundCommandViews, coverageWithDroppedEvents, findToolPlacement, findWorkSegment, MULTIPLE_ACTIVE_TASKS, phaseStateOf, runningMainPlacement } from "./work-model";
 import { ANALYSIS_TIME_PART_KEYS, MAIN_PROCESSING_BUCKETS, planCurrentSteps, type PlanStepMarks } from "./plan-steps";
@@ -437,6 +439,7 @@ export type NormalizedEventBody =
         maxTokens: number;
         autoCompactThreshold?: number;
         isAutoCompactEnabled: boolean;
+        breakdown?: ContextBreakdownRow[];
       }
     | { kind: "auth_status"; auth: AuthStatus }
     | { kind: "permission_mode_reported"; mode: string }
@@ -493,6 +496,11 @@ export interface RestoredApprovalCard {
 }
 
 export const RESTORED_APPROVAL_RESOLUTIONS = ["answered", "allowed", "denied", "withdrawn", "unanswered", "failed", "unknown"] as const;
+
+export interface ContextBreakdownRow {
+  name: string;
+  tokens: number;
+}
 
 export interface AssistantUsage {
   inputTokens?: number;
@@ -664,8 +672,6 @@ export interface SlashCommandInfo {
 const KNOWN_HIDDEN_COMMANDS = new Set([
   "__remote-workflow",
   "workflow-launch-exec",
-  "design-consent",
-  "design-revoke",
   "extra-usage",
   "heapdump",
 ]);
@@ -694,30 +700,23 @@ export function summarizeToolInput(toolName: string, input: unknown): string | n
   if (typeof input !== "object" || input === null) return null;
   const obj = input as Record<string, unknown>;
   const str = (v: unknown): string | null => (typeof v === "string" && v.length > 0 ? v : null);
-  const baseName = (fp: string): string => {
-    const parts = fp.split(/[\\/]/);
-    return parts[parts.length - 1] || fp;
-  };
   if (isDelegationTool(toolName)) {
     const desc = str(obj.description) ?? str(obj.subject);
     if (desc) return desc;
     const prompt = str(obj.prompt);
     return prompt ? clipSummary(prompt) : null;
   }
+  if (isShellTool(toolName)) {
+    const desc = str(obj.description);
+    if (desc) return desc;
+    const cmd = str(obj.command);
+    return cmd ? clipSummary(cmd) : null;
+  }
+  if (capturesFilePath(toolName)) {
+    const fp = str(obj.file_path);
+    return fp ? basename(fp) : null;
+  }
   switch (toolName) {
-    case "Bash": {
-      const desc = str(obj.description);
-      if (desc) return desc;
-      const cmd = str(obj.command);
-      return cmd ? clipSummary(cmd) : null;
-    }
-    case "Read":
-    case "Write":
-    case "Edit":
-    case "NotebookEdit": {
-      const fp = str(obj.file_path);
-      return fp ? baseName(fp) : null;
-    }
     case "Grep":
     case "Glob":
       return str(obj.pattern);
@@ -739,7 +738,11 @@ export function summarizeToolInput(toolName: string, input: unknown): string | n
 export const HOST_ACTIONS = ["openSettings", "addClaudeModel", "signInAgain", "openInvalidConfigFile"] as const;
 export type HostAction = (typeof HOST_ACTIONS)[number];
 
-export const SETTINGS_REVEAL_TARGETS = ["handoffAuto", "orchestration", "appearance", "todo"] as const;
+export function settingsPageTitleText(): string {
+  return l10n.t("LAISORA Settings");
+}
+
+export const SETTINGS_REVEAL_TARGETS = ["handoffAuto", "orchestration", "appearance", "todo", "replyFormat"] as const;
 export type SettingsRevealTarget = (typeof SETTINGS_REVEAL_TARGETS)[number];
 export function isSettingsRevealTarget(v: unknown): v is SettingsRevealTarget {
   return (SETTINGS_REVEAL_TARGETS as readonly unknown[]).includes(v);
@@ -991,6 +994,7 @@ export type SettingsPageToHost =
   | { type: "setWelcomeSetting"; requestId: number; setting: WelcomeSetting; enabled: boolean }
   | { type: "setHandoffAutoSetting"; requestId: number; setting: HandoffAutoSettingName; value: boolean | number | string }
   | { type: "setWaitNotifySetting"; requestId: number; setting: WaitNotifySettingName; value: boolean | number }
+  | { type: "setReplyFormatSetting"; requestId: number; setting: ReplyFormatSetting; value: string | number | boolean }
   | { type: "setOrchestrationSetting"; requestId: number; setting: "enabled" | "agents" | "conductorPolicy" | "externalTimeoutMinutes"; value: unknown }
   | { type: "setFileLinkSetting"; requestId: number; setting: FileLinkBooleanSetting; enabled: boolean }
   | { type: "setFileLinkSetting"; requestId: number; setting: "openWithSystemApp"; value: string[] }
@@ -1055,7 +1059,7 @@ export type HostToSettingsPage =
   | { type: "revealSetting"; target: SettingsRevealTarget }
   | { type: "migrationState"; scan?: MigrationScan; busy: boolean; notice?: MigrationNotice }
   | { type: "migrationProgress"; progress: MigrationProgress }
-  | ({ type: "settingsState"; appearance?: AccentSettings; displayName?: string; eventLimit?: number; transcriptRetentionDays?: number; transcriptRetentionFallback: TranscriptRetentionFallback; composerSendKey: ComposerSendKey; apiKeyPolicy: ApiKeyPolicy; restoreTabsOnStartup: boolean; cliAutoUpdate: Record<ExecutorId, boolean>; initialModel?: string; autoContinueAtUsageLimit: boolean; guardEnabled: boolean; memoryBlockProjectType: boolean; todoEnabled: boolean; workStage?: WorkStageSettings; editSummaryEnabled: boolean; replyFiguresEnabled: boolean; replyShape: ReplyShapeState; remoteControlCard: boolean; improvementMenu: boolean; welcome?: WelcomeSettings; handoffAuto?: HandoffAutoSettings; waitNotify?: WaitNotifySettings; waitNotifyTelemetryOff?: true; reloadNeeded: boolean; replyTo?: number; writeFailure?: SettingWriteFailure }
+  | ({ type: "settingsState"; appearance?: AccentSettings; displayName?: string; eventLimit?: number; transcriptRetentionDays?: number; transcriptRetentionFallback: TranscriptRetentionFallback; composerSendKey: ComposerSendKey; apiKeyPolicy: ApiKeyPolicy; restoreTabsOnStartup: boolean; cliAutoUpdate: Record<ExecutorId, boolean>; initialModel?: string; autoContinueAtUsageLimit: boolean; guardEnabled: boolean; memoryBlockProjectType: boolean; todoEnabled: boolean; workStage?: WorkStageSettings; editSummaryEnabled: boolean; replyFiguresEnabled: boolean; replyFormat?: ReplyFormatSettings; replyShape: ReplyShapeState; remoteControlCard: boolean; improvementMenu: boolean; welcome?: WelcomeSettings; handoffAuto?: HandoffAutoSettings; waitNotify?: WaitNotifySettings; waitNotifyTelemetryOff?: true; reloadNeeded: boolean; replyTo?: number; writeFailure?: SettingWriteFailure }
     & SettingsProfileProjection & Record<FileLinkBooleanSetting, boolean> & { openWithSystemApp: string[] } & { orchestrationEnabled: boolean; orchestrationAgents: OrchestrationSettingRow[]; orchestrationDefaults: OrchestrationSettingRow[]; conductorPolicy: string; conductorPolicyDefault: string; externalTimeoutMinutes: number; externalDetection: Record<ExecutorId, ExternalDetection>; externalModels: ExternalModels });
 
 function isSettingsRequestId(v: unknown): v is number {
@@ -1102,6 +1106,7 @@ export function isSettingsPageToHost(v: unknown): v is SettingsPageToHost {
   if (t === "setWelcomeSetting") return isSettingToggle(m, WELCOME_SETTINGS);
   if (t === "setHandoffAutoSetting") return isSettingsRequest(m, ["setting", "value"]) && isHandoffAutoSettingValue(m.setting, m.value);
   if (t === "setWaitNotifySetting") return isSettingsRequest(m, ["setting", "value"]) && isWaitNotifySettingValue(m.setting, m.value);
+  if (t === "setReplyFormatSetting") return isSettingsRequest(m, ["setting", "value"]) && isReplyFormatSettingValue(m.setting, m.value);
   if (t === "setCliAutoUpdate") return isSettingsRequest(m, ["executor", "enabled"]) && isExecutorId(m.executor) && typeof m.enabled === "boolean";
   if (t === "setOrchestrationSetting") {
     return isSettingsRequest(m, ["setting", "value"]) && ["enabled", "agents", "conductorPolicy", "externalTimeoutMinutes"].includes(m.setting as string)
@@ -1181,6 +1186,7 @@ export function isHostToSettingsPage(v: unknown): v is HostToSettingsPage {
       && (m.workStage === undefined || isWorkStageSettings(m.workStage))
       && (m.handoffAuto === undefined || isSettingsGroup<HandoffAutoSettings>(m.handoffAuto, HANDOFF_AUTO_SETTING_KEYS, isHandoffAutoSettingValue))
       && (m.waitNotify === undefined || isSettingsGroup<WaitNotifySettings>(m.waitNotify, WAIT_NOTIFY_SETTING_KEYS, isWaitNotifySettingValue))
+      && (m.replyFormat === undefined || isReplyFormatSettings(m.replyFormat))
       && (m.waitNotifyTelemetryOff === undefined || m.waitNotifyTelemetryOff === true)
       && typeof m.orchestrationEnabled === "boolean" && typeof m.conductorPolicy === "string"
       && typeof m.conductorPolicyDefault === "string"
@@ -1190,7 +1196,7 @@ export function isHostToSettingsPage(v: unknown): v is HostToSettingsPage {
       && Array.isArray(m.openWithSystemApp) && m.openWithSystemApp.every((item) => typeof item === "string")
       && (m.replyTo === undefined || isSettingsRequestId(m.replyTo))
       && (m.writeFailure === undefined || m.replyTo !== undefined && isSettingWriteFailure(m.writeFailure))
-      && hasOnlyKeys(m, ["type", "initialModel", "appearance", "displayName", "eventLimit", "transcriptRetentionDays", "transcriptRetentionFallback", "composerSendKey", "apiKeyPolicy", "restoreTabsOnStartup", "cliAutoUpdate", "autoContinueAtUsageLimit", "guardEnabled", "memoryBlockProjectType", "todoEnabled", "workStage", "editSummaryEnabled", "replyFiguresEnabled", "replyShape", "remoteControlCard", "improvementMenu", "welcome", "handoffAuto", "waitNotify", "waitNotifyTelemetryOff", "reloadNeeded", ...FILE_LINK_SETTINGS, "orchestrationEnabled", "orchestrationAgents", "orchestrationDefaults", "conductorPolicy", "conductorPolicyDefault", "externalTimeoutMinutes", "externalDetection", "externalModels", "replyTo", "writeFailure", "conductorPreview", "recommendedRosterSame"]);
+      && hasOnlyKeys(m, ["type", "initialModel", "appearance", "displayName", "eventLimit", "transcriptRetentionDays", "transcriptRetentionFallback", "composerSendKey", "apiKeyPolicy", "restoreTabsOnStartup", "cliAutoUpdate", "autoContinueAtUsageLimit", "guardEnabled", "memoryBlockProjectType", "todoEnabled", "workStage", "editSummaryEnabled", "replyFiguresEnabled", "replyFormat", "replyShape", "remoteControlCard", "improvementMenu", "welcome", "handoffAuto", "waitNotify", "waitNotifyTelemetryOff", "reloadNeeded", ...FILE_LINK_SETTINGS, "orchestrationEnabled", "orchestrationAgents", "orchestrationDefaults", "conductorPolicy", "conductorPolicyDefault", "externalTimeoutMinutes", "externalDetection", "externalModels", "replyTo", "writeFailure", "conductorPreview", "recommendedRosterSame"]);
   }
   t satisfies never;
   return false;
@@ -1718,6 +1724,10 @@ export interface AgentInspectorCoverage {
   truncatedReasons: AgentInspectorTruncatedReason[];
 }
 
+export function inspectorCoverageState(truncatedReasons: readonly AgentInspectorTruncatedReason[]): AgentInspectorCoverage["state"] {
+  return truncatedReasons.length === 0 ? "complete" : "partial";
+}
+
 export interface AgentInspectorOverview {
   agentType?: string;
   description: string;
@@ -1771,10 +1781,13 @@ export type AgentInspectorErrorReason =
   | "response-too-large"
   | "meta-limit";
 
-export interface HistoryChunkCoveragePayload {
+export interface HistoryPageCoverage {
   returnedCount: number;
   remainingOlderCount: number;
   oldestReached: boolean;
+}
+
+export interface HistoryChunkCoveragePayload extends HistoryPageCoverage {
   snapExtendedBy: number;
 }
 
@@ -1815,10 +1828,7 @@ export interface ConversationHistoryPagePayload {
   items: ConversationHistoryMessagePayload[];
   nextCursor?: string;
   hasMore: boolean;
-  coverage: {
-    returnedCount: number;
-    remainingOlderCount: number;
-    oldestReached: boolean;
+  coverage: HistoryPageCoverage & {
     malformedLineCount?: number;
     droppedWithoutUuidCount?: number;
   };
@@ -3465,6 +3475,26 @@ export function restoredHandoffRunId(forkSessionId: string): string {
   return `restored:${forkSessionId}`;
 }
 
+export function handoffSourceSnapshot(forkSessionId: string, source: {
+  sessionId: string;
+  title?: string;
+  compact?: HandoffCompactStats;
+  contextUsage?: HandoffContextUsage;
+  utteranceCount: number;
+  unreadableLineCount?: number;
+}): HandoffSourceSnapshot {
+  const { sessionId, title, compact, contextUsage, utteranceCount, unreadableLineCount } = source;
+  return {
+    sessionId,
+    ...(title !== undefined ? { title } : {}),
+    ...(compact !== undefined ? { compact } : {}),
+    ...(contextUsage !== undefined ? { contextUsage } : {}),
+    utteranceCount,
+    ...(unreadableLineCount !== undefined && unreadableLineCount > 0 ? { unreadableLineCount } : {}),
+    detailRunId: restoredHandoffRunId(forkSessionId),
+  };
+}
+
 export interface ResumePreviewMessage {
   uuid: string;
   role: "user" | "assistant";
@@ -3588,7 +3618,7 @@ export type HostToWebview =
   | { type: "editorContext"; path: string; startLine: number; endLine: number }
   | { type: "workModel"; tabId: string; model: WorkModelPayload }
   | { type: "semanticModel"; tabId: string; model: SemanticModelPayload }
-  | { type: "userSettings"; appearance?: AccentSettings; displayName?: string; composerSendKey: ComposerSendKey; askQualityCheck?: boolean; editSummaryEnabled: boolean; replyFiguresEnabled?: boolean; remoteControlCard?: boolean; waitNotify?: boolean; improvementMenu?: boolean; welcome?: WelcomeState; workStage?: boolean; workStageCast?: WorkStageCast }
+  | { type: "userSettings"; appearance?: AccentSettings; displayName?: string; composerSendKey: ComposerSendKey; askQualityCheck?: boolean; editSummaryEnabled: boolean; replyFiguresEnabled?: boolean; replyFormat?: ReplyFormatSettings; remoteControlCard?: boolean; waitNotify?: boolean; improvementMenu?: boolean; welcome?: WelcomeState; workStage?: boolean; workStageCast?: WorkStageCast }
   | { type: "remoteControlState"; tabId: string; state: RemoteControlView }
   | { type: "tabNotice"; tabId: string; text: string }
   | { type: "elicitationOpenFailed"; tabId: string; requestId: string }
@@ -4326,13 +4356,14 @@ function isAgentInspectorToolItem(value: unknown): boolean {
   return Object.values(checks).every(check => check());
 }
 
+function isHistoryPageCoverage(row: Record<string, unknown>): boolean {
+  return isNumber(row.returnedCount) && isNumber(row.remainingOlderCount) && typeof row.oldestReached === "boolean";
+}
+
 function isHistoryChunkCoverage(value: unknown): value is HistoryChunkCoveragePayload {
   if (typeof value !== "object" || value === null) return false;
   const coverage = value as Record<string, unknown>;
-  return (
-    isNumber(coverage.returnedCount) && isNumber(coverage.remainingOlderCount) &&
-    typeof coverage.oldestReached === "boolean" && isNumber(coverage.snapExtendedBy)
-  );
+  return isHistoryPageCoverage(coverage) && isNumber(coverage.snapExtendedBy);
 }
 
 function isHistoryChunkPage(value: unknown): value is HistoryChunkPagePayload {
@@ -5280,6 +5311,7 @@ export function isHostToWebview(v: unknown): v is HostToWebview {
       && [undefined, true, false].includes((v as { askQualityCheck?: unknown }).askQualityCheck as boolean | undefined)
       && typeof (v as { editSummaryEnabled?: unknown }).editSummaryEnabled === "boolean"
       && [undefined, true, false].includes((v as { replyFiguresEnabled?: unknown }).replyFiguresEnabled as boolean | undefined)
+      && ((v as { replyFormat?: unknown }).replyFormat === undefined || isReplyFormatSettings((v as { replyFormat?: unknown }).replyFormat))
       && [undefined, true, false].includes((v as { remoteControlCard?: unknown }).remoteControlCard as boolean | undefined)
       && [undefined, true, false].includes((v as { waitNotify?: unknown }).waitNotify as boolean | undefined)
       && [undefined, true, false].includes((v as { improvementMenu?: unknown }).improvementMenu as boolean | undefined)
@@ -5624,9 +5656,7 @@ function isConversationHistoryCoverage(value: unknown): boolean {
   if (typeof value !== "object" || value === null) return false;
   const row = value as Record<string, unknown>;
   return (
-    typeof row.returnedCount === "number" &&
-    typeof row.remainingOlderCount === "number" &&
-    typeof row.oldestReached === "boolean" &&
+    isHistoryPageCoverage(row) &&
     (row.malformedLineCount === undefined || isNumber(row.malformedLineCount)) &&
     (row.droppedWithoutUuidCount === undefined || isNumber(row.droppedWithoutUuidCount))
   );

@@ -3,20 +3,14 @@ import { hasHandoffUtteranceContent, isImageRefInfo, isIsoTimestamp, type ImageR
 import { memoUpdatedAt, WORK_MEMO_SECTIONS, type TodoItem, type WorkMemoSection } from "./todo-model";
 import { isObjectRecord } from "./object-record";
 import { isNonNegativeNumber, isRetainedResponseCount } from "./number-guards";
-import { ENVELOPE_VERSION_RE, envelopeTagPatterns } from "./envelope-tag";
+import { parseEnvelopeFrame, type EnvelopeFrameRejectReason } from "./envelope-tag";
 export { isHandoffContextUsage } from "./protocol";
 
 export const HANDOFF_TAG = "laisora-handoff";
 export const HANDOFF_SUPPORTED_VERSIONS: readonly string[] = ["2"];
 export const HANDOFF_SCHEMA_V2 = "hb2";
 
-export type HandoffRejectReason =
-  | "no_envelope"
-  | "unterminated"
-  | "missing_version"
-  | "unsupported_version"
-  | "invalid_json"
-  | "schema_mismatch";
+export type HandoffRejectReason = Exclude<EnvelopeFrameRejectReason, "trailing_content"> | "schema_mismatch";
 
 export interface HandoffUtterance {
   n: number;
@@ -78,9 +72,6 @@ export interface HandoffCompactStats {
 export type HandoffParseResult =
   | { ok: true; version: "2"; envelope: HandoffEnvelopeV2; raw: string; imageRefsDropped?: true; workMemoDropped?: true; singleGeneration?: true }
   | { ok: false; reason: HandoffRejectReason };
-
-const { openRe: OPEN_RE, closeTag: CLOSE_TAG } = envelopeTagPatterns(HANDOFF_TAG);
-
 
 export function parseCompactMetadata(value: unknown): HandoffCompactStats | undefined {
   if (!isObjectRecord(value)) return undefined;
@@ -165,26 +156,10 @@ function parseV2(parsed: Record<string, unknown>, raw: string): HandoffParseResu
 }
 
 export function parseHandoffEnvelope(text: string): HandoffParseResult {
-  const trimmed = text.trimStart();
-  const open = OPEN_RE.exec(trimmed);
-  if (!open) return { ok: false, reason: "no_envelope" };
-  const closeAt = trimmed.indexOf(CLOSE_TAG, open[0].length);
-  if (closeAt < 0) return { ok: false, reason: "unterminated" };
-
-  const version = ENVELOPE_VERSION_RE.exec(open[1] ?? "")?.[1];
-  if (version === undefined) return { ok: false, reason: "missing_version" };
-  if (!HANDOFF_SUPPORTED_VERSIONS.includes(version)) return { ok: false, reason: "unsupported_version" };
-
-  const body = trimmed.slice(open[0].length, closeAt).trim();
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(body);
-  } catch {
-    return { ok: false, reason: "invalid_json" };
-  }
-  if (!isObjectRecord(parsed)) return { ok: false, reason: "schema_mismatch" };
-  const raw = trimmed.slice(0, closeAt + CLOSE_TAG.length);
-  return parseV2(parsed, raw);
+  const frame = parseEnvelopeFrame(text, HANDOFF_TAG, HANDOFF_SUPPORTED_VERSIONS, false);
+  if (!frame.ok) return frame;
+  if (!isObjectRecord(frame.parsed)) return { ok: false, reason: "schema_mismatch" };
+  return parseV2(frame.parsed, frame.raw);
 }
 
 function wireUtterance({ n: _n, kind, at, text, ...rest }: HandoffUtterance): Record<string, unknown> {

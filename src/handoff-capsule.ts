@@ -1,6 +1,9 @@
 import {
   assignmentRefOf,
   isAssignmentActiveAt,
+  isReportableProgressState,
+  lastOwnedTransitionByAssignment,
+  progressEvaluatedAt,
   type DelegationRecord,
   type ProgressTransitionRecord,
   type SemanticEvidenceIndex,
@@ -8,6 +11,7 @@ import {
 import { redactAbsolutePaths } from "./path-redaction";
 import { progressSubjectKey } from "./progress-protocol";
 import type { Assignment } from "./semantic-model";
+import { assignmentOfDelegation } from "./semantic-ids";
 
 export type HandoffAssignmentInput = Pick<Assignment, "agentRunId" | "taskNodeId" | "startedAt">;
 
@@ -27,26 +31,6 @@ export interface HandoffActiveTask {
   assignmentRefs: string[];
   lastProgressAt?: number;
   blocker?: string;
-}
-
-function horizonOf(index: SemanticEvidenceIndex): number {
-  let horizon = 0;
-  for (const t of index.progressTransitions) if (t.at > horizon) horizon = t.at;
-  for (const d of index.delegations) {
-    if (d.startedAt > horizon) horizon = d.startedAt;
-    if (d.endedAt !== undefined && d.endedAt > horizon) horizon = d.endedAt;
-  }
-  return horizon;
-}
-
-function scopedTransitions(index: SemanticEvidenceIndex): Map<string, ProgressTransitionRecord> {
-  const out = new Map<string, ProgressTransitionRecord>();
-  for (const t of index.progressTransitions) {
-    if (!t.ownershipVerified) continue;
-    if (t.resolvedAssignmentRef === undefined) continue;
-    out.set(t.resolvedAssignmentRef, t);
-  }
-  return out;
 }
 
 function unavailableReasonFor(
@@ -75,10 +59,10 @@ export function buildActiveTasks(
   index: SemanticEvidenceIndex,
   assignments: readonly HandoffAssignmentInput[]
 ): HandoffActiveTask[] {
-  const taskNodeIdByKey = new Map(assignments.map((a) => [`${a.agentRunId}@${a.startedAt}`, a.taskNodeId]));
+  const assignmentOf = assignmentOfDelegation(assignments);
   const taskRefs = new Map<string, string[]>();
   for (const d of index.delegations) {
-    const taskNodeId = taskNodeIdByKey.get(`agentRun:${d.agentId}@${d.startedAt}`);
+    const taskNodeId = assignmentOf(d)?.taskNodeId;
     if (taskNodeId === undefined) continue;
     const tid = progressSubjectKey(taskNodeId);
     const list = taskRefs.get(tid) ?? [];
@@ -86,8 +70,8 @@ export function buildActiveTasks(
     taskRefs.set(tid, list);
   }
   const byRef = new Map(index.delegations.map((d) => [assignmentRefOf(d), d] as const));
-  const scoped = scopedTransitions(index);
-  const evaluatedAt = horizonOf(index) + 1;
+  const scoped = lastOwnedTransitionByAssignment(index);
+  const evaluatedAt = progressEvaluatedAt(index);
 
   const out: HandoffActiveTask[] = [];
   for (const [taskId, refs] of taskRefs) {
@@ -116,7 +100,7 @@ export function buildActiveTasks(
     }
     const last = scoped.get(valid[0]);
     const s = last?.state;
-    if (s === "active" || s === "blocked" || s === "review") {
+    if (isReportableProgressState(s)) {
       out.push({
         taskId,
         state: s,

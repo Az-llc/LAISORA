@@ -4,9 +4,13 @@ import type { ApiKeyPolicy } from "./protocol";
 import { SKIP_PROMPT_HISTORY_ENV } from "./skip-prompt-history-env";
 import { isObjectRecord } from "./object-record";
 
+export const CLAUDE_DIR_NAME = ".claude";
+export const CLAUDE_USER_SETTINGS_FILE_NAME = "settings.json";
+export const CLAUDE_PROJECT_SETTINGS_FILE_NAMES: readonly string[] = [CLAUDE_USER_SETTINGS_FILE_NAME, "settings.local.json"];
+
 export function claudeConfigDir(): string {
   const configured = process.env.CLAUDE_CONFIG_DIR;
-  return (configured ? configured : join(homedir(), ".claude")).normalize("NFC");
+  return (configured ? configured : join(homedir(), CLAUDE_DIR_NAME)).normalize("NFC");
 }
 
 export function claudeGlobalConfigFile(): string {
@@ -15,7 +19,7 @@ export function claudeGlobalConfigFile(): string {
 }
 
 export function claudeUserSettingsFile(configDir: string = claudeConfigDir()): string {
-  return join(configDir, "settings.json");
+  return join(configDir, CLAUDE_USER_SETTINGS_FILE_NAME);
 }
 
 export function claudeProjectsDir(): string {
@@ -40,8 +44,9 @@ export function claudeProjectDirName(cwd: string): string {
 }
 
 export function claudeSettingsFiles(projectDir?: string, configDir: string = claudeConfigDir()): string[] {
-  const directory = projectDir === undefined ? configDir : join(projectDir, ".claude");
-  return [join(directory, "settings.json"), ...(projectDir === undefined ? [] : [join(directory, "settings.local.json")])];
+  if (projectDir === undefined) return [claudeUserSettingsFile(configDir)];
+  const directory = join(projectDir, CLAUDE_DIR_NAME);
+  return CLAUDE_PROJECT_SETTINGS_FILE_NAMES.map(name => join(directory, name));
 }
 
 export interface SanitizedClaudeEnv {

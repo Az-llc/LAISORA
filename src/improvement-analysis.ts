@@ -10,14 +10,14 @@ import { sendLaisoraInput } from "./conversation-lifecycle";
 import { extensionContext, output } from "./host-context";
 import type { ImprovementScanMessage, ImprovementScanSummary } from "./improvement-cli";
 import {
-  IMPROVEMENT_BRIEF_FILE, IMPROVEMENT_DIR, IMPROVEMENT_INDEX_FILE, IMPROVEMENT_PATTERNS_FILE, IMPROVEMENT_PARTIAL_SUFFIX, IMPROVEMENT_SCAN_TIMEOUT_MS, IMPROVEMENT_TOOL_FILE, LAISORA_SOURCE_FILES,
+  EXTENSION_BUNDLE_DIRECTORY, IMPROVEMENT_BRIEF_FILE, IMPROVEMENT_DIR, IMPROVEMENT_INDEX_FILE, IMPROVEMENT_PATTERNS_FILE, IMPROVEMENT_PARTIAL_SUFFIX, IMPROVEMENT_SCAN_TIMEOUT_MS, IMPROVEMENT_TOOL_FILE, LAISORA_SOURCE_FILES,
   improvementFirstMessage, improvementRecordCommand, improvementRunName, improvementRunsToDelete, languageName, renderImprovementBrief,
 } from "./improvement-brief";
 import { openTitledConversationTab, type SessionStore } from "./store-surfaces";
 import { transcriptWriteLockedForNewTab } from "./transcript-write-lock";
 import { transcriptWriteLockedText } from "./protocol";
 
-const BUNDLED_TOOL = ["dist", IMPROVEMENT_TOOL_FILE] as const;
+const BUNDLED_TOOL = [...EXTENSION_BUNDLE_DIRECTORY, IMPROVEMENT_TOOL_FILE];
 const TAB_CLOSED_POLL_MS = 1000;
 
 let runningTab: string | undefined;

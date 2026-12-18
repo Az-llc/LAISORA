@@ -367,8 +367,10 @@ export function drawReplyFigure(figure: ReplyFigure, render: InlineRenderer): HT
 }
 
 const SOURCE_ATTRIBUTE = "data-reply-figure";
+export const REPLY_FIGURE_SELECTOR = `[${SOURCE_ATTRIBUTE}], .${FIGURE_CLASS}`;
 const figureOfSource = new WeakMap<HTMLElement, { model: ReplyFigure; render: InlineRenderer; drawn?: HTMLElement }>();
 const sourceOfFigure = new WeakMap<HTMLElement, HTMLElement>();
+export const replyFigureSource = (figure: HTMLElement): HTMLElement | undefined => sourceOfFigure.get(figure);
 let enabled = false;
 
 function figureFor(source: HTMLElement): HTMLElement | null {
@@ -389,19 +391,23 @@ export function placeReplyFigure(node: MdNode, plain: HTMLElement, render: Inlin
   return enabled ? figureFor(plain) ?? plain : plain;
 }
 
-export function setReplyFiguresEnabled(next: boolean): boolean {
-  if (next === enabled) return false;
-  enabled = next;
+export function swapReplyFigures(root: ParentNode): void {
   if (enabled) {
-    for (const source of Array.from(document.querySelectorAll<HTMLElement>(`[${SOURCE_ATTRIBUTE}]`))) {
+    for (const source of Array.from(root.querySelectorAll<HTMLElement>(`[${SOURCE_ATTRIBUTE}]`))) {
       const figure = figureFor(source);
       if (figure !== null) source.replaceWith(figure);
     }
   } else {
-    for (const figure of Array.from(document.querySelectorAll<HTMLElement>(`.${FIGURE_CLASS}`))) {
+    for (const figure of Array.from(root.querySelectorAll<HTMLElement>(`.${FIGURE_CLASS}`))) {
       const source = sourceOfFigure.get(figure);
       if (source !== undefined) figure.replaceWith(source);
     }
   }
+}
+
+export function setReplyFiguresEnabled(next: boolean): boolean {
+  if (next === enabled) return false;
+  enabled = next;
+  swapReplyFigures(document);
   return true;
 }

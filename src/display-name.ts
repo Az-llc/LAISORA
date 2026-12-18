@@ -25,3 +25,7 @@ export function normalizeDisplayName(value: unknown): string {
 export function isDisplayName(value: unknown): value is string {
   return typeof value === "string" && normalizeDisplayName(value) === value;
 }
+
+export function exportedUserName(displayName: string): string {
+  return displayName || "User";
+}

@@ -6,6 +6,11 @@ const ROOT_MARK_TTL_MS = 5 * 60_000;
 const ROOT_MARK_HOLD_MS = 30 * 60_000;
 const ROOT_MARK_CAP = 32;
 
+export function mcpToolUseId(extra: unknown): unknown {
+  const meta = extra && typeof extra === "object" ? (extra as { _meta?: unknown })._meta : undefined;
+  return meta && typeof meta === "object" ? (meta as Record<string, unknown>)[TOOL_USE_META_KEY] : undefined;
+}
+
 export interface RootGateScope {
   readonly tools: readonly string[];
   readonly denial: string;
@@ -56,8 +61,7 @@ export class RootGate {
   clear(): void { this.marks.clear(); }
 
   consume(extra: unknown): boolean {
-    const meta = extra && typeof extra === "object" ? (extra as { _meta?: unknown })._meta : undefined;
-    const id = meta && typeof meta === "object" ? (meta as Record<string, unknown>)[TOOL_USE_META_KEY] : undefined;
+    const id = mcpToolUseId(extra);
     if (typeof id !== "string" || !this.live(id)) return false;
     this.marks.delete(id);
     return true;

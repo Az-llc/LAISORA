@@ -13,6 +13,7 @@ import { isRejectedBeforeRun } from "./tool-result-signals";
 import { createTimeBucketState, foldTimeBuckets, type TimeBucketState } from "./time-buckets";
 import { createExecLogMarkState, foldExecLogMarks, type ExecLogMarkState } from "./exec-log-marks";
 import { capOldest } from "./evict-oldest";
+import { attemptNodeId, delegationAgentId } from "./semantic-ids";
 
 export const MAX_TODO_TRANSITIONS = 2000;
 export const MAX_PROGRESS_TRANSITIONS = 2000;
@@ -557,7 +558,7 @@ function foldEvidenceBody(
 
   const toolUseId = event.toolUseId;
   const parentToolUseId = event.parentToolUseId ?? null;
-  const ownerAgentId = parentToolUseId ? `agent:${parentToolUseId}` : undefined;
+  const ownerAgentId = parentToolUseId ? delegationAgentId(parentToolUseId) : undefined;
   const timestamp = event.timestamp;
   const seq = event.seq;
 
@@ -584,7 +585,7 @@ function foldEvidenceBody(
   let newDelegation: DelegationRecord | undefined;
   if (isDelegation) {
     newDelegation = {
-      agentId: `agent:${toolUseId}`,
+      agentId: delegationAgentId(toolUseId),
       toolUseId,
       parentToolUseId,
       agentType: event.delegation?.subagentType ?? event.subagentType,
@@ -596,7 +597,7 @@ function foldEvidenceBody(
       evidence: {
         toolUseId,
         seq,
-        agentId: `agent:${toolUseId}`,
+        agentId: delegationAgentId(toolUseId),
       },
     };
   }
@@ -721,27 +722,39 @@ export function isAssignmentActiveAt(
 
 export type AssignmentProgressState = "active" | "blocked" | "review";
 
-export function deriveAssignmentProgressStates(index: SemanticEvidenceIndex): Record<string, AssignmentProgressState> {
-  const refOf = assignmentRefOf;
-  const scoped = new Map<string, ProgressState>();
-  for (const t of index.progressTransitions) {
-    if (!t.ownershipVerified) continue;
-    if (t.resolvedAssignmentRef === undefined) continue;
-    scoped.set(t.resolvedAssignmentRef, t.state);
-  }
+export function isReportableProgressState(state: ProgressState | undefined): state is AssignmentProgressState {
+  return state === "active" || state === "blocked" || state === "review";
+}
+
+export function progressEvaluatedAt(index: SemanticEvidenceIndex): number {
   let horizon = 0;
   for (const t of index.progressTransitions) if (t.at > horizon) horizon = t.at;
   for (const d of index.delegations) {
     if (d.startedAt > horizon) horizon = d.startedAt;
     if (d.endedAt !== undefined && d.endedAt > horizon) horizon = d.endedAt;
   }
-  const evaluatedAt = horizon + 1;
+  return horizon + 1;
+}
+
+export function lastOwnedTransitionByAssignment(index: SemanticEvidenceIndex): Map<string, ProgressTransitionRecord> {
+  const out = new Map<string, ProgressTransitionRecord>();
+  for (const t of index.progressTransitions) {
+    if (!t.ownershipVerified) continue;
+    if (t.resolvedAssignmentRef === undefined) continue;
+    out.set(t.resolvedAssignmentRef, t);
+  }
+  return out;
+}
+
+export function deriveAssignmentProgressStates(index: SemanticEvidenceIndex): Record<string, AssignmentProgressState> {
+  const scoped = lastOwnedTransitionByAssignment(index);
+  const evaluatedAt = progressEvaluatedAt(index);
   const out: Record<string, AssignmentProgressState> = {};
   for (const d of index.delegations) {
     if (!isAssignmentActiveAt(d, evaluatedAt, index.progressTransitions)) continue;
-    const st = scoped.get(refOf(d));
-    if (st === "active" || st === "blocked" || st === "review") {
-      out[progressSubjectKey(`attempt:${d.toolUseId}`)] = st;
+    const st = scoped.get(assignmentRefOf(d))?.state;
+    if (isReportableProgressState(st)) {
+      out[progressSubjectKey(attemptNodeId(d.toolUseId))] = st;
     }
   }
   return out;

@@ -1,7 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import readline from "node:readline";
-import { IMPROVEMENT_LINE_MAX_CHARS, sanitizeText, textOf } from "./improvement-scan";
+import { IMPROVEMENT_LINE_MAX_CHARS, classifyJsonLine, fileLines, sanitizeText, textOf } from "./improvement-scan";
 import { isSubagentTranscriptPath, readSubagentMetaSync, SUBAGENTS_DIR_NAME, subagentMetaPathOf } from "./subagent-files";
 
 export const RECORD_FIELD_MAX = 2000;
@@ -91,27 +90,20 @@ export async function collectRecords(file: string, line: number, around = 0): Pr
   const to = line + span;
   const calls = new Map<string, ToolCallRef>();
   const records: CollectedRecord[] = [];
-  const rl = readline.createInterface({ input: fs.createReadStream(file, { encoding: "utf8" }), crlfDelay: Infinity });
-  let lineNo = 0;
-  try {
-    for await (const raw of rl) {
-      lineNo++;
-      if (lineNo > to) break;
-      const inWindow = lineNo >= from;
-      if (raw.length > IMPROVEMENT_LINE_MAX_CHARS) { if (inWindow) records.push({ line: lineNo, state: "oversized" }); continue; }
-      if (!inWindow && !raw.includes('"tool_use"')) continue;
-      if (!raw.trim()) { records.push({ line: lineNo, state: "empty" }); continue; }
-      let rec: Record<string, any> | undefined;
-      try { rec = JSON.parse(raw); } catch { rec = undefined; }
-      if (rec?.type === "assistant" && Array.isArray(rec.message?.content)) {
-        for (const b of rec.message.content) if (b?.type === "tool_use") calls.set(b.id, { line: lineNo, name: String(b.name), input: JSON.stringify(b.input ?? {}) });
-      }
-      if (inWindow) records.push(rec && typeof rec === "object" ? { line: lineNo, rec, state: "record" } : { line: lineNo, state: "unparsable" });
+  let lines = 0;
+  for await (const { lineNo, line: raw } of fileLines(file)) {
+    lines = lineNo;
+    if (lineNo > to) break;
+    const inWindow = lineNo >= from;
+    if (!inWindow && (raw.length > IMPROVEMENT_LINE_MAX_CHARS || !raw.includes('"tool_use"'))) continue;
+    const classified = classifyJsonLine(raw);
+    const rec = classified.state === "record" ? classified.rec : undefined;
+    if (rec?.type === "assistant" && Array.isArray(rec.message?.content)) {
+      for (const b of rec.message.content) if (b?.type === "tool_use") calls.set(b.id, { line: lineNo, name: String(b.name), input: JSON.stringify(b.input ?? {}) });
     }
-  } finally {
-    rl.close();
+    if (inWindow) records.push(classified.state === "record" ? { line: lineNo, rec: classified.rec, state: "record" } : { line: lineNo, state: classified.state });
   }
-  return { from, to: Math.min(to, lineNo), lines: lineNo, records, calls };
+  return { from, to: Math.min(to, lines), lines, records, calls };
 }
 
 export async function extractRecords(file: string, line: number, around = 0, max = RECORD_FIELD_MAX): Promise<string> {

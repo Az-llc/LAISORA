@@ -22,7 +22,7 @@ import { createLoader } from "./loader";
 import { activeTabId } from "./main";
 import { bindTitleEditor } from "./session-header";
 import { todoHistoryLink, type TodoHistoryLink } from "./todo-links";
-import { todoDot } from "./todo-edit";
+import { todoChildMark, todoDot } from "./todo-edit";
 import { buttonElement, element, labelledElement, setTitleAndAriaLabel } from "./element";
 import { popupToggle } from "./popup";
 
@@ -321,7 +321,7 @@ export function historyTitleCell(titleText: string, todo: TodoHistoryLink | unde
   if (todo) {
     const line = span("hist-todo");
     if (todo.color) line.append(todoDot(todo.color, "todo-dot hist-todo-dot"));
-    if (todo.child) line.append(span("hist-todo-child", "↳"));
+    if (todo.child) line.append(todoChildMark("hist-todo-child"));
     const text = span("hist-todo-text");
     appendMatches(text, todo.text, query);
     line.append(text);

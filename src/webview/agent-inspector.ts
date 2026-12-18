@@ -8,9 +8,9 @@ import type {
   AgentInspectorTruncatedReason,
   HostToWebview,
 } from "../protocol";
-import { workEndStatusWord } from "../protocol";
+import { inspectorCoverageState, workEndStatusWord } from "../protocol";
 import { formatDateTime, loadingHistoryText, uiLocale } from "./l10n";
-import { approxDuration, secondsClock } from "./format";
+import { approxDuration, secondsClock, toolBlockLabel } from "./format";
 import { vscode } from "./dom";
 import { inspectorDialog } from "./inspector-dialog";
 import { failureCount } from "./failure-count";
@@ -512,11 +512,9 @@ export class AgentInspector {
       if (tool.isError === true) tail.append(element("span", "wi-tool-failtag", workEndStatusWord("failed")));
       else if (tool.backgroundLaunch === true) tail.append(element("span", "wi-tool-bgtag", l10n.t("Background")));
       summary.append(element("span", "wi-tool-at", tool.timestamp !== undefined ? secondsClock(tool.timestamp) : ""), mark, name, tail);
-      row.append(summary, labelledPre("wi-preview", tool.inputPreview, l10n.t("INPUT")));
+      row.append(summary, labelledPre("wi-preview", tool.inputPreview, toolBlockLabel("input")));
       if (tool.resultPreview) {
-        row.append(tool.isError === true
-          ? labelledPre("wi-result wi-result-error", tool.resultPreview, l10n.t("ERROR"))
-          : labelledPre("wi-result", tool.resultPreview, l10n.t("RESULT")));
+        row.append(labelledPre(tool.isError === true ? "wi-result wi-result-error" : "wi-result", tool.resultPreview, toolBlockLabel("result", tool.isError === true)));
       }
       row.addEventListener("toggle", () => {
         this.toolOpen.set(key, row.open);
@@ -576,7 +574,7 @@ function mergeCoverage(previous: AgentInspectorPage, next: AgentInspectorPage): 
   }
   return {
     ...next.coverage,
-    state: truncatedReasons.length === 0 ? "complete" : "partial",
+    state: inspectorCoverageState(truncatedReasons),
     returnedRecords: previous.coverage.returnedRecords + next.coverage.returnedRecords,
     bytesRead: Math.max(previous.coverage.bytesRead, next.coverage.bytesRead),
     fileSize: Math.max(previous.coverage.fileSize, next.coverage.fileSize),

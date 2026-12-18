@@ -7,11 +7,12 @@ import { remoteControlLabel, remoteControlOn } from "./remote-control-view";
 import { MARKS } from "./marks";
 import { buttonElement, element, menuTrigger, setDisclosure, setTitleAndAriaLabel, switchTrack } from "./element";
 import { closeOnFocusLeave } from "./popup";
+import { EXPORT_GLYPH, exportConversationLabel, HANDOFF_GLYPH, handoffMenuLabel } from "./chrome-buttons";
 
 export const SESSION_MENU_ORDER = ["name", "handoff", "export", "remoteControl", "improvement", "extras"] as const;
 
-export function handoffMenuLabel(): string {
-  return l10n.t("Hand off to a new conversation");
+function sessionNameLabel(): string {
+  return l10n.t("Session name");
 }
 
 export interface SessionMenuExtra { label: string; icon: string; run: () => void }
@@ -31,7 +32,7 @@ export function bindTitleEditor(input: HTMLInputElement, commit: (title: string)
   input.type = "text";
   input.required = true;
   input.maxLength = RENAME_TITLE_MAX;
-  input.setAttribute("aria-label", l10n.t("Session name"));
+  input.setAttribute("aria-label", sessionNameLabel());
   trackComposition(input, (value) => { composing = value; });
   input.onkeydown = event => {
     if (isComposingKey(event) || composing) return;
@@ -84,7 +85,7 @@ export function createSessionHeader(tabId: string, title: string, send: (message
   const pencil = document.createElement("span");
   pencil.className = "session-name-pencil";
   const edit = buttonElement("session-rename-icon", "\u270e");
-  setTitleAndAriaLabel(edit, l10n.t("Session name"));
+  setTitleAndAriaLabel(edit, sessionNameLabel());
   menuTrigger(edit);
   const dropdown = menuSurface("session-name-dropdown");
   dropdown.hidden = true;
@@ -162,7 +163,7 @@ export function createSessionHeader(tabId: string, title: string, send: (message
   const nameButton = buttonElement("session-name-parent");
   nameButton.setAttribute("role", "menuitem");
   menuTrigger(nameButton);
-  nameButton.append(document.createTextNode(l10n.t("Session name")));
+  nameButton.append(document.createTextNode(sessionNameLabel()));
   const arrow = document.createElement("span");
   arrow.textContent = MARKS.submenuTriangle;
   arrow.setAttribute("aria-hidden", "true");
@@ -219,8 +220,8 @@ export function createSessionHeader(tabId: string, title: string, send: (message
     const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : (index + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
     items[next]?.focus();
   });
-  const handoff = action(handoffMenuLabel(), "⇉", () => send({type: "startHandoff", tabId}));
-  const exportItem = action(l10n.t("Export conversation to Markdown"), "↧", () => send({type: "exportTab", tabId}));
+  const handoff = action(handoffMenuLabel(), HANDOFF_GLYPH, () => send({type: "startHandoff", tabId}));
+  const exportItem = action(exportConversationLabel(), EXPORT_GLYPH, () => send({type: "exportTab", tabId}));
   const improvement = action(l10n.t("Start LLM improvement analysis"), "✧", () => send({type: "startImprovementAnalysis"}));
   const remoteSwitch = switchTrack(document.createElement("span"));
   remoteSwitch.setAttribute("aria-hidden", "true");

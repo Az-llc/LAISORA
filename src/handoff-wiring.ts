@@ -88,6 +88,7 @@ import {
   type AutoHandoffMemory,
 } from "./handoff-auto";
 import {
+  handoffSourceSnapshot,
   restoredHandoffRunId,
   type AssistantUsage,
   type HandoffAutoSettings,
@@ -404,15 +405,14 @@ async function runHandoff(st: SessionStore, sender: vscode.Webview | null, targe
       return false;
     }
     const forkSession = opened.session;
-    forkSession.handoffSource = {
-      contextUsage,
+    forkSession.handoffSource = handoffSourceSnapshot(outcome.forkSessionId, {
       sessionId: source.sessionId,
       title: source.title,
-      ...(outcome.compact !== undefined ? { compact: outcome.compact } : {}),
+      compact: outcome.compact,
+      contextUsage,
       utteranceCount: outcome.utteranceCount,
-      ...(outcome.unreadableLineCount > 0 ? { unreadableLineCount: outcome.unreadableLineCount } : {}),
-      detailRunId: restoredHandoffRunId(outcome.forkSessionId),
-    };
+      unreadableLineCount: outcome.unreadableLineCount,
+    });
     if (outcome.unreadableLineCount > 0) {
       output.appendLine(`[handoff] ${runId} F の ${outcome.unreadableLineCount} 行を JSON として読めなかった（逐語が欠けている可能性）`);
     }

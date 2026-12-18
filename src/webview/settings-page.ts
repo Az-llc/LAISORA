@@ -7,7 +7,7 @@ import { bindUserLabel, setDisplayName, turnLabel } from "./user-label";
 import { askHeading } from "./ask-view";
 import { YouList } from "./you-list";
 import type { YouItem } from "./you-items";
-import { DISPLAY_NAME_MAX, displayNameLength, normalizeDisplayName } from "../display-name";
+import { DISPLAY_NAME_MAX, displayNameLength, exportedUserName, normalizeDisplayName } from "../display-name";
 import { normalizeSystemAppExtension } from "../file-link-open-mode";
 import { EVENT_LIMIT_DEFAULT, EVENT_LIMIT_MIN, EVENT_LIMIT_MAX, isEventLimit } from "../event-limits";
 import { TRANSCRIPT_RETENTION_DAYS_MIN, isTranscriptRetentionDays, type TranscriptRetentionFallback } from "../transcript-retention";
@@ -30,6 +30,7 @@ import {
   isHandoffAutoSettingValue,
   isHostToSettingsPage,
   isWaitNotifySettingValue,
+  settingsPageTitleText,
   WAIT_NOTIFY_MINUTES_MAX,
   WAIT_NOTIFY_MINUTES_MIN,
   type HandoffAutoMode,
@@ -47,9 +48,12 @@ import {
 } from "../protocol";
 import { buttonElement, element, labelledElement, labellingElement, liveStatus, textInput } from "./element";
 import { FAILURE_GLYPH } from "./marks";
-import type { ReplyShapeState } from "../reply-shape";
+import { isReplyShapeOn, type ReplyShapeState } from "../reply-shape";
 import { capNameInput, renderSwitch, row, rowNote, section, sectionParts, select, settingsButton, switchButton } from "./settings-rows";
 import { createWorkStageCastSettings } from "./work-stage-cast-settings";
+import { createReplyFormatTab } from "./reply-format-tab";
+import { TODO_NAME, todoEnableSettingLabel } from "../todo-labels";
+import { settingsGeneralTitle } from "../settings-labels";
 
 declare function acquireVsCodeApi(): { postMessage(message: SettingsPageToHost): void; getState(): { category?: string } | undefined; setState(state: { category: string }): void };
 
@@ -90,7 +94,7 @@ const settingsContent = element("div", "settings-content");
 const settingsMain = element("div", "settings-main");
 const settingsPageHead = element("div", "settings-page-head");
 const settingsPageTitle = element("div", "settings-page-title");
-settingsPageHead.append(settingsPageTitle, element("div", "settings-page-sub", l10n.t("LAISORA Settings")));
+settingsPageHead.append(settingsPageTitle, element("div", "settings-page-sub", settingsPageTitleText()));
 const settingsBody = element("div", "settings-body");
 const settingsToc = element("nav", "settings-toc");
 settingsToc.setAttribute("aria-label", l10n.t("On this page"));
@@ -101,8 +105,15 @@ const settingsBetaMark = (): HTMLElement => element("span", "settings-beta", l10
 const settingsCategoryTitle = (category: { title: string; beta?: true }): Array<string | HTMLElement> =>
   category.beta ? [category.title, " ", settingsBetaMark()] : [category.title];
 const modelListUnavailableText = (): string => l10n.t("model list unavailable — type a model ID");
+const notInListLabel = (label: string): string => label + l10n.t(" (not in list)");
+const cascadeValue = (executor: string, model: string): string => `${executor}/${model}`;
+function parseCascadeValue(value: string): { executor: string; model: string } | undefined {
+  const at = value.indexOf("/");
+  return at < 0 ? undefined : { executor: value.slice(0, at), model: value.slice(at + 1) };
+}
 const settingsCategoryList: ReadonlyArray<{ key: string; title: string; beta?: true }> = [
-  { key: "general", title: l10n.t("General") },
+  { key: "general", title: settingsGeneralTitle() },
+  { key: "replyFormat", title: l10n.t("Reply format") },
   { key: "files", title: l10n.t("File links") },
   { key: "roster", title: l10n.t("Agent roster") },
   { key: "cli", title: l10n.t("CLI") },
@@ -193,7 +204,12 @@ settingsBody.append(settingsContent, settingsToc);
 settingsMain.append(settingsPageHead, settingsBody);
 settingsShell.append(settingsNav, settingsMain);
 root.appendChild(settingsShell);
-const [generalCategory, fileCategory, rosterCategory, cliCategory, migrationCategory, workStageCategory] = settingsCategories.map((category) => category.panel);
+const [generalCategory, replyFormatCategory, fileCategory, rosterCategory, cliCategory, migrationCategory, workStageCategory] = settingsCategories.map((category) => category.panel);
+const replyFormatTab = createReplyFormatTab(replyFormatCategory, (setting, value) => {
+  const requestId = nextRequestId();
+  post({ type: "setReplyFormatSetting", requestId, setting, value });
+  return requestId;
+}, () => revealSetting("appearance"));
 const workStageCard = section(workStageCategory, l10n.t("Work stage"));
 const workStageSwitch = switchButton("setting-work-stage-enabled");
 const workStageText = row(workStageCard, l10n.t("Show the work stage"),
@@ -280,7 +296,7 @@ function renderDisplayNameInput(): void {
   displayNameReset.disabled = displayNameInput.disabled || displayNameInput.value === "";
   setDisplayName(displayNameInputValue());
   const markdownHeading = displayNameRow.querySelector(".settings-preview-md-name");
-  if (markdownHeading) markdownHeading.textContent = displayNameInputValue() || "User";
+  if (markdownHeading) markdownHeading.textContent = exportedUserName(displayNameInputValue());
 }
 displayNameInput.addEventListener("input", (event) => {
   displayNameEdited = true;
@@ -340,9 +356,9 @@ const guardSwitch = switchButton("setting-guard-enabled");
 const guardText = row(guardCard, l10n.t("Protect instruction files and memory"), l10n.t("Tells Claude where knowledge belongs, refuses notes about specific models in CLAUDE.md, rules and memory, keeps subagents from changing instruction, settings and hook files, and checks memory writes. Turn off to let Claude Code write these files as it normally does. Applies from the next conversation you start or resume."), guardSwitch);
 const memoryBlockProjectTypeSwitch = switchButton("setting-memory-block-project-type");
 const memoryBlockProjectTypeText = row(guardCard, l10n.t("Block project-type memory writes"), l10n.t("Stops writes of project-type memory (the state of ongoing work). When off, it can be written, but finished work or changed policies can remain in memory, and Claude may act on them as if they were still correct. Applies from the next conversation you start or resume."), memoryBlockProjectTypeSwitch);
-const todoCard = section(generalCategory, "ToDo");
+const todoCard = section(generalCategory, TODO_NAME);
 const todoSwitch = switchButton("setting-todo-enabled");
-const todoText = row(todoCard, l10n.t("Enable ToDo"), l10n.t("The ToDo tab and drawer switch right away. Claude's ToDo tools are available from the next conversation you start or resume."), todoSwitch);
+const todoText = row(todoCard, todoEnableSettingLabel(), l10n.t("The ToDo tab and drawer switch right away. Claude's ToDo tools are available from the next conversation you start or resume."), todoSwitch);
 
 const handoffAutoTitle = l10n.t("Automatic handoff");
 const handoffClosingSummaryLabel = l10n.t("After a handoff, summarize the continued work when it ends");
@@ -646,24 +662,21 @@ row(chatCard, l10n.t("Show when the conversation record could not be saved"), l1
 const editSummarySwitch = switchButton("setting-edit-summary-enabled");
 const editSummaryText = row(chatCard, l10n.t("Show edited files after each reply"), l10n.t("At the end of each reply, list the files Claude edited in that turn with the lines added and removed. Click a file to compare it before and after the turn."), editSummarySwitch);
 const replyFiguresSwitch = switchButton("setting-reply-figures-enabled");
-const replyFiguresText = row(chatCard, l10n.t("Draw figures in replies"), l10n.t("Draw a status list, a before-and-after list, a comparison table or a list of steps in Claude's replies as a figure. The reply text and what is copied do not change. Replies already shown change right away."), replyFiguresSwitch);
-replyFiguresText.querySelector(".settings-row-label")?.append(" ", settingsBetaMark());
-const replyShapeInstall = settingsButton("settings-segment", l10n.t("Install"), "setting-reply-shape-install");
-const replyShapeRemove = settingsButton("settings-segment", l10n.t("Uninstall"), "setting-reply-shape-remove");
-const replyShapeText = row(chatCard, l10n.t("Reply shape"), l10n.t("Installs LAISORA's reply shape as a Claude Code output style and makes it your output style: conclusion, what you need to do, premise, options, evidence, unverified points and details, in that order. Headings follow the VS Code display language at install. Uninstall deletes the style and unsets it only when it is selected. Applies to conversations started afterwards. A project's own outputStyle setting takes precedence."), replyShapeInstall);
-replyShapeText.querySelector(".settings-row-label")?.append(" ", settingsBetaMark());
-const replyShapeStateText = element("span", "settings-row-description");
-replyShapeStateText.id = "setting-reply-shape-state";
-replyShapeStateText.setAttribute("role", "status");
-replyShapeInstall.before(replyShapeStateText);
-replyShapeInstall.after(replyShapeRemove);
-const replyShapeLabel = replyShapeInstall.getAttribute("aria-labelledby") ?? "";
-for (const button of [replyShapeInstall, replyShapeRemove]) button.setAttribute("aria-labelledby", `${button.id} ${replyShapeLabel}`.trim());
+const replyFiguresText = row(replyFormatTab.layoutCard, l10n.t("Draw figures in replies"), l10n.t("Draw a status list, a before-and-after list, a comparison table or a list of steps in Claude's replies as a figure. The reply text and what is copied do not change. Replies already shown change right away."), replyFiguresSwitch);
+const replyShapeSwitch = switchButton("setting-reply-shape");
+const replyShapeText = row(replyFormatTab.layoutCard, l10n.t("Reply shape"), l10n.t("Has Claude write replies in this order: conclusion, what you need to do, premise, options, evidence, unverified points and details. The look, aligned numbers and folding below apply to replies with these headings. Turning it on saves LAISORA's reply shape as a Claude Code output style and selects it, with headings in the VS Code display language. Turning it off deletes that style and unselects it. Applies to conversations started afterwards. A project's own outputStyle setting takes precedence."), replyShapeSwitch);
+const replyShapeRow = replyShapeText.parentElement;
+if (replyShapeRow !== null) replyFormatTab.layoutCard.prepend(replyShapeRow);
+const replyShapeNote = rowNote(replyShapeText, "settings-row-note", "");
+replyShapeNote.setAttribute("role", "status");
+const replyShapeRestore = settingsButton("settings-link", l10n.t("Restore LAISORA's version"), "setting-reply-shape-restore");
+replyShapeText.appendChild(replyShapeRestore);
 const REPLY_SHAPE_STATE_TEXT: Record<ReplyShapeState, string> = {
-  absent: l10n.t("Not installed"),
+  absent: "",
   notSelected: l10n.t("Installed but not selected as the output style"),
-  installed: l10n.t("Installed"),
+  installed: "",
   differs: l10n.t("Differs from LAISORA's version"),
+  differsNotSelected: l10n.t("Differs from LAISORA's version and is not selected as the output style"),
 };
 const remoteControlCardSwitch = switchButton("setting-remote-control-card");
 const remoteControlCardText = row(chatCard, l10n.t("Show the Remote Control card"), l10n.t("When Remote Control turns on for a conversation, show a card in the conversation with the claude.ai link, the connection state and when the session is reachable. The card also shows when Remote Control turns off."), remoteControlCardSwitch);
@@ -1300,7 +1313,7 @@ function renderOrchestration(state: SettingsState): void {
         const served = executorServesRole(entry.role, candidate.id);
         const option = (model: string, label: string) => {
           const item = element("option", "", label);
-          item.value = `${candidate.id}/${model}`;
+          item.value = cascadeValue(candidate.id, model);
           item.disabled = !served || entry.rows.some((value, i) => i !== rowIndex && value.executor === candidate.id && value.model === model);
           group.appendChild(item);
         };
@@ -1316,7 +1329,7 @@ function renderOrchestration(state: SettingsState): void {
           for (const choice of choices) option(choice.model, choice.label ?? choice.model);
         } else option("", modelListUnavailableText());
         if (!group.disabled && candidate.id === executorRow.executor && executorRow.model && !choices?.some((choice) => choice.model === executorRow.model)) {
-          option(executorRow.model, executorRow.model + l10n.t(" (not in list)"));
+          option(executorRow.model, notInListLabel(executorRow.model));
         }
         if (served && selection.refreshFailed) {
           const unavailable = element("option", "", l10n.t("List not obtained (use Recheck to try again)"));
@@ -1326,17 +1339,17 @@ function renderOrchestration(state: SettingsState): void {
         }
         if (served || group.childElementCount) cascade.appendChild(group);
       }
-      if (executorRow.model && !Array.from(cascade.options).some((option) => option.value === `${executorRow.executor}/${executorRow.model}`)) {
-        const saved = element("option", "", `${definition.displayName} — ${executorRow.model}${l10n.t(" (not in list)")}`);
-        saved.value = `${executorRow.executor}/${executorRow.model}`;
+      if (executorRow.model && !Array.from(cascade.options).some((option) => option.value === cascadeValue(executorRow.executor, executorRow.model))) {
+        const saved = element("option", "", notInListLabel(`${definition.displayName} — ${executorRow.model}`));
+        saved.value = cascadeValue(executorRow.executor, executorRow.model);
         saved.disabled = true;
         cascade.appendChild(saved);
       }
-      cascade.value = executorRow.model ? `${executorRow.executor}/${executorRow.model}` : "";
+      cascade.value = executorRow.model ? cascadeValue(executorRow.executor, executorRow.model) : "";
       cascade.addEventListener("change", () => {
-        const [executor, model] = cascade.value.split("/");
-        if (!isExecutorId(executor) || model === undefined) return;
-        updateRow({ executor, model, efforts: [] });
+        const picked = parseCascadeValue(cascade.value);
+        if (picked === undefined || !isExecutorId(picked.executor)) return;
+        updateRow({ executor: picked.executor, model: picked.model, efforts: [] });
       });
       modelField.append(settingsHiddenLabel(cascade, `${entry.role} Model`), cascade);
       const list = executorModelList(executorRow.executor, state.externalModels);
@@ -1562,6 +1575,7 @@ function writeAnchor(message: SettingsPageToHost): HTMLElement | undefined {
     case "setWelcomeSetting": return welcomeTexts[message.setting];
     case "setHandoffAutoSetting": return handoffAutoTexts[message.setting];
     case "setWaitNotifySetting": return waitNotifyTexts[message.setting];
+    case "setReplyFormatSetting": return replyFormatTab.anchor(message.setting);
     case "setApiKeyPolicy": return apiKeyText;
     case "setFileLinkSetting": return message.setting === "openWithSystemApp" ? extensionText : rowTextOf(fileLinkSwitches[message.setting]);
     case "setOrchestrationSetting":
@@ -1646,11 +1660,12 @@ function render(state: SettingsState): void {
   if (workStageCast.render(state.workStage, state.replyTo) && !workStageNav.panel.hidden) renderSettingsToc();
   renderPendingSwitch("editSummary", state);
   renderPendingSwitch("replyFigures", state);
+  replyFormatTab.render(state.replyFormat, state.replyFiguresEnabled, state.replyTo);
   if (pending.replyShape === state.replyTo) pending.replyShape = null;
-  replyShapeStateText.textContent = REPLY_SHAPE_STATE_TEXT[state.replyShape];
-  replyShapeInstall.hidden = state.replyShape === "installed";
-  replyShapeRemove.hidden = state.replyShape === "absent";
-  replyShapeInstall.disabled = replyShapeRemove.disabled = pending.replyShape !== null;
+  renderSwitch(replyShapeSwitch, isReplyShapeOn(state.replyShape), pending.replyShape !== null);
+  replyShapeNote.textContent = REPLY_SHAPE_STATE_TEXT[state.replyShape];
+  replyShapeRestore.hidden = state.replyShape !== "differs";
+  replyShapeRestore.disabled = pending.replyShape !== null;
   renderPendingSwitch("remoteControlCard", state);
   renderPendingSwitch("improvementMenu", state);
   renderWelcomeSettings(state);
@@ -1763,15 +1778,15 @@ bindPendingSwitch("todo");
 bindPendingSwitch("workStage");
 bindPendingSwitch("editSummary");
 bindPendingSwitch("replyFigures");
-for (const [button, install] of [[replyShapeInstall, true], [replyShapeRemove, false]] as const) {
-  button.addEventListener("click", () => {
-    if (current === null || pending.replyShape !== null) return;
-    const requestId = nextRequestId();
-    pending.replyShape = requestId;
-    replyShapeInstall.disabled = replyShapeRemove.disabled = true;
-    post({ type: "setReplyShape", requestId, install });
-  });
+function requestReplyShape(install: boolean): void {
+  if (current === null || pending.replyShape !== null) return;
+  const requestId = nextRequestId();
+  pending.replyShape = requestId;
+  replyShapeSwitch.disabled = replyShapeRestore.disabled = true;
+  post({ type: "setReplyShape", requestId, install });
 }
+replyShapeSwitch.addEventListener("click", () => { if (current !== null) requestReplyShape(!isReplyShapeOn(current.replyShape)); });
+replyShapeRestore.addEventListener("click", () => requestReplyShape(true));
 bindPendingSwitch("remoteControlCard");
 bindPendingSwitch("improvementMenu");
 for (const key of FILE_LINK_BOOLEAN_SETTINGS) {
@@ -1937,6 +1952,7 @@ const REVEAL_TARGETS: Record<SettingsRevealTarget, { category: string; target: (
   orchestration: { category: "roster", target: () => orchestrationCard },
   appearance: { category: "general", target: () => accentCard.closest<HTMLElement>(".settings-section") ?? accentCard },
   todo: { category: "general", target: () => todoText.closest<HTMLElement>(".settings-row") ?? todoText },
+  replyFormat: { category: "replyFormat", target: () => replyFormatTab.revealTarget },
 };
 let pendingReveal: SettingsRevealTarget | undefined;
 function revealSetting(target: SettingsRevealTarget): void {

@@ -13,7 +13,7 @@ import type {
   AgentInspectorToolItem,
   AgentInspectorTruncatedReason,
 } from "./protocol";
-import { summarizeToolInput } from "./protocol";
+import { inspectorCoverageState, summarizeToolInput } from "./protocol";
 import { claudeProjectsDir } from "./claude-env";
 import { SUBAGENT_HANDBACK_TOOL } from "./orchestration-roster";
 import { extractResumeSignals } from "./tool-observation";
@@ -196,7 +196,7 @@ export async function readAgentInspectorPage(
     if (malformed > 0 && !reasons.includes("malformed-record")) reasons.push("malformed-record");
     if (skipped > 0 && !reasons.includes("record-limit")) reasons.push("record-limit");
     const baseCoverage = (returnedRecords: number): AgentInspectorCoverage => ({
-      state: reasons.length === 0 ? "complete" : "partial",
+      state: inspectorCoverageState(reasons),
       returnedRecords,
       bytesRead: cached!.bytesRead + located.bytesRead,
       fileSize: cached!.size,
@@ -605,7 +605,7 @@ function withCoverageLimits(
   }
   return {
     ...coverage,
-    state: truncatedReasons.length === 0 ? "complete" : "partial",
+    state: inspectorCoverageState(truncatedReasons),
     previewTruncatedCount: previewTruncatedCount > 0 ? previewTruncatedCount : undefined,
     truncatedReasons,
   };

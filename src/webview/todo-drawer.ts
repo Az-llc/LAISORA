@@ -1,9 +1,9 @@
 import * as l10n from "@vscode/l10n";
-import { contributes } from "../../package.json";
+import { commandKeybinding, LAISORA_COMMANDS } from "../configuration-defaults";
 import type { TodoEdit, TodoListItem } from "../protocol";
 import { todoScopeIds } from "../todo-model";
 import { openTodoDetail } from "./todo-app";
-import { markRadio, todoButton, todoCloseButton, todoStateIcon, TodoTypingGuard } from "./todo-edit";
+import { markRadio, todoButton, todoCloseButton, todoCountText, todoStateIcon, TodoTypingGuard, todoWaitingForYouText, todoWorkingText } from "./todo-edit";
 import type { DrawerOccupant, DrawerSlot } from "./drawer-slot";
 import type { TodoAskActions, TodoAskRow } from "./todo-asks";
 import { TODO_ROW_FLASH_MS, todoFlashList, TodoRowRenderer } from "./todo-row-view";
@@ -31,7 +31,7 @@ export interface TodoDrawerPlace {
   showInTodoTab(itemId: string | undefined): void;
 }
 
-const DRAWER_BINDING: { readonly key: string; readonly mac?: string } | undefined = contributes.keybindings.find(binding => binding.command === "laisora.todoToggleDrawer");
+const DRAWER_BINDING: { readonly key: string; readonly mac?: string } | undefined = commandKeybinding(LAISORA_COMMANDS.todoToggleDrawer);
 const onMac = () => /Mac|iPhone|iPad/.test(navigator.platform);
 
 const KEY_WORDS: Readonly<Record<string, { label: string; mac?: string; aria: string }>> = {
@@ -272,12 +272,12 @@ export class TodoDrawer implements DrawerOccupant {
     const scope = todoDrawerScope(linked, chosen);
     this.renderScope(linked, scope === undefined ? "all" : "mine");
     const view = deriveTodoList(this.source.items, { group: null, due: "all", collapsed: this.collapsed, today: localDateKey(new Date()), colors: this.source.groupColors, ...(scope !== undefined ? { scope } : {}) });
-    this.countEl.textContent = view.total === 1 ? l10n.t("1 item · {0} open", view.open) : l10n.t("{0} items · {1} open", view.total, view.open);
+    this.countEl.textContent = todoCountText(view.total, view.open);
     const attention = this.source.attention(this.scopeSet());
     this.runningBtn.hidden = attention.running.length === 0;
-    this.runningBtn.textContent = l10n.t("{0} working", attention.running.length);
+    this.runningBtn.textContent = todoWorkingText(attention.running.length);
     this.waitingBtn.hidden = attention.waitingCount === 0;
-    this.waitingBtn.textContent = l10n.t("{0} waiting for you", attention.waitingCount);
+    this.waitingBtn.textContent = todoWaitingForYouText(attention.waitingCount);
     const shown = new Set(view.sections.flatMap(section => section.ids));
     const marks = this.source.items.filter(item => shown.has(item.id)).flatMap(item => item.markInfo ?? []);
     this.marksEl.hidden = marks.length === 0;

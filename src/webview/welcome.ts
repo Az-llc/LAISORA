@@ -1,7 +1,7 @@
 import * as l10n from "@vscode/l10n";
 import { closeGlyphButton } from "./close-button";
 import { ACTIONS_MENU_GLYPH } from "./todo-edit";
-import { handoffMenuLabel } from "./session-header";
+import { handoffMenuLabel } from "./chrome-buttons";
 import { appearanceSectionTitle } from "./accent-settings";
 import { isConvMessageEvent } from "../conv-renderable";
 import { GREETING_SLOTS, welcomeGreetings, welcomeNews, welcomeTips, type GreetingSlot, type GreetingSpecialDay, type WelcomeGreetings, type WelcomeNewsItem, type WelcomeTip } from "../welcome-content";

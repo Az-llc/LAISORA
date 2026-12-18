@@ -4,7 +4,7 @@ import type { NormalizedEvent, RestoredApprovalCard } from "../protocol";
 import { APPROVAL_RESOLVED_BY, type AskUnansweredKind } from "../ask-unanswered";
 import { isDelegationTool } from "../claude-tool-names";
 import { askHeading, askOptionContent } from "./ask-view";
-import { youAnchor } from "./you-items";
+import { approvalItemId, youAnchor } from "./you-items";
 import type { ElicitationSpec } from "../elicitation";
 
 export function buildRawJsonDetails(text: string): HTMLDetailsElement {
@@ -24,24 +24,44 @@ export function buildApprovalActions(...buttons: HTMLElement[]): HTMLDivElement 
   return actions;
 }
 
-export function buildRestoredApprovalCard(card: RestoredApprovalCard, tabId: string): HTMLElement {
+export function approvalCardShell(tabId: string, requestId: string, className: string, titleText: string, open: boolean): { div: HTMLDivElement; det: HTMLDetailsElement; title: HTMLElement } {
   const div = document.createElement("div");
-  div.className = "block approval replayed resolved";
-  div.id = youAnchor(tabId, `approval:${card.requestId}`);
-  div.dataset.approval = card.requestId;
+  div.className = className;
+  div.id = youAnchor(tabId, approvalItemId(requestId));
+  div.dataset.approval = requestId;
   const det = document.createElement("details");
   det.className = "approval-det";
-  det.open = card.resolution === "unknown";
+  det.open = open;
   const title = document.createElement("summary");
   title.className = "approval-title";
-  title.textContent = approvalTitle(card.toolName, card.questions !== undefined, undefined);
+  title.textContent = titleText;
+  return { div, det, title };
+}
+
+export function askQuestionItem<K extends "div" | "section">(tag: K, question: { question: string; header?: string }, index: number, total: number): HTMLElementTagNameMap[K] {
+  const item = document.createElement(tag);
+  item.className = "askq-item laisora-ask ask-decide";
+  item.append(...askHeading("decide", question.question, `${index + 1} / ${total}`, question.header));
+  return item;
+}
+
+export function approvalAnswerText(question: string, answer: string): string {
+  return l10n.t("Answer: {0} → {1}", question, answer);
+}
+
+export function markApprovalVerdict(card: HTMLElement, verdictEl: HTMLElement | null, verdict: ApprovalVerdict): void {
+  card.classList.add(approvalCardTone(verdict));
+  if (verdictEl) verdictEl.className = `approval-verdict ${approvalVerdictTone(verdict)}`;
+}
+
+export function buildRestoredApprovalCard(card: RestoredApprovalCard, tabId: string): HTMLElement {
+  const { div, det, title } = approvalCardShell(tabId, card.requestId, "block approval replayed resolved",
+    approvalTitle(card.toolName, card.questions !== undefined, undefined), card.resolution === "unknown");
   det.append(title);
   if (card.questions) {
     div.classList.add("askq-approval");
     card.questions.questions.forEach((q, index) => {
-      const question = document.createElement("section");
-      question.className = "askq-item laisora-ask ask-decide";
-      question.append(...askHeading("decide", q.question, `${index + 1} / ${card.questions!.questions.length}`, q.header));
+      const question = askQuestionItem("section", q, index, card.questions!.questions.length);
       const options = document.createElement("div");
       options.className = "ask-options";
       q.options.forEach((option, optionIndex) => {
@@ -54,17 +74,11 @@ export function buildRestoredApprovalCard(card: RestoredApprovalCard, tabId: str
       det.append(question);
     });
   } else {
-    const raw = document.createElement("details");
-    const heading = document.createElement("summary");
-    heading.textContent = l10n.t("Show raw data (JSON)");
-    const pre = document.createElement("pre");
-    pre.textContent = card.inputClipped ? withTruncatedMark(card.inputJson) : card.inputJson;
-    raw.append(heading, pre);
-    det.append(raw);
+    det.append(buildRawJsonDetails(card.inputClipped ? withTruncatedMark(card.inputJson) : card.inputJson));
   }
   div.append(det);
   for (const [question, answer] of Object.entries(card.answers ?? {})) {
-    div.append(approvalField(l10n.t("Answer"), l10n.t("Answer: {0} → {1}", question, answer)));
+    div.append(approvalField(l10n.t("Answer"), approvalAnswerText(question, answer)));
   }
   const verdict = document.createElement("div");
   verdict.className = "approval-verdict";
@@ -74,10 +88,7 @@ export function buildRestoredApprovalCard(card: RestoredApprovalCard, tabId: str
     : card.resolution === "unanswered" ? card.unanswered
     : undefined;
   const toned = recorded ?? (card.resolution === "answered" ? "allow" : undefined);
-  if (toned !== undefined) {
-    div.classList.add(approvalCardTone(toned));
-    verdict.classList.add(approvalVerdictTone(toned));
-  }
+  if (toned !== undefined) markApprovalVerdict(div, verdict, toned);
   verdict.textContent = recorded !== undefined ? approvalVerdictLabel(recorded)
     : card.resolution === "answered" ? l10n.t("Answered (recorded)")
     : card.resolution === "failed" ? l10n.t("Recorded tool result is an error; approval outcome is unknown")

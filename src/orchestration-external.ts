@@ -9,14 +9,14 @@ import { EXTERNAL_RUN_MARKER_HEARTBEAT_MS, externalRunMarkerFresh } from "./cli-
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { buildClaudeEnv, claudeConfigDir, claudeUserSettingsFile, envValueOf } from "./claude-env";
-import { CONTROL_FILE_NAMES, GIT_COMMON_DIR_ARGS, gitInertEnv, isControlPath } from "./placement-guard";
-import { EXTERNAL_CAPABILITIES, externalExecutorName, isExternalRows, isRoleName, isExternalTimeout, type ExternalRow, type ExternalDetection, type ExternalModel, type ExternalModelList } from "./orchestration-roster";
+import { buildClaudeEnv, CLAUDE_DIR_NAME, claudeConfigDir, claudeSettingsFiles, claudeUserSettingsFile, envValueOf } from "./claude-env";
+import { CONFIG_CONTROL_DIRECTORIES, CONTROL_FILE_NAMES, GIT_COMMON_DIR_ARGS, gitInertEnv, isControlPath, memoryDirectory, projectsDirectory } from "./placement-guard";
+import { EXTERNAL_EXECUTOR_NAMES, externalExecutorName, externalUsageNote, isExternalRows, isRoleName, isExternalTimeout, type ExternalRow, type ExternalDetection, type ExternalModel, type ExternalModelList } from "./orchestration-roster";
 import type { ApiKeyPolicy } from "./protocol";
 
 export { isExternalRows, isExternalTimeout } from "./orchestration-roster";
 export type { ExternalRow } from "./orchestration-roster";
-import { EXECUTORS, EXTERNAL_EXECUTORS, EXTERNAL_MODEL_LIST_MAX, EXTERNAL_STDERR_TAIL_MAX, externalTimeoutHint, isExternalExecutorId, isExternalModel, isExternalRunOutcome, isRunMetadata, tokenUsage, type ExternalRunOutcome, type TokenUsage, type ExecutorProbe } from "./orchestration-executors";
+import { EXECUTORS, EXECUTOR_PROBE_TIMEOUT_MS, EXTERNAL_MODEL_LIST_OUTPUT_MAX, EXTERNAL_STDERR_TAIL_MAX, MODEL_LIST_REASON, executorInstallPath, externalTimeoutHint, modelListFull, newListedModelId, isExternalExecutorId, isExternalModel, isExternalRunOutcome, isRunMetadata, tokenUsage, type ExternalRunOutcome, type TokenUsage, type ExecutorProbe } from "./orchestration-executors";
 import { isObjectRecord } from "./object-record";
 import { trackSettled } from "./track-settled";
 export { tokenUsage, parseAgyModels, parseCodexModels } from "./orchestration-executors";
@@ -217,7 +217,7 @@ export function resolveExternalExecutable(executor: ExternalRow["executor"], env
   const directories = (get("PATH") ?? "").split(platform === "win32" ? ";" : delimiter).filter((dir) => isAbsolute(dir));
   const candidates = names.flatMap((name) => directories.map((dir) => join(dir, name)));
   const local = get("LOCALAPPDATA");
-  if (platform === "win32" && local) candidates.push(...names.map((name) => join(local, ...EXECUTORS[executor].localPath!, name)));
+  if (platform === "win32" && local) candidates.push(...names.map((name) => executorInstallPath(executor, local, name, join)));
   return candidates.find((candidate) => existsSync(candidate));
 }
 
@@ -226,8 +226,16 @@ export function runFailureReason(reason: string, error: unknown): string {
   return typeof code === "string" && /^[A-Z0-9_]+$/.test(code) ? `${reason} (${code})` : reason;
 }
 
+const EXECUTABLE_NOT_FOUND_CODES: readonly unknown[] = ["ENOENT", "CLAUDE_CLI_NOT_FOUND"];
+function executableNotFound(error: unknown): boolean {
+  return EXECUTABLE_NOT_FOUND_CODES.includes((error as { code?: unknown } | undefined)?.code);
+}
+export function modelListFailureReason(error: unknown, failure: string = MODEL_LIST_REASON.failed): string {
+  return executableNotFound(error) ? MODEL_LIST_REASON.notInstalled : runFailureReason(failure, error);
+}
+
 export function externalDescription(rows: readonly ExternalRow[]): string {
-  return [`Run an external target using its exact target key. Fill description with a short plain summary of the work being delegated for the status display; prompt remains the execution instructions. Optional cwd must be inside the conversation directory or a registered worktree of its repository. ${EXTERNAL_EXECUTORS.map((definition) => definition.displayName).join(" and ")} cost no Claude usage. ${EXTERNAL_CAPABILITIES}`, ...rows.filter((row) => row.enabled)
+  return [`Run an external target using its exact target key. Fill description with a short plain summary of the work being delegated for the status display; prompt remains the execution instructions. Optional cwd must be inside the conversation directory or a registered worktree of its repository. ${externalUsageNote(EXTERNAL_EXECUTOR_NAMES)}`, ...rows.filter((row) => row.enabled)
     .map(({ target, role, executor, model, effort, description }) => JSON.stringify({ target, role, executor: externalExecutorName(executor), model, effort, description }))].join("\n");
 }
 
@@ -373,21 +381,21 @@ async function capture(executable: string, args: string[], cwd: string | undefin
 export async function listExternalModels(executor: ExternalRow["executor"], policy?: ApiKeyPolicy, deps: ExternalDependencies = {}): Promise<ExternalModelList> {
   try {
     const executable = (deps.resolve ?? resolveExternalExecutable)(executor);
-    if (!executable) return { state: "failed", reason: "not-installed" };
+    if (!executable) return { state: "failed", reason: MODEL_LIST_REASON.notInstalled };
     const env = buildClaudeEnv(process.env, "externalCli", policy).env;
-    const limit = Math.min(deps.timeoutMs ?? 10_000, 10_000);
+    const limit = Math.min(deps.timeoutMs ?? EXECUTOR_PROBE_TIMEOUT_MS, EXECUTOR_PROBE_TIMEOUT_MS);
     return await EXECUTORS[executor].listModels!(executorProbe(executable, env, limit, deps));
-  } catch (error) { return { state: "failed", reason: runFailureReason("model-list-failed", error) }; }
+  } catch (error) { return { state: "failed", reason: modelListFailureReason(error) }; }
 }
 function executorProbe(executable: string, env: NodeJS.ProcessEnv, limit: number, deps: ExternalDependencies): ExecutorProbe {
   return { path: executable, version: (require("../package.json") as { version: string }).version,
-    capture: (args) => capture(executable, args, undefined, env, limit, deps, 1_000_001),
+    capture: (args) => capture(executable, args, undefined, env, limit, deps, EXTERNAL_MODEL_LIST_OUTPUT_MAX + 1),
     rpc: (args, initialize, initialized, method, parse) => captureModelRpc(executable, env, limit, deps, args, initialize, initialized, method, parse) };
 }
 export async function detectExternalExecutor(executor: ExternalRow["executor"], policy?: ApiKeyPolicy, deps: ExternalDependencies = {}): Promise<ExternalDetection> {
   const path = (deps.resolve ?? resolveExternalExecutable)(executor);
   if (!path) return { state: "notInstalled" };
-  return EXECUTORS[executor].detect!(executorProbe(path, buildClaudeEnv(process.env, "externalCli", policy).env, deps.timeoutMs ?? 10_000, deps));
+  return EXECUTORS[executor].detect!(executorProbe(path, buildClaudeEnv(process.env, "externalCli", policy).env, deps.timeoutMs ?? EXECUTOR_PROBE_TIMEOUT_MS, deps));
 }
 async function captureModelRpc(executable: string, env: NodeJS.ProcessEnv, limit: number, deps: ExternalDependencies,
   args: string[], initialize: object, initialized: object, method: string, parse: Parameters<ExecutorProbe["rpc"]>[4]): Promise<ExternalModelList> {
@@ -416,14 +424,15 @@ async function captureModelRpc(executable: string, env: NodeJS.ProcessEnv, limit
         })();
       };
       const failedList = (reason: string) => finishList({ state: "failed", reason });
+      const failedFor = (error: unknown, failure: string) => failedList(modelListFailureReason(error, failure));
       const sendList = (message: object) => {
         if (!child?.stdin?.writable) throw new Error("R-ORC-12: model-list stdin unavailable");
         child.stdin.write(`${JSON.stringify(message)}\n`, (error) => { if (error) failedList("model-list-write-failed"); });
       };
       try {
         child = spawnExternalChild(executable, args, env, deps, "pipe");
-        timer = setTimeout(() => failedList("timeout"), limit);
-        child.once("error", error => failedList((error as NodeJS.ErrnoException).code === "ENOENT" ? "not-installed" : "model-list-process-failed"));
+        timer = setTimeout(() => failedList(MODEL_LIST_REASON.timeout), limit);
+        child.once("error", error => failedList(executableNotFound(error) ? MODEL_LIST_REASON.notInstalled : "model-list-process-failed"));
         child.once("close", () => failedList("model-list-closed"));
         child.stdin?.on("error", () => failedList("model-list-write-failed"));
         child.stdout?.on("error", () => failedList("model-list-read-failed"));
@@ -434,7 +443,7 @@ async function captureModelRpc(executable: string, env: NodeJS.ProcessEnv, limit
           if (settled) return;
           buffer += chunk.toString();
           received += chunk.toString().length;
-          if (received > 1_000_000) { failedList("model-list-too-large"); return; }
+          if (received > EXTERNAL_MODEL_LIST_OUTPUT_MAX) { failedList(MODEL_LIST_REASON.tooLarge); return; }
           try {
             let newline: number;
             while (!settled && (newline = buffer.indexOf("\n")) >= 0) {
@@ -452,17 +461,17 @@ async function captureModelRpc(executable: string, env: NodeJS.ProcessEnv, limit
               } else {
                 const page = parse(response.result);
                 if (page.state === "failed") { finishList(page); return; }
-                for (const model of page.models) if (models.length < EXTERNAL_MODEL_LIST_MAX && !models.some((entry) => entry.id === model.id)) models.push(model);
+                for (const model of page.models) if (!modelListFull(models) && newListedModelId(models, model.id)) models.push(model);
                 pages++;
-                if (page.nextCursor !== null && pages < 5 && models.length < EXTERNAL_MODEL_LIST_MAX) {
+                if (page.nextCursor !== null && pages < 5 && !modelListFull(models)) {
                   sendList({ id: ++requestId, method, params: { cursor: page.nextCursor } });
-                } else finishList(models.length ? { state: "ok", models } : { state: "failed", reason: "empty-model-list" });
+                } else finishList(models.length ? { state: "ok", models } : { state: "failed", reason: MODEL_LIST_REASON.empty });
               }
             }
           } catch (error) { failedList(runFailureReason("invalid-model-list-response", error)); }
         });
         sendList({ id: 1, ...initialize });
-      } catch (error) { failedList((error as NodeJS.ErrnoException).code === "ENOENT" ? "not-installed" : runFailureReason("model-list-launch-failed", error)); }
+      } catch (error) { failedFor(error, "model-list-launch-failed"); }
     });
 }
 
@@ -620,7 +629,7 @@ async function controlFiles(cwd: string, configDir: string, tree: string | undef
     const listings = await controlAwait(() => Promise.all([
       controlGit(["ls-files", "-co", "-s", "--exclude-standard", "-z"], tree),
       controlGit(["ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--",
-        ...[...CONTROL_FILE_NAMES, ".claude/**"].map(name => (process.platform === "win32" ? ":(glob,icase)**/" : ":(glob)**/") + name)], tree),
+        ...[...CONTROL_FILE_NAMES, `${CLAUDE_DIR_NAME}/**`].map(name => (process.platform === "win32" ? ":(glob,icase)**/" : ":(glob)**/") + name)], tree),
     ]), budget);
     for (const [listing, listed] of listings.entries()) {
       if (listed === undefined) throw new Error("Control file work tree is unavailable.");
@@ -656,7 +665,7 @@ async function controlFiles(cwd: string, configDir: string, tree: string | undef
     walked.add(directory);
     if (++visited > CONTROL_WALK_CAP || !controlBudget(budget)) { incomplete = true; return; }
     const identity = await controlIdentity(directory, linkCache, budget);
-    if (identity.linked && (classify(directory) || controlKey(directory).endsWith("/.claude") || controlKey(directory).endsWith("\\.claude"))) files.add(directory);
+    if (identity.linked && classify(directory)) files.add(directory);
     if (identity.exists === false) return;
     if (classify(directory)) add(directory);
     if (!identity.directory) return;
@@ -680,20 +689,20 @@ async function controlFiles(cwd: string, configDir: string, tree: string | undef
   if (!tree) await walk(cwd);
   for (const directory of linkedDirectories) await walk(directory);
   for (const directory of directories) {
-    if (!controlBudget(budget, CONTROL_FILE_NAMES.length + 2)) break;
+    const settings = claudeSettingsFiles(directory);
+    if (!controlBudget(budget, CONTROL_FILE_NAMES.length + settings.length)) break;
     for (const name of CONTROL_FILE_NAMES) files.add(join(directory, name));
-    for (const name of ["settings.json", "settings.local.json"]) files.add(join(directory, ".claude", name));
-    await walk(join(directory, ".claude"));
+    for (const file of settings) files.add(file);
+    await walk(join(directory, CLAUDE_DIR_NAME));
   }
   files.add(join(configDir, "CLAUDE.md"));
   files.add(claudeUserSettingsFile(configDir));
-  await walk(join(configDir, "rules"));
-  await walk(join(configDir, "hooks"));
+  for (const name of Object.keys(CONFIG_CONTROL_DIRECTORIES)) await walk(join(configDir, name));
   if (controlBudget(budget)) {
     try {
-      for (const project of await controlAwait(() => readdir(join(configDir, "projects")), budget)) {
+      for (const project of await controlAwait(() => readdir(projectsDirectory(configDir)), budget)) {
         if (!controlBudget(budget)) break;
-        await walk(join(configDir, "projects", project, "memory"));
+        await walk(memoryDirectory(configDir, project));
       }
     } catch (error) {
       if (!isAbsentPathError(error)) incomplete = true;

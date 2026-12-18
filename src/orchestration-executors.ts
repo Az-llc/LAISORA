@@ -1,7 +1,9 @@
 import { redactAbsolutePaths } from "./path-redaction";
-import { configurationBound, configurationDefault } from "./configuration-defaults";
+import { configurationBound, configurationDefault, configurationSchema } from "./configuration-defaults";
 import { claudeModelParts, withoutExtendedContext } from "./model-display-name";
 import { isNonNegativeNumber } from "./number-guards";
+import { MODEL_LIST_REASON, PROBE_REASON } from "./probe-reasons";
+export { MODEL_LIST_REASON, PROBE_REASON } from "./probe-reasons";
 
 export const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 export const CLAUDE_ALIASES = ["haiku", "sonnet", "opus"] as const;
@@ -9,8 +11,8 @@ const claudeModelTakesEffort = (model: string): boolean => model !== "haiku";
 const claudeModelEfforts = (model: string): readonly string[] => claudeModelTakesEffort(model) ? CLAUDE_EFFORTS : [];
 export type OrchestrationEffort = typeof CLAUDE_EFFORTS[number];
 export function isOrchestrationEffort(value: unknown): value is OrchestrationEffort { return (CLAUDE_EFFORTS as readonly unknown[]).includes(value); }
-export const CODEX_EFFORTS = ["low", "medium", "high", "xhigh", "max", "ultra"] as const;
-export type CodexEffort = typeof CODEX_EFFORTS[number];
+const ROSTER_ROW_EFFORTS: readonly string[] = configurationSchema("orchestration.agents").items.properties.rows.items.properties.efforts.items.enum;
+export const CODEX_EFFORTS = ROSTER_ROW_EFFORTS;
 export interface ExternalModel {
   readonly id: string;
   readonly label: string;
@@ -54,11 +56,14 @@ export const AGY_EFFORTS = ["low", "medium", "high"] as const;
 export const AGY_DENIED_ACTIONS = ["write_file", "command", "unsandboxed", "mcp", "execute_url", "download_url", "read_url"] as const;
 export const AGY_TOOL_PERMISSION = "request-review";
 export const AGY_READ_ONLY_SETTINGS = JSON.stringify({ toolPermission: AGY_TOOL_PERMISSION, permissions: { deny: AGY_DENIED_ACTIONS.map((action) => `${action}(*)`) } });
-export function splitAgyModel(id: string): { model: string; effort: string } {
+export function splitEffortSuffix(id: string, efforts: readonly string[]): { model: string; effort?: string } {
   const at = id.lastIndexOf("-");
   const effort = id.slice(at + 1);
-  return at > 0 && (AGY_EFFORTS as readonly string[]).includes(effort)
-    ? { model: id.slice(0, at), effort } : { model: id, effort: "" };
+  return at > 0 && efforts.includes(effort) ? { model: id.slice(0, at), effort } : { model: id };
+}
+export function splitAgyModel(id: string): { model: string; effort: string } {
+  const { model, effort } = splitEffortSuffix(id, AGY_EFFORTS);
+  return { model, effort: effort ?? "" };
 }
 export function agyModelChoices(list?: ExternalModelsState): Array<{ model: string; efforts: string[] }> {
   if (list?.state !== "ok") return [];
@@ -127,7 +132,11 @@ function legacyEntries(value: unknown): Record<string, unknown>[] {
   return (Array.isArray(value) ? value : value ? [value] : []).filter((row) => row && typeof row === "object");
 }
 function legacyEfforts(value: unknown): string[] { return Array.isArray(value) ? value.filter((effort): effort is string => typeof effort === "string") : []; }
-export const PROBE_REASON = { timeout: "timeout", emptyOutput: "empty-output", exitPrefix: "exit:", spawnErrorPrefix: "spawn-error:" } as const;
+export const EXECUTOR_PROBE_TIMEOUT_MS = 10_000;
+export const EXTERNAL_MODEL_LIST_OUTPUT_MAX = 1_000_000;
+export function executorInstallPath(executor: ExecutorId, localAppData: string, file: string, joinPath: (...parts: string[]) => string): string {
+  return joinPath(localAppData, ...EXECUTORS[executor].localPath!, file);
+}
 async function detectVersion(probe: ExecutorProbe): Promise<ExternalDetection> {
   const result = await probe.capture(["--version"]);
   const reason = result.timeout ? PROBE_REASON.timeout : result.spawnCode ? `${PROBE_REASON.spawnErrorPrefix}${result.spawnCode}`
@@ -203,26 +212,34 @@ export function codexCommandSandboxState(item: CodexCommandItem | undefined): "s
   if (output.startsWith(CODEX_SANDBOX_EXEC_FAILED) && (output.includes(CODEX_SANDBOX_SETUP_ERROR) || output.includes(CODEX_SANDBOX_PROCESS_REJECTED))) return "sandbox-failed";
   return typeof item.exit_code === "number" ? "ran" : undefined;
 }
-export const CACHE_READ_KEYS: readonly string[] = ["cache_read_input_tokens", "cache_read_tokens", "cached_input_tokens"];
-export const USAGE_KEYS: readonly string[] = ["input_tokens", "output_tokens", "reasoning_output_tokens",
-  "cache_creation_input_tokens", "total_tokens", "thinking_tokens", ...CACHE_READ_KEYS];
+export const CACHE_READ_KEYS = ["cache_read_input_tokens", "cache_read_tokens", "cached_input_tokens"] as const;
+export const USAGE_KEYS = ["input_tokens", "output_tokens", "reasoning_output_tokens",
+  "cache_creation_input_tokens", "total_tokens", "thinking_tokens", ...CACHE_READ_KEYS] as const;
+export type UsageKey = typeof USAGE_KEYS[number];
+export function isUsageEntry([key, value]: readonly [string, unknown]): boolean {
+  return (USAGE_KEYS as readonly string[]).includes(key) && isNonNegativeNumber(value);
+}
 export function tokenUsage(raw: unknown): TokenUsage | undefined {
   if (!raw || typeof raw !== "object") return undefined;
-  const entries = Object.entries(raw).filter(([key, value]) =>
-    USAGE_KEYS.includes(key)
-    && isNonNegativeNumber(value));
+  const entries = Object.entries(raw).filter(isUsageEntry);
   return entries.length ? Object.freeze(Object.fromEntries(entries)) as TokenUsage : undefined;
+}
+export function newListedModelId(models: readonly ExternalModel[], id: unknown): id is string {
+  return typeof id === "string" && id !== "" && isExternalModel(id) && !models.some((model) => model.id === id);
+}
+export function modelListFull(models: readonly ExternalModel[]): boolean {
+  return models.length >= EXTERNAL_MODEL_LIST_MAX;
 }
 
 export function parseAgyModels(output: string): ExternalModelList {
   const models: ExternalModel[] = [];
   for (const line of output.split(/\r?\n/).filter((entry) => entry.includes("\t"))) {
     const id = line.split("\t")[0];
-    if (!id || !isExternalModel(id) || models.some((model) => model.id === id)) continue;
+    if (!newListedModelId(models, id)) continue;
     models.push({ id, label: id });
-    if (models.length === EXTERNAL_MODEL_LIST_MAX) break;
+    if (modelListFull(models)) break;
   }
-  return models.length ? { state: "ok", models } : { state: "failed", reason: "empty-model-list" };
+  return models.length ? { state: "ok", models } : { state: "failed", reason: MODEL_LIST_REASON.empty };
 }
 
 export function parseCodexModels(result: unknown): (ExternalModelList & { nextCursor?: string | null }) {
@@ -233,14 +250,14 @@ export function parseCodexModels(result: unknown): (ExternalModelList & { nextCu
   }
   const models: ExternalModel[] = [];
   for (const item of page.data) {
-    if (!item || !item.id || !isExternalModel(item.id) || models.some((model) => model.id === item.id)) continue;
+    if (!item || !newListedModelId(models, item.id)) continue;
     if (!Array.isArray(item.supportedReasoningEfforts) || !item.supportedReasoningEfforts.every((effort: unknown) =>
       effort && typeof effort === "object" && typeof (effort as Record<string, unknown>).reasoningEffort === "string")) {
       return { state: "failed", reason: "invalid-model-efforts" };
     }
     models.push({ id: item.id, label: typeof item.displayName === "string" ? item.displayName : item.id,
       efforts: CODEX_EFFORTS.filter((effort) => item.supportedReasoningEfforts.some((value: { reasoningEffort: string }) => value.reasoningEffort === effort)) });
-    if (models.length === EXTERNAL_MODEL_LIST_MAX) break;
+    if (modelListFull(models)) break;
   }
   return { state: "ok", models, nextCursor: page.nextCursor };
 }
@@ -281,7 +298,9 @@ export const EXECUTORS: Record<ExecutorId, ExecutorDefinition> = {
     }),
     listModels: async (probe) => {
       const result = await probe.capture(["models"]);
-      if (result.timeout || result.code !== 0 || result.reason || result.output.length > 1_000_000) return { state: "failed", reason: result.timeout ? "timeout" : result.spawnCode === "ENOENT" ? "not-installed" : "model-list-failed" };
+      if (result.timeout || result.code !== 0 || result.reason || result.output.length > EXTERNAL_MODEL_LIST_OUTPUT_MAX) {
+        return { state: "failed", reason: result.timeout ? MODEL_LIST_REASON.timeout : result.spawnCode === "ENOENT" ? MODEL_LIST_REASON.notInstalled : MODEL_LIST_REASON.failed };
+      }
       return parseAgyModels(result.output);
     },
   },
@@ -351,8 +370,6 @@ export function parseExternalTargetKey(target: string): ExternalTarget | undefin
   const match = /^([^/]+)\/([^@]+)@(.+)$/.exec(target.trim());
   if (!match || !isExternalExecutorId(match[2])) return undefined;
   const [, role, executor, variant] = match;
-  const efforts: readonly string[] = executor === "codex" ? CODEX_EFFORTS : AGY_EFFORTS;
-  const suffix = variant.slice(variant.lastIndexOf("-") + 1);
-  const effort = efforts.includes(suffix) ? suffix : undefined;
-  return { role, executor: executor as ExternalExecutorId, model: effort ? variant.slice(0, -effort.length - 1) : variant, ...(effort ? { effort } : {}) };
+  const { model, effort } = splitEffortSuffix(variant, EXECUTORS[executor as ExternalExecutorId].efforts);
+  return { role, executor: executor as ExternalExecutorId, model, ...(effort ? { effort } : {}) };
 }

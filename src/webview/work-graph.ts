@@ -3,9 +3,9 @@ import { ROW_H } from "./row-frame";
 import { loadingHistoryText } from "./l10n";
 import { foregroundExternalCalls, viewTimeProvisional, planConductorRunning, planMemberDelegationCount, planFrame, planLive, planMemberEnd, planMemberKey, planNow, planMainIntervals, planWaitSpans, timePartShown, type ShownTimePartKey, planRowIndexAt, planRowPeriod, planRowProvisional, droppedWorkBlockCount, planFoldedRowCount, planRowsBelow, unknownLauncherDetail, UNMEASURED_LABEL, type PlanFrameMembers, type PlanRowPeriod, type PlanSpan } from "../plan-steps";
 import { agentElapsedMs, displayedAncestorUsageGap, subagentDetailUnreadCount, workEndStatusWord, type SemanticModelPayload, type TimeBucketsCoverage, type WorkAgentNode, type WorkModelPayload } from "../protocol";
-import type { AgentSpanView, BackgroundTaskSpanView, ConductorModel, ExternalRunCallView, PlanBlockStepView, RequestBlockView, TimeBucket, TimeBucketInterval, TimeBucketView } from "../time-buckets";
+import type { AgentSpanView, BackgroundTaskSpanView, ConductorModel, ExternalRunCallView, PlanBlockStepView, RequestBlockView, TimeBucket, TimeBucketInterval, TimeBucketView, TimeFidelity } from "../time-buckets";
 import type { AgentInspector, InspectorAxis, InspectorTarget } from "./agent-inspector";
-import { approx, approxDuration, formatDuration, clock, dayClock } from "./format";
+import { approx, approxDuration, durationOrNotMeasured, formatDuration, clock, dayClock } from "./format";
 import { memberRunTimes, runElapsedMs, runSpans } from "../spans";
 import { TERM_NOTES, TIME_PART_TERMS, termSpan, type TermKey } from "./term";
 import { FOLD_MARK_ATTRIBUTES, FOLD_MARK_SLOT_PX, MARKS, foldGlyph } from "./marks";
@@ -376,6 +376,22 @@ function bucketWord(bucket: ShownTimePartKey & TimeBucket): string {
 
 function shownBucket(bucket: TimeBucket | null): bucket is ShownTimePartKey & TimeBucket {
   return bucket !== null && timePartShown(bucket);
+}
+
+function bucketVisible(bucket: TimeBucket | null, hidden: ReadonlySet<GraphCategory>): bucket is ShownTimePartKey & TimeBucket {
+  return shownBucket(bucket) && !hidden.has(bucketClass(bucket));
+}
+
+export function mainTailShown(bucket: TimeBucket | null, fidelity: TimeFidelity, hidden: ReadonlySet<GraphCategory>): bucket is ShownTimePartKey & TimeBucket {
+  return bucketVisible(bucket, hidden) && (bucket !== "generate" || fidelity === "record");
+}
+
+function outsideWindowNote(clip: string | undefined): string | undefined {
+  return clip !== undefined ? l10n.t("Continues outside the window") : undefined;
+}
+
+function visibleRangeText(range: { start: number; end: number }): string {
+  return l10n.t("Visible range {0} – {1}", dayClock(range.start), dayClock(range.end));
 }
 
 function segTitle(word: string, start: number, end: number | null, extra?: string): string {
@@ -965,7 +981,7 @@ export class WorkGraph {
         item.setAttribute("aria-description", term.title);
         item.title = `${term.title}\n${item.title}`;
       }
-      item.append(sw, term, span("wg-value", totals[cls] === null ? l10n.t("Not measured") : approx(formatDuration(totals[cls]), viewTimeProvisional(view))));
+      item.append(sw, term, span("wg-value", durationOrNotMeasured(totals[cls], viewTimeProvisional(view))));
       this.legendEl.appendChild(item);
     }
     if (this.hiddenCategories.size > 0) {
@@ -1020,12 +1036,12 @@ export class WorkGraph {
     this.miniScale = buildScale(start, end, waits, W, 0, false);
     const px = this.miniScale.x;
     for (const i of planMainIntervals(view)) {
-      if (!shownBucket(i.bucket) || this.hiddenCategories.has(bucketClass(i.bucket))) continue;
+      if (!bucketVisible(i.bucket, this.hiddenCategories)) continue;
       const thin = i.bucket === "delegation";
       mini.appendChild(svgEl("rect", { x: px(i.start), y: thin ? 8 : 4, width: Math.max(0.8, px(i.end) - px(i.start)), height: thin ? 8 : 16, class: `wg-seg wg-seg-${bucketClass(i.bucket)}` }));
     }
     if (end > lastAt) {
-      if (shownBucket(tail.main) && !this.hiddenCategories.has(bucketClass(tail.main))) {
+      if (mainTailShown(tail.main, view.fidelity, this.hiddenCategories)) {
         const thin = tail.main === "delegation";
         const ext = svgEl("rect", {
           x: px(lastAt),
@@ -1074,7 +1090,7 @@ export class WorkGraph {
         class: "wg-mini-win",
         "data-part": "window",
       });
-      titled(winRect, `${l10n.t("Visible range {0} – {1}", dayClock(range.start), dayClock(range.end))}\n${ZOOM_ARIA_LABEL}`);
+      titled(winRect, `${visibleRangeText(range)}\n${ZOOM_ARIA_LABEL}`);
       mini.appendChild(winRect);
 
       mini.classList.add("can-drag");
@@ -1151,7 +1167,7 @@ export class WorkGraph {
       backgroundOnly: readonly (readonly [number, number])[], tailFrom = view.lastAt as number): void => {
       const [from, to] = host;
       for (const i of source) {
-        if (!shownBucket(i.bucket) || this.hiddenCategories.has(bucketClass(i.bucket))) continue;
+        if (!bucketVisible(i.bucket, this.hiddenCategories)) continue;
         const hostS = Math.max(i.start, from);
         const hostE = Math.min(i.end, to);
         const s = Math.max(hostS, range.start);
@@ -1161,9 +1177,7 @@ export class WorkGraph {
         const seg = svgEl("rect", { x: scale.x(s), y: cy - half, width: Math.max(1.2, scale.x(e) - scale.x(s)), height: half * 2, class: `wg-seg wg-seg-${bucketClass(i.bucket)}` });
         seg.dataset.bucket = i.bucket;
         const word = bucketWord(i.bucket);
-        const clipSeg = this.clipped(hostS, hostE, range);
-        if (clipSeg !== undefined) seg.dataset.clipped = clipSeg;
-        titled(seg, approx(segTitle(word, s, e, clipSeg !== undefined ? l10n.t("Continues outside the window") : undefined), provisional));
+        titled(seg, approx(segTitle(word, s, e, this.clipNote(seg, hostS, hostE, range)), provisional));
         g.appendChild(seg);
       }
       if (view.fidelity === "record" && !this.hiddenCategories.has("bgonly")) for (const [bs, be] of backgroundOnly) {
@@ -1176,27 +1190,23 @@ export class WorkGraph {
         titled(seg, approx(segTitle(l10n.t("Background only"), s, e), provisional));
         g.appendChild(seg);
       }
-      if (running && shownBucket(tail.main) && !this.hiddenCategories.has(bucketClass(tail.main)) && planLive(view) && end > tailFrom && tailFrom < range.end) {
-        if (tail.main !== "generate" || view.fidelity === "record") {
-          const lastAtVal = tailFrom;
-          const extX0 = scale.x(Math.max(lastAtVal, range.start));
-          const extX1 = scale.x(Math.min(end, range.end));
-          const half = this.segHalf(tail.main);
-          const ext = svgEl("rect", {
-            x: extX0,
-            y: cy - half,
-            width: Math.max(1.2, extX1 - extX0),
-            height: half * 2,
-            class: `wg-seg wg-seg-${bucketClass(tail.main)} open`,
-          });
-          ext.dataset.bucket = tail.main;
-          ext.dataset.tail = "main";
-          const clipExt = this.clipped(lastAtVal, end, range);
-          if (clipExt !== undefined) ext.dataset.clipped = clipExt;
-          const word = bucketWord(tail.main);
-          titled(ext, segTitle(word, lastAtVal, null, clipExt !== undefined ? l10n.t("Continues outside the window") : undefined));
-          g.appendChild(ext);
-        }
+      if (running && mainTailShown(tail.main, view.fidelity, this.hiddenCategories) && planLive(view) && end > tailFrom && tailFrom < range.end) {
+        const lastAtVal = tailFrom;
+        const extX0 = scale.x(Math.max(lastAtVal, range.start));
+        const extX1 = scale.x(Math.min(end, range.end));
+        const half = this.segHalf(tail.main);
+        const ext = svgEl("rect", {
+          x: extX0,
+          y: cy - half,
+          width: Math.max(1.2, extX1 - extX0),
+          height: half * 2,
+          class: `wg-seg wg-seg-${bucketClass(tail.main)} open`,
+        });
+        ext.dataset.bucket = tail.main;
+        ext.dataset.tail = "main";
+        const word = bucketWord(tail.main);
+        titled(ext, segTitle(word, lastAtVal, null, this.clipNote(ext, lastAtVal, end, range)));
+        g.appendChild(ext);
       }
     };
     const toggles: GraphToggle[] = [];
@@ -1328,9 +1338,7 @@ export class WorkGraph {
             const x1 = scale.x(Math.min(run.end, range.end));
             const bar = svgEl("rect", { x: x0, y: cy - (this.narrow ? 3 : 4), width: Math.max(2, x1 - x0), height: this.narrow ? 6 : 8, class: `wg-seg wg-seg-sub${a.open && last ? " open" : ""}` });
             bar.dataset.bucket = "sub";
-            const clipA = this.clipped(run.start, run.end, range);
-            if (clipA !== undefined) bar.dataset.clipped = clipA;
-            titled(bar, segTitle(l10n.t("Subagent"), run.start, row.period?.running && last ? null : run.end, clipA !== undefined ? l10n.t("Continues outside the window") : undefined));
+            titled(bar, segTitle(l10n.t("Subagent"), run.start, row.period?.running && last ? null : run.end, this.clipNote(bar, run.start, run.end, range)));
             g.appendChild(bar);
           });
         }
@@ -1353,9 +1361,7 @@ export class WorkGraph {
           const bar = svgEl("rect", { x: x0, y: cy - (this.narrow ? 3 : 4), width: Math.max(2, x1 - x0), height: this.narrow ? 6 : 8,
             class: delegation ? `wg-seg wg-seg-sub${bg.open ? " open" : ""}` : "wg-seg wg-seg-bgtask" });
           bar.dataset.bucket = delegation ? "sub" : "span";
-          const clipBg = this.clipped(bg.start, bgEnd, range);
-          if (clipBg !== undefined) bar.dataset.clipped = clipBg;
-          titled(bar, segTitle(word, bg.start, row.period?.running ? null : bgEnd, clipBg !== undefined ? l10n.t("Continues outside the window") : undefined));
+          titled(bar, segTitle(word, bg.start, row.period?.running ? null : bgEnd, this.clipNote(bar, bg.start, bgEnd, range)));
           g.appendChild(bar);
         }
         if (row.period?.running) g.classList.add("running");
@@ -1720,13 +1726,19 @@ export class WorkGraph {
     return s && e ? "both" : s ? "start" : e ? "end" : undefined;
   }
 
+  private clipNote(el: SVGElement, hostStart: number, hostEnd: number, range: ResolvedRange): string | undefined {
+    const clip = this.clipped(hostStart, hostEnd, range);
+    if (clip !== undefined) el.dataset.clipped = clip;
+    return outsideWindowNote(clip);
+  }
+
   private renderZoomBar(view: TimeBucketView, range: ResolvedRange): void {
     let rangeText: string;
     if (this.zoom.kind === "all" || range.band === undefined) {
       rangeText = l10n.t("Visible range {0} – {1} (whole)", dayClock(range.start), dayClock(range.end));
     } else {
       const b = range.band;
-      rangeText = `${l10n.t("Visible range {0} – {1}", dayClock(range.start), dayClock(range.end))}${b.running ? ` · ${workEndStatusWord("running")}` : ""} · ${l10n.t("{0} rows that fit on screen", b.j - b.i)}`;
+      rangeText = `${visibleRangeText(range)}${b.running ? ` · ${workEndStatusWord("running")}` : ""} · ${l10n.t("{0} rows that fit on screen", b.j - b.i)}`;
     }
     this.zoomRangeEl.textContent = rangeText;
     this.zoomAllEl.setAttribute("aria-pressed", this.zoom.kind === "all" ? "true" : "false");

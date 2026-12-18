@@ -1,12 +1,13 @@
 import { extractArtifactAccesses, projectArtifactAccess, PROGRESS_WIRE_TOOL_NAME } from "./artifact-access";
 import type { EffectCoverage, HostArtifactAccess, ProjectedArtifactAccess } from "./artifact-access";
 import { redactAbsolutePaths } from "./path-redaction";
-import type { DelegationInfo, ProgressEmission, ProgressState, TaskNotificationInfo } from "./protocol";
+import type { DelegationInfo, FileEdit, NormalizedEventBody, ProgressEmission, ProgressState, TaskNotificationInfo } from "./protocol";
 import { observedTaskIntent } from "./work-model";
 import type { TaskIntent } from "./work-model";
-import { taskNotificationDisplayFields } from "./transcript-display";
+import { taskNotificationDisplayFields, toolResultPreview } from "./transcript-display";
 import { isExternalRunTool } from "./orchestration-executors";
 import { DELEGATION_TOOL_NAMES, isDelegationTool } from "./claude-tool-names";
+import { TASK_NOTIFICATION_OPEN } from "./task-notification-origin";
 
 export interface Stage0ToolFields {
   delegation?: DelegationInfo;
@@ -177,7 +178,43 @@ export function extractResumeSignals(
   return undefined;
 }
 
-const TASK_NOTIFICATION_OPEN = "<task-notification>";
+export function toolResultText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content
+    .filter((c: unknown) => typeof c === "object" && c !== null && (c as { type?: unknown }).type === "text")
+    .map((c: { text?: unknown }) => String(c.text ?? ""))
+    .join("\n");
+}
+
+export function noteObservedResumeSignals(
+  signals: ResumeSignals | undefined,
+  asyncAgentIds: Set<string>,
+  backgroundTaskIds: Set<string>
+): void {
+  if (signals?.asyncLaunchedAgentId) asyncAgentIds.add(signals.asyncLaunchedAgentId);
+  if (signals?.resumedAgentId) asyncAgentIds.add(signals.resumedAgentId);
+  if (signals?.backgroundTaskId) backgroundTaskIds.add(signals.backgroundTaskId);
+}
+
+export function toolCallFinishedBody(
+  turnId: string,
+  toolUseId: string,
+  toolResult: { is_error?: unknown; content?: unknown },
+  resumeSignals: ResumeSignals | undefined,
+  fileEdit: FileEdit | undefined
+): Extract<NormalizedEventBody, { kind: "tool_call_finished" }> {
+  return {
+    kind: "tool_call_finished",
+    turnId,
+    toolUseId,
+    isError: toolResult.is_error === true,
+    resultPreview: toolResultPreview(toolResult.content),
+    ...(resumeSignals ?? {}),
+    ...(fileEdit ? { fileEdit } : {}),
+  };
+}
+
 const TASK_NOTIFICATION_PREAMBLE_MARKER = "[SYSTEM NOTIFICATION - NOT USER INPUT]";
 
 export function parseTaskNotification(

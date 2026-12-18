@@ -62,6 +62,14 @@ interface Registration {
 
 const store = createScopedCursors<Registration, number>(CONVERSATION_CURSOR_MAX, () => new ConversationHistoryError("history-unavailable"));
 
+export function conversationHistoryRegisteredLogLine(
+  title: string,
+  read: { messages: readonly unknown[]; malformedLineCount: number; droppedWithoutUuidCount: number }
+): string {
+  return `[${title}] 会話履歴を登録: ${read.messages.length}件 ` +
+    `malformed=${read.malformedLineCount} uuid欠落=${read.droppedWithoutUuidCount}`;
+}
+
 export function registerConversationHistory(
   scopeKey: string,
   messages: readonly ConversationMessage[],

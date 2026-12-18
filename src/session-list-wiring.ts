@@ -50,7 +50,7 @@ import { openResumedSession, readRecordedSessionCwd } from "./resume-hydration";
 import { normalizeTitleValue } from "./session-display-title";
 import { sessionRecordId } from "./session-record";
 import type { SessionCandidate } from "./session-list";
-import { SESSION_RESOLVE_BATCH, candidatePathIndex, displayTitleFromSummary, rankSessionCandidates, streamSessionRows } from "./session-list";
+import { SESSION_RESOLVE_BATCH, candidatePathIndex, displayTitleFromSummary, isSessionScanDegraded, rankSessionCandidates, streamSessionRows } from "./session-list";
 import { reorderSessionTabs, type SessionStore } from "./store-surfaces";
 import { postTodoSnapshot } from "./todo-surface";
 import { judgeTranscriptWriteLock, transcriptWriteLockedAt } from "./transcript-write-lock";
@@ -274,6 +274,10 @@ function noticeInFirstTab(message: string): void {
   first?.pushEvent({ kind: "error", message, fatal: false });
 }
 
+export function tabRestoreFailedNotice(label: string, sessionId: string): string {
+  return l10n.t("Could not restore the tab \"{0}\" (session {1}).", label, sessionId);
+}
+
 export function unfinishedHandoffTabNotice(label: string, state: HandoffForkState | undefined): string {
   switch (state) {
     case "handing_off":
@@ -317,7 +321,7 @@ function reopenHeldForkTab(held: HeldForkTab<PersistedOpenTab>, filePath: string
   const st = store;
   if (!st) return;
   const label = tab.title ?? tab.sessionId;
-  const failed = (): void => dropHeldForkTab(tab, l10n.t("Could not restore the tab \"{0}\" (session {1}).", label, tab.sessionId));
+  const failed = (): void => dropHeldForkTab(tab, tabRestoreFailedNotice(label, tab.sessionId));
   reopeningForkTabs.add(tab.sessionId);
   void openResumedSession(st, { sessionId: tab.sessionId, filePath, activate: false, knownCwd: tab.cwd, restoreEntry: tab })
     .then((opened) => {
@@ -609,14 +613,7 @@ async function listPastSessions(
     resolveFailed: 0,
     unresolvedCandidates: 0,
   };
-  const degraded = (): SessionScanDegradation | undefined =>
-    degradation.rootFailed ||
-    degradation.unreadableProjects > 0 ||
-    degradation.statFailed > 0 ||
-    degradation.resolveFailed > 0 ||
-    degradation.unresolvedCandidates > 0
-      ? { ...degradation }
-      : undefined;
+  const degraded = (): SessionScanDegradation | undefined => isSessionScanDegraded(degradation) ? { ...degradation } : undefined;
   try {
     if (continuation) {
       entries.push(...continuation.candidates);
@@ -814,8 +811,7 @@ export async function flushChosenTitle(s: Session): Promise<void> {
 }
 
 function applyCustomTitle(st: SessionStore, s: Session, sessionId: string, title: string): void {
-  s.title = displayTitleFromSummary(title, sessionId);
-  s.autoTitled = true;
+  s.adoptAutoTitle(title, sessionId);
   s.unpersistedChosenTitle = null;
   st.post({ type: "tabRenamed", tabId: s.tabId, title: s.title });
 }

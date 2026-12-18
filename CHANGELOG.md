@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.23.0
+
+- **Reply format.** A new page in the LAISORA settings lays Claude's replies out for easier reading,
+  with a live preview. Choose one of four looks or Off, line the numbers up in a column, fold the
+  parts from the evidence down, and set the line spacing. The text size follows VS Code's chat font
+  size unless you choose another. The look, the column and the folding apply to replies written in
+  LAISORA's reply shape. The reply text and what is copied do not change.
+- **Reply shape is now a switch**, at the top of the same page, and no longer beta. When LAISORA
+  updates, it also updates the installed reply shape, unless you have edited the file.
+- **Reply figures** are no longer beta. They are still turned off by default.
+- Hover over the context chip to see what is taking up the context window, by category.
+- Internal cleanup: more rules that were written in several places now live in one shared function.
+- Updated the Claude Agent SDK to 0.3.352 (Claude Code 2.1.352).
+
 ## 1.22.1
 
 - **Enlarge a pasted image before sending.** Click (or press Enter on) an image thumbnail in the

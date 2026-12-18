@@ -114,7 +114,6 @@ export interface ConfiguredEffortSnapshot {
   environmentSpecified: boolean;
   environmentEffort?: ConfiguredEffort;
   globalEffort?: ConfiguredEffort;
-  hasModelSettings: boolean;
   modelEfforts: Record<string, ConfiguredEffort>;
   resolvedModel?: string;
 }
@@ -125,20 +124,27 @@ function configuredEffort(value: unknown): ConfiguredEffort | undefined {
   return isOrchestrationEffort(value) ? value : undefined;
 }
 
+function settingsEffort(
+  snapshot: ConfiguredEffortSnapshot,
+  model: string | null | undefined,
+  models: readonly Pick<ModelInfo, "id" | "resolvedModel">[]
+): { decided: boolean; effort?: ConfiguredEffort } {
+  if (snapshot.environmentSpecified) return { decided: true, effort: snapshot.environmentEffort };
+  if (Object.keys(snapshot.modelEfforts).length > 0) {
+    const keys = canonicalSettingsKeys(snapshot, model, models);
+    if (keys.size !== 1) return { decided: true };
+    const rowEffort = snapshot.modelEfforts[[...keys][0]];
+    if (rowEffort !== undefined) return { decided: true, effort: rowEffort };
+  }
+  return { decided: snapshot.globalEffort !== undefined, effort: snapshot.globalEffort };
+}
+
 export function configuredEffortFromSnapshot(
   snapshot: ConfiguredEffortSnapshot,
   model: string | null | undefined,
   models: readonly Pick<ModelInfo, "id" | "resolvedModel">[]
 ): ConfiguredEffort | undefined {
-  if (snapshot.environmentSpecified) return snapshot.environmentEffort;
-
-  const canonicalModels = canonicalSettingsKeys(snapshot, model, models);
-  if (snapshot.hasModelSettings && canonicalModels.size !== 1) return undefined;
-  if (canonicalModels.size === 1) {
-    const rowEffort = snapshot.modelEfforts[[...canonicalModels][0]];
-    if (rowEffort !== undefined) return rowEffort;
-  }
-  return snapshot.globalEffort;
+  return settingsEffort(snapshot, model, models).effort;
 }
 
 function canonicalSettingsKeys(
@@ -157,10 +163,7 @@ export function defaultEffortFromSnapshot(
   applied: ConfiguredEffort | null | undefined
 ): ConfiguredEffort | undefined {
   if (snapshot === undefined || applied === null || applied === undefined) return undefined;
-  if (snapshot.environmentSpecified || snapshot.globalEffort !== undefined) return undefined;
-  if (Object.keys(snapshot.modelEfforts).length === 0) return applied;
-  const keys = canonicalSettingsKeys(snapshot, model, models);
-  return keys.size === 1 && snapshot.modelEfforts[[...keys][0]] === undefined ? applied : undefined;
+  return settingsEffort(snapshot, model, models).decided ? undefined : applied;
 }
 
 export function effortDisplayFromSnapshot(
@@ -223,9 +226,8 @@ export function configuredEffortSnapshotOf(effective: ResolvedClaudeSettings): C
     ? configuredEffort((env as Record<string, unknown>).CLAUDE_CODE_EFFORT_LEVEL)
     : undefined;
   const rawModelSettings = effective.modelSettings;
-  const hasModelSettings = isObjectRecord(rawModelSettings) && Object.keys(rawModelSettings).length > 0;
   const modelEfforts: Record<string, ConfiguredEffort> = {};
-  if (hasModelSettings) {
+  if (isObjectRecord(rawModelSettings)) {
     for (const [model, rawRow] of Object.entries(rawModelSettings)) {
       if (!isObjectRecord(rawRow)) continue;
       const effort = configuredEffort(rawRow.effortLevel);
@@ -241,7 +243,6 @@ export function configuredEffortSnapshotOf(effective: ResolvedClaudeSettings): C
     environmentSpecified,
     ...(environmentEffort === undefined ? {} : { environmentEffort }),
     ...(globalEffort === undefined ? {} : { globalEffort }),
-    hasModelSettings,
     modelEfforts,
     ...(resolvedModel === undefined ? {} : { resolvedModel }),
   };

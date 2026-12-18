@@ -1,14 +1,15 @@
 import * as l10n from "@vscode/l10n";
 import { accountErrorText, isAccountErrorReason } from "./account-error";
 import type { ExternalDetection, ExternalModelsState } from "./orchestration-executors";
+import { MODEL_LIST_REASON } from "./probe-reasons";
 import type { ModelInfo } from "./protocol";
 
 export function modelListStatusText(list: ExternalModelsState, detection: ExternalDetection): string {
-  const reason = detection.state === "notInstalled" ? "not-installed"
-    : list.state === "failed" ? list.reason : list.state === "ok" && list.refresh === "failed" ? list.refreshReason ?? "model-list-failed" : undefined;
+  const reason = detection.state === "notInstalled" ? MODEL_LIST_REASON.notInstalled
+    : list.state === "failed" ? list.reason : list.state === "ok" && list.refresh === "failed" ? list.refreshReason ?? MODEL_LIST_REASON.failed : undefined;
   if (!reason) return "";
   const text = isAccountErrorReason(reason) ? accountErrorText(reason, "recheck", undefined)
-    : reason === "not-installed" ? l10n.t("The CLI could not be found. Install it or check its path, then recheck.")
+    : reason === MODEL_LIST_REASON.notInstalled ? l10n.t("The CLI could not be found. Install it or check its path, then recheck.")
     : l10n.t("Could not fetch the latest model list");
   if (list.state !== "ok" || !list.fetchedAt) return text;
   const remembered = l10n.t("Could not fetch the latest list (showing the list from {0})", new Date(list.fetchedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false }));

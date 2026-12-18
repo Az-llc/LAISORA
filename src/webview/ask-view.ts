@@ -1,6 +1,7 @@
 import * as l10n from "@vscode/l10n";
 import { askAnswerLine, askOptionLetter, askOtherChoice, askQualityIssues, type AskBlock, type AskOption } from "../ask-parser";
 import { bindUserLabel } from "./user-label";
+import { youKindLabel } from "./you-list";
 import { isRejectedAsk } from "../markdown-ast";
 import { buttonElement, element as part, setDisclosure } from "./element";
 
@@ -9,7 +10,7 @@ export function askHeading(kind: "decide" | "check", title: string, counter: str
   rail.setAttribute("aria-hidden", "true");
   const row = part("div", "ask-heading");
   const label = part("span", "ask-label");
-  label.append(bindUserLabel(part("span", "ask-label-name")), part("span", "ask-label-kind", ` · ${kind === "decide" ? l10n.t("Decision") : l10n.t("Machine check")}`));
+  label.append(bindUserLabel(part("span", "ask-label-name")), part("span", "ask-label-kind", ` · ${youKindLabel({ kind })}`));
   row.append(label);
   if (header) row.append(part("span", "ask-topic", header));
   row.append(part("span", "ask-counter", counter));

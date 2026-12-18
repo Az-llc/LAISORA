@@ -286,6 +286,8 @@ function flushRequests(): void {
 const CARD_SIGN: Record<TodoCardMark, string> = { "-": "−", "+": "＋", "~": "～" };
 const CARD_TONE: Record<TodoCardMark, SummaryTone> = { "-": "removed", "+": "added", "~": "muted" };
 
+const showsLiveItem = (row: TodoCardRow<TodoChangeView>): row is TodoCardRow<TodoChangeView> & { readonly itemId: string } => row.itemId !== undefined && row.mark !== "-";
+
 function groupOrderOf(items: readonly TodoListItem[], numberOf: (id: string) => string): string[] {
   const roots = items.filter(item => item.parentId === null && item.group !== undefined).sort((a, b) => Number(numberOf(a.id)) - Number(numberOf(b.id)));
   return [...new Set(roots.map(item => item.group!))];
@@ -304,7 +306,7 @@ function renderCard(card: HTMLElement): void {
   const items = links.items();
   const numberOf = (id: string) => links.numberOf(id);
   const rows = todoCardTree(changes, items, groupOrderOf(items, numberOf), id => numberOf(id) || undefined);
-  if (rows.some(row => row.itemId !== undefined && row.mark !== "-" && (todoItemOf(row.itemId) === undefined || !numberOf(row.itemId)))) unresolvedRows.add(card);
+  if (rows.some(row => showsLiveItem(row) && (todoItemOf(row.itemId) === undefined || !numberOf(row.itemId)))) unresolvedRows.add(card);
   else unresolvedRows.delete(card);
   const tidied = calls.some(call => call.tidy && (call.state === "written" || call.state === "unrecorded"));
   const stat = summaryStat((["-", "+", "~"] as const).flatMap(mark => {
@@ -373,7 +375,7 @@ function rowEl(row: TodoCardRow<TodoChangeView>): HTMLElement {
   node.append(line);
   line.classList.toggle("undone", allReverted(row.changes));
   line.append(el("span", "todo-card-num", row.number));
-  const live = row.itemId !== undefined && row.mark !== "-" ? todoItemOf(row.itemId) : undefined;
+  const live = showsLiveItem(row) ? todoItemOf(row.itemId) : undefined;
   const label = row.itemId === undefined ? todoGroupLabel(row.group) : row.title;
   if (live) {
     const open = todoButton("todo-link todo-card-title edit-summary-name", label, () => links.reveal(live.id), l10n.t("Show this item in the conversation's ToDo drawer"));

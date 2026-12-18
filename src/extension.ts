@@ -1,9 +1,11 @@
 import { EXTERNAL_TIMEOUT_SETTING_KEY } from "./orchestration-executors";
 import * as l10n from "@vscode/l10n";
 import * as vscode from "vscode";
-import { webviewPageAssets } from "./webview-document";
+import { CHAT_STYLESHEET, htmlAttribute, webviewDocumentHtml, webviewPageAssets } from "./webview-document";
+import { LAISORA_COMMANDS } from "./configuration-defaults";
 import { uiLanguage } from "./ui-language";
 import { scheduleCliUpdates } from "./claude-cli-update";
+import { refreshReplyShape } from "./reply-shape-host";
 import { setHostTelemetrySource } from "./claude-env";
 import { CLI_AUTO_UPDATE_SETTINGS } from "./cli-update-policy";
 export { handleAnalysisMessage } from "./analysis-messages";
@@ -53,11 +55,13 @@ import {
   restoreTabsOnStartupEnabled,
   settleHeldForkTabsAfterSweep,
   sweepHandoffForksAtStartup,
+  tabRestoreFailedNotice,
   unfinishedHandoffTabNotice,
   writeHeldChosenTitle,
   type PersistedOpenTab,
 } from "./session-list-wiring";
-import { FILE_LINK_SETTING_KEYS, openWelcome, REPLY_FIGURES_SETTING, userSettingsMessage, welcomeSettingChanged } from "./gateway-host-actions";
+import { ASK_QUALITY_CHECK_SETTING, FILE_LINK_SETTING_KEYS, openWelcome, REPLY_FIGURES_SETTING, userSettingsMessage, welcomeSettingChanged } from "./gateway-host-actions";
+import { REPLY_FORMAT_SECTION, VSCODE_CHAT_FONT_SIZE_SETTING } from "./reply-format-settings";
 export { settingsStateMessage, setExternalDetectorForTest } from "./gateway-host-actions";
 import { openSettingsPanel, postSettingsState } from "./settings-panel";
 import { postOrchestrationView } from "./conversation-lifecycle";
@@ -77,6 +81,10 @@ export { modelRowsForSession } from "./gateway-models";
 
 function affectsProductConfiguration(e: vscode.ConfigurationChangeEvent, key: string): boolean {
   return e.affectsConfiguration(`laisora.${key}`);
+}
+
+function affectsReplyFormat(e: vscode.ConfigurationChangeEvent): boolean {
+  return affectsProductConfiguration(e, REPLY_FORMAT_SECTION) || e.affectsConfiguration(VSCODE_CHAT_FONT_SIZE_SETTING);
 }
 
 const restoringStores = new WeakSet<SessionStore>();
@@ -155,7 +163,7 @@ async function restorePersistedTabs(st: SessionStore, entries: PersistedOpenTab[
       if (opened.handoffFork !== undefined) {
         if (!isHandoffForkHidden(opened.handoffFork)) notices.push(unfinishedHandoffTabNotice(item.label, opened.handoffFork));
       } else if (opened.session === undefined) {
-        notices.push(l10n.t("Could not restore the tab \"{0}\" (session {1}).", item.label, item.sessionId));
+        notices.push(tabRestoreFailedNotice(item.label, item.sessionId));
       } else {
         restored++;
       }
@@ -228,19 +236,20 @@ function activateReady(context: vscode.ExtensionContext): void {
   void sweepHandoffForksAtStartup();
   setHostTelemetrySource(() => vscode.env.isTelemetryEnabled);
   scheduleCliUpdates(context);
+  void refreshReplyShape();
   syncTodoSurface();
   const readOnlyFiles = registerReadOnlyFileProvider();
   if (readOnlyFiles) context.subscriptions.push(readOnlyFiles);
   const editDiffs = registerEditDiffProvider();
   if (editDiffs) context.subscriptions.push(editDiffs);
   context.subscriptions.push(
-    vscode.commands.registerCommand("laisora.open", () => openPanel(context)),
-    vscode.commands.registerCommand("laisora.openSettings", (target?: unknown) => {
+    vscode.commands.registerCommand(LAISORA_COMMANDS.open, () => openPanel(context)),
+    vscode.commands.registerCommand(LAISORA_COMMANDS.openSettings, (target?: unknown) => {
       store?.noteSettingsOpened();
       openSettingsPanel(context, undefined, isSettingsRevealTarget(target) ? target : undefined);
     }),
-    vscode.commands.registerCommand("laisora.pasteText", () => pasteClipboardTextIntoComposer(store)),
-    vscode.commands.registerCommand("laisora.todoToggleDrawer", () => toggleTodoDrawer())
+    vscode.commands.registerCommand(LAISORA_COMMANDS.pasteText, () => pasteClipboardTextIntoComposer(store)),
+    vscode.commands.registerCommand(LAISORA_COMMANDS.todoToggleDrawer, () => toggleTodoDrawer())
   );
   const displayConfigSub = vscode.workspace.onDidChangeConfiguration?.((e) => {
     if (affectsProductConfiguration(e, TODO_ENABLED_SETTING)) syncTodoSurface();
@@ -259,7 +268,7 @@ function activateReady(context: vscode.ExtensionContext): void {
       store?.post(userSettingsMessage());
       postSettingsState();
     }
-    if (affectsProductConfiguration(e, "composer.sendKey") || affectsProductConfiguration(e, "appearance") || affectsProductConfiguration(e, "claude.askQualityCheck") || affectsProductConfiguration(e, EDIT_SUMMARY_SETTING) || affectsProductConfiguration(e, REPLY_FIGURES_SETTING) || affectsProductConfiguration(e, REMOTE_CONTROL_CARD_SETTING) || affectsProductConfiguration(e, IMPROVEMENT_MENU_SETTING) || welcomeSettingChanged((key) => affectsProductConfiguration(e, key))) store?.post(userSettingsMessage());
+    if (affectsProductConfiguration(e, "composer.sendKey") || affectsProductConfiguration(e, "appearance") || affectsProductConfiguration(e, ASK_QUALITY_CHECK_SETTING) || affectsProductConfiguration(e, EDIT_SUMMARY_SETTING) || affectsProductConfiguration(e, REPLY_FIGURES_SETTING) || affectsReplyFormat(e) || affectsProductConfiguration(e, REMOTE_CONTROL_CARD_SETTING) || affectsProductConfiguration(e, IMPROVEMENT_MENU_SETTING) || welcomeSettingChanged((key) => affectsProductConfiguration(e, key))) store?.post(userSettingsMessage());
     if (
       affectsProductConfiguration(e, "appearance") ||
       affectsProductConfiguration(e, "composer.sendKey") ||
@@ -269,6 +278,7 @@ function activateReady(context: vscode.ExtensionContext): void {
       affectsProductConfiguration(e, TODO_ENABLED_SETTING) ||
       affectsProductConfiguration(e, EDIT_SUMMARY_SETTING) ||
       affectsProductConfiguration(e, REPLY_FIGURES_SETTING) ||
+      affectsReplyFormat(e) ||
       affectsProductConfiguration(e, REMOTE_CONTROL_CARD_SETTING) || affectsProductConfiguration(e, IMPROVEMENT_MENU_SETTING) ||
       welcomeSettingChanged((key) => affectsProductConfiguration(e, key)) ||
       affectsProductConfiguration(e, GUARD_ENABLED_SETTING) ||
@@ -422,8 +432,8 @@ function buildHtml(context: vscode.ExtensionContext, webview: vscode.Webview): s
   const stage = workStageWebview(workStagePresent(), WORK_STAGE_PACKET,
     (relativePath) => String(webview.asWebviewUri(vscode.Uri.joinPath(context.extensionUri, ...relativePath.split("/")))), webview.cspSource);
   const imgSrc = ["data:", ...stage.imgSrcExtra].join(" ");
-  const appAttributes = Object.entries(stage.dataAttributes).map(([name, value]) => ` ${name}="${value.replace(/&/g, "&amp;").replace(/"/g, "&quot;")}"`).join("");
-  const { nonce, scriptUri, cssUri } = webviewPageAssets(context, webview, "webview.js", "main.css");
+  const appAttributes = Object.entries(stage.dataAttributes).map(([name, value]) => htmlAttribute(name, value)).join("");
+  const { nonce, scriptUri, cssUri } = webviewPageAssets(context, webview, "webview.js", CHAT_STYLESHEET);
   const bootstrapScript = `
 (() => {
   const state = {
@@ -499,22 +509,9 @@ function buildHtml(context: vscode.ExtensionContext, webview: vscode.Webview): s
     fail("Webview bootstrap timeout: bundle did not reach ready");
   }, 4000);
 })();`;
-  const htmlLang = uiLanguage(vscode.env.language);
-  return `<!DOCTYPE html>
-<html lang="${htmlLang}">
-<head>
-<meta charset="UTF-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource}; script-src 'nonce-${nonce}'; img-src ${imgSrc}; form-action 'none'; base-uri 'none';">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<link rel="stylesheet" href="${cssUri}">
-<title>LAISORA</title>
-</head>
-<body>
-<div id="app"${appAttributes}></div>
+  return webviewDocumentHtml({ lang: uiLanguage(vscode.env.language), cspSource: webview.cspSource, nonce, imgSrc, cssUri, body: `<div id="app"${appAttributes}></div>
 <script nonce="${nonce}" data-laisora-bootstrap>${bootstrapScript}</script>
-<script id="laisora-main-script" nonce="${nonce}" src="${scriptUri}"></script>
-</body>
-</html>`;
+<script id="laisora-main-script" nonce="${nonce}" src="${scriptUri}"></script>` });
 }
 
 export async function deactivate(): Promise<void> {

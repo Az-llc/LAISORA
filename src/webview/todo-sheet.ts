@@ -3,22 +3,23 @@ import * as l10n from "@vscode/l10n";
 import { type TodoEdit, type TodoListItem } from "../protocol";
 import { TODO_ESTIMATE_PATTERN, TODO_TAGS_MAX, TODO_TITLE_MAX, TODO_WAITING_MAX, type TodoPriority, type TodoState } from "../todo-model";
 import {
+  TODO_FIELD_LABELS,
   todoButton,
   todoCloseButton,
-  todoDateInput,
+  todoFieldGrid,
   todoGroupSelect,
   todoNewTitlePlaceholder,
   todoOverlayTop,
   todoParentSelect,
-  todoPriorityOptions,
   todoEstimateField,
   todoRepeatSelect,
+  todoScheduleRows,
   todoTagsField,
+  todoTitleLabel,
   todoWaitingField,
   todoWhereParts,
-  todoSegment,
-  todoStateOptions,
   todoMemoArea,
+  type TodoFieldKey,
 } from "./todo-edit";
 import { todoInsertPosition, type TodoInsertSlot } from "./todo-rows";
 import { element as el, focusAtEnd, labelledElement, textInput } from "./element";
@@ -160,7 +161,7 @@ export class TodoAddSheet {
     head.append(heading, todoCloseButton(() => this.close(true)));
 
     const titleLabel = el("label", "todo-sheet-field");
-    const titleCaption = el("span", "todo-fl", l10n.t("Title"));
+    const titleCaption = el("span", "todo-fl", todoTitleLabel());
     const title = textInput("todo-sheet-title", { maxLength: TODO_TITLE_MAX, placeholder: todoNewTitlePlaceholder(), autocomplete: "off" });
     title.value = draft.title;
     title.dataset.sheetKey = "title";
@@ -195,35 +196,35 @@ export class TodoAddSheet {
   }
 
   private fields(draft: TodoSheetDraft, rerender: () => void): HTMLElement {
-    const grid = el("div", "todo-fg todo-sheet-fields");
-    const field = (label: string, key: string, ...controls: HTMLElement[]) => {
-      const value = el("span", "todo-fv");
+    const { grid, field: row } = todoFieldGrid("todo-fg todo-sheet-fields");
+    const field = (key: TodoFieldKey, ...controls: HTMLElement[]) => {
       controls[0].dataset.sheetKey = key;
-      value.append(...controls);
-      grid.append(el("span", "todo-fl", label), value);
+      row(TODO_FIELD_LABELS[key](), ...controls);
     };
     const items = this.host.items();
-    field(l10n.t("State"), "state", todoSegment(l10n.t("State"), todoStateOptions(), draft.state, state => { draft.state = state; rerender(); }));
-    field(l10n.t("Priority"), "priority", todoSegment(l10n.t("Priority"), todoPriorityOptions(), draft.priority, priority => { draft.priority = priority; rerender(); }));
-    field(l10n.t("Start date"), "start", todoDateInput(l10n.t("Start date"), draft.start || undefined, start => { draft.start = start ?? ""; rerender(); }));
-    field(l10n.t("Due date"), "due", todoDateInput(l10n.t("Due date"), draft.due || undefined, due => { draft.due = due ?? ""; rerender(); }));
+    for (const [key, control] of todoScheduleRows({ state: draft.state, priority: draft.priority, start: draft.start || undefined, due: draft.due || undefined }, {
+      state: state => { draft.state = state; rerender(); },
+      priority: priority => { draft.priority = priority; rerender(); },
+      start: start => { draft.start = start ?? ""; rerender(); },
+      due: due => { draft.due = due ?? ""; rerender(); },
+    })) field(key, control);
     if (draft.parentId === null) {
-      field(l10n.t("Group"), "group", todoGroupSelect(draft.group ?? undefined, this.host.groups(), group => { if (draft.group !== group) draft.before = null; draft.group = group; rerender(); }));
+      field("group", todoGroupSelect(draft.group ?? undefined, this.host.groups(), group => { if (draft.group !== group) draft.before = null; draft.group = group; rerender(); }));
     } else {
-      field(l10n.t("Group"), "group", el("span", "todo-ro", l10n.t("Follows the parent")));
+      field("group", el("span", "todo-ro", l10n.t("Follows the parent")));
     }
-    field(l10n.t("Parent"), "parent", todoParentSelect(items, id => this.host.numberOf(id), draft.parentId, null, parentId => {
+    field("parent", todoParentSelect(items, id => this.host.numberOf(id), draft.parentId, null, parentId => {
       draft.parentId = parentId;
       draft.before = null;
       rerender();
     }));
     const memo = todoMemoArea("todo-sheet-memo", 3, draft.userMemo);
     memo.addEventListener("input", () => { draft.userMemo = memo.value; });
-    field(l10n.t("Waiting on"), "waiting", todoWaitingField(draft.waiting, value => { draft.waiting = value; }));
-    field(l10n.t("Repeat"), "repeat", todoRepeatSelect(draft.repeat, value => { draft.repeat = value; }));
-    field(l10n.t("Estimate (hours)"), "estimate", todoEstimateField(draft.estimate, value => { draft.estimate = value; }));
-    field(l10n.t("Tags"), "tags", todoTagsField(draft.tags, value => { draft.tags = value; }));
-    field(l10n.t("Your memo"), "memo", memo);
+    field("waiting", todoWaitingField(draft.waiting, value => { draft.waiting = value; }));
+    field("repeat", todoRepeatSelect(draft.repeat, value => { draft.repeat = value; }));
+    field("estimate", todoEstimateField(draft.estimate, value => { draft.estimate = value; }));
+    field("tags", todoTagsField(draft.tags, value => { draft.tags = value; }));
+    field("memo", memo);
     return grid;
   }
 }

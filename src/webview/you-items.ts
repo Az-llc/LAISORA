@@ -380,18 +380,22 @@ export function createYouItems(tabId: string, saved: SavedAskDismissals = {}, lo
     for (const entry of next.resolvedMessages ?? []) added = addSavedResolution(entry) || added;
     if (added && refresh()) notify();
   };
-  const restoreApproval = (card: RestoredApprovalCard, createdAt: number): void => {
-    const id = approvalItemId(card.requestId);
+  const putApproval = (requestId: string, questions: AskUserQuestionSpec | undefined, title: string, createdAt: number,
+    settled: Pick<YouItem, "resolvedAt" | "resolution">, approvalRef?: string): void => {
+    const id = approvalItemId(requestId);
     const existing = items.get(id);
     if (existing !== undefined && existing.resolution !== "historical") return;
     items.set(id, {
-      id, kind: card.questions ? "decide" : "approve",
-      title: card.questions ? questionsTitle(card.questions) : card.toolName,
-      options: questionOptions(card.questions),
-      createdAt, resolvedAt: createdAt, resolution: "historical",
-      anchor: { id: youAnchor(tabId, id) },
+      id, kind: questions ? "decide" : "approve",
+      title: questions ? questionsTitle(questions) : title,
+      options: questionOptions(questions),
+      createdAt, anchor: { id: youAnchor(tabId, id), ...(approvalRef !== undefined ? { approvalRef } : {}) },
+      ...settled,
     });
     notify();
+  };
+  const restoreApproval = (card: RestoredApprovalCard, createdAt: number): void => {
+    putApproval(card.requestId, card.questions, card.toolName, createdAt, { resolvedAt: createdAt, resolution: "historical" });
   };
   return {
     reader,
@@ -429,18 +433,9 @@ export function createYouItems(tabId: string, saved: SavedAskDismissals = {}, lo
         return;
       }
       if (ev.kind === "approval_request") {
-        const id = approvalItemId(ev.requestId);
-        const existing = items.get(id);
-        if (existing !== undefined && existing.resolution !== "historical") return;
         const resolvedAt = resolutions.get(ev.requestId);
-        items.set(id, {
-          id, kind: ev.questions ? "decide" : "approve",
-          title: ev.questions ? questionsTitle(ev.questions) : ev.inputSummary ?? ev.toolName,
-          options: questionOptions(ev.questions),
-          createdAt: ev.timestamp, anchor: { id: youAnchor(tabId, id), approvalRef: ev.requestId },
-          ...(resolvedAt !== undefined ? { resolvedAt, resolution: "resolved" as const } : {}),
-        });
-        notify();
+        putApproval(ev.requestId, ev.questions, ev.inputSummary ?? ev.toolName, ev.timestamp,
+          resolvedAt !== undefined ? { resolvedAt, resolution: "resolved" } : {}, ev.requestId);
       } else if (ev.kind === "approval_resolved") {
         resolutions.set(ev.requestId, ev.timestamp);
         const id = approvalItemId(ev.requestId);

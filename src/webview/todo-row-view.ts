@@ -1,8 +1,8 @@
 import { onCommitCancelKeys } from "./composing";
 import * as l10n from "@vscode/l10n";
 import type { TodoEdit } from "../protocol";
-import { TODO_GROUP_MAX, TODO_TITLE_MAX, type TodoState } from "../todo-model";
-import { formatTodoDay, openTodoMenu, todoGenerationField, todoStatePressLabel, todoTitleLabel, todoCapturedText, todoMarkText, todoRecentMarks, TODO_PRIORITY_LABELS, TODO_STATE_KEYS as STATE_KEYS, TODO_STATE_LABELS, todoButton, todoControlPressed, todoDateEl, todoPlayButton, todoGuessMark, todoStateIcon, todoStateMenu, todoMenuToggle, todoTalkMark, todoTitleEdit } from "./todo-edit";
+import { TODO_GROUP_MAX, type TodoState } from "../todo-model";
+import { formatTodoDay, openTodoMenu, todoGenerationField, todoStatePressLabel, todoTitleInput, todoCountText, todoWorkingText, todoWaitingForYouText, todoCapturedText, todoMarkText, todoRecentMarks, TODO_PRIORITY_LABELS, TODO_STATE_KEYS as STATE_KEYS, TODO_STATE_LABELS, todoButton, todoControlPressed, todoDateEl, todoPlayButton, todoGuessMark, todoStateIcon, todoStateMenu, todoMenuToggle, todoTalkMark } from "./todo-edit";
 import { todoAskNoteEl, todoAskRowEl, type TodoAskActions, type TodoAskRow } from "./todo-asks";
 import { TODO_GRIP_CLASS, todoRowPressDrags } from "./todo-drag";
 import { localDateKey, type TodoFamilyView, type TodoRowView, type TodoSectionView } from "./todo-rows";
@@ -243,7 +243,7 @@ export class TodoRowRenderer {
     head.append(bar);
     const groups = this.host.groups;
     const name = todoGroupLabel(section.group);
-    const count = el("span", "todo-group-count", section.count === 1 ? l10n.t("1 item · {0} open", section.open) : l10n.t("{0} items · {1} open", section.count, section.open));
+    const count = el("span", "todo-group-count", todoCountText(section.count, section.open));
     if (!groups) {
       head.append(el("span", "todo-group-name", name), count);
       return head;
@@ -281,8 +281,8 @@ export class TodoRowRenderer {
     if (folded) {
       const status = groups.status(section);
       const parts = [
-        status.running > 0 ? l10n.t("{0} working", status.running) : null,
-        status.waiting > 0 ? l10n.t("{0} waiting for you", status.waiting) : null,
+        status.running > 0 ? todoWorkingText(status.running) : null,
+        status.waiting > 0 ? todoWaitingForYouText(status.waiting) : null,
         status.unread > 0 ? l10n.t("{0} unread", status.unread) : null,
       ].filter((part): part is string => part !== null);
       if (parts.length) head.append(el("span", "todo-group-status", parts.join(" · ")));
@@ -328,26 +328,12 @@ export class TodoRowRenderer {
       title.addEventListener("dblclick", () => this.editTitle(row.id));
       return title;
     }
-    const input = textInput("todo-title-in", { maxLength: TODO_TITLE_MAX, label: todoTitleLabel() });
-    input.value = row.title;
-    let done = false;
-    const finish = (save: boolean) => {
-      if (done) return;
-      done = true;
+    return todoTitleInput("todo-title-in", row, "every-key", edit => {
       this.editingTitle = null;
-      const edit = save ? todoTitleEdit(row, input.value) : null;
       if (edit) this.host.edit(edit);
       this.host.render();
       (this.container().querySelector(`[data-id="${CSS.escape(row.id)}"]`) as HTMLElement | null)?.focus();
-    };
-    input.addEventListener("click", (e) => e.stopPropagation());
-    onCommitCancelKeys(input, finish);
-    input.addEventListener("blur", () => finish(true));
-    queueMicrotask(() => {
-      input.focus();
-      input.select();
     });
-    return input;
   }
 
   private rowShell(row: TodoRowView, kind: "todo-top" | "todo-sub"): HTMLElement {

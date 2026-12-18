@@ -1,9 +1,7 @@
-import { EXTERNAL_TIMEOUT_SETTING_KEY } from "./orchestration-executors";
 import { applyFallbackModel, fallbackCoalesces, fallbackOriginalModel, fallbackTurnKey, fallbackUnresolved, reportedPermissionMode, resolveFallbackByChoice, type EventProvenance, type FallbackRevertOutcome, type NormalizedEventBody, type PermissionModeId, type PermissionModeRequest } from "./protocol";
 import { randomUUID } from "node:crypto";
 import { configuredApiKeyPolicy, getLaisoraConfiguration, writesLostNoticeOn } from "./claude-settings";
-import { placementSettingsOf } from "./placement-line";
-import { cachedExternalModels, noteRunningExecutorVersion, replyFiguresEnabled } from "./gateway-host-actions";
+import { askQualityCheckEnabled, cachedExternalModels, instructionSettingsOf, noteRunningExecutorVersion, orchestrationSettingsOf, replyFiguresEnabled } from "./gateway-host-actions";
 import { closingSummaryEnabled } from "./closing-summary";
 import { noteCliUpdateOpportunity } from "./claude-cli-update";
 import { transcriptRetentionSettings } from "./transcript-retention";
@@ -55,32 +53,18 @@ import { normalizeProgressTracking } from "./progress-protocol";
 import { handoffSendLockedText, type ModelInfo, type WebviewToHost } from "./protocol";
 import { judgeTranscriptWriteLock, noteTranscriptWriteLock, TranscriptWriteForbiddenError, transcriptWriteLockOf } from "./transcript-write-lock";
 import { handoffInProgress } from "./handoff-runs";
-import { displayTitleFromSummary } from "./session-list";
 import type { SessionStore } from "./store-surfaces";
 import { completionVerdict, numberedLaunchVerdict, resumeVerdict } from "./time-buckets";
 import { isRunningLane, knownBackgroundTask } from "./work-model";
 import { parseLaisoraInput, type LaisoraInput } from "./laisora-input";
 import { flushRemoteControlRecord, noteBridgeState, noteRemoteControlClosed, setRemoteControl, startRemoteControlAtLaunch } from "./remote-control-wiring";
 import { signalWaitNotify } from "./wait-notify-signal";
-import { enabledUnlessFalse } from "./setting-enabled";
 
 function logicalSessionChangedError(): Error {
   return new Error(l10n.t("The logical session of this tab changed while the conversation was starting (restore or clear)."));
 }
 
 const orchestrationPublishers = new WeakMap<ClaudeConversation, OrchestrationViewPublisher>();
-
-function orchestrationSettingsOf(cfg: ReturnType<typeof getLaisoraConfiguration>) {
-  const placementSettings = placementSettingsOf(cfg);
-  return {
-    orchestrationEnabled: cfg.get<boolean>("orchestration.enabled")! === true,
-    guardEnabled: placementSettings.guardEnabled,
-    memoryBlockProjectType: placementSettings.blockProjectType,
-    orchestrationAgents: cfg.get<unknown>("orchestration.agents"),
-    externalTimeoutMinutes: cfg.get<number>(EXTERNAL_TIMEOUT_SETTING_KEY)!,
-    conductorPolicy: cfg.get<string>("orchestration.conductorPolicy")!,
-  };
-}
 
 export function postOrchestrationView(s: Session): void {
   const conv = s.conversation;
@@ -645,8 +629,7 @@ export async function handleConversationMessage(
             if (hydrating !== null && hydrating.buffering) {
               hydrating.liveTitleCandidate = firstLine;
             } else {
-              target!.title = displayTitleFromSummary(firstLine, target!.tabId);
-              target!.autoTitled = true;
+              target!.adoptAutoTitle(firstLine);
               st.post({ type: "tabRenamed", tabId: target!.tabId, title: target!.title });
             }
           }
@@ -880,13 +863,11 @@ async function ensureConversationInner(s: Session, requestedAt: number): Promise
     progressTracking: normalizeProgressTracking(cfg.get<string>("progressTracking")!),
     claudeCodeExecutablePath: configuredClaudeExecutablePath(cfg),
     apiKeyPolicy: configuredApiKeyPolicy(cfg),
-    fileLinkInstruction: enabledUnlessFalse(cfg.get<boolean>("claude.fileLinkInstruction")),
-    planInstruction: enabledUnlessFalse(cfg.get<boolean>("claude.planInstruction")),
-    termInstruction: enabledUnlessFalse(cfg.get<boolean>("claude.termInstruction")),
+    ...instructionSettingsOf(cfg),
     replyFiguresInstruction: replyFiguresEnabled(),
     closingSummary: closingSummaryEnabled((key) => cfg.get<unknown>(key)),
     continuedWorkSummary: () => s.continuedWorkSummary,
-    askQualityCheck: cfg.get<boolean>("claude.askQualityCheck") === true,
+    askQualityCheck: askQualityCheckEnabled(cfg),
     todoStore: todoEnabled ? hostTodoStore() : undefined,
     todoLinkedItem,
     ...(todoLinkedItem?.parent ? { todoParentDecisions: (sessionId: string) => todoParentDecisionsFor(todoLinkedItem.id, sessionId) } : {}),

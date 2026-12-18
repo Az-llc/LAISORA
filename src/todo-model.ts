@@ -1130,6 +1130,13 @@ function step(items: TodoItem[], operation: TodoStepOperation, author: TodoAutho
       items: items.map(entry => entry.id === item.id ? { ...entry, workMemo: { ...entry.workMemo, [section]: written }, updatedAt: now } : entry) };
   };
   const judged = author === "claude" && meta.reverting !== true;
+  const markPlaced = (next: TodoItem, basis: TodoPlacementBasis | undefined): TodoItem => author === "human" ? { ...next, pinnedAt: now }
+    : { ...next, placement: { basis: basis ?? "named", at: now, from: placeNow(items, meta.groups, next.id) } };
+  const newGroupProblem = (name: string, except?: string): TodoOperationFailure | undefined => {
+    if (!isTodoGroupName(name)) return { ok: false, error: "invalid-name" };
+    if (meta.groups.some(group => group.name === name)) return { ok: false, error: "group-exists" };
+    return author === "claude" ? nearGroupFailure(meta.groups, name, except) : undefined;
+  };
 
   if (judged && todoClaudeNeverWrites(operation)) return { ok: false, error: "author-not-allowed" };
   switch (operation.kind) {
@@ -1244,10 +1251,8 @@ function step(items: TodoItem[], operation: TodoStepOperation, author: TodoAutho
     }
     case "groupCreate": {
       const name = groupName(operation.name);
-      if (!isTodoGroupName(name)) return { ok: false, error: "invalid-name" };
-      if (meta.groups.some(group => group.name === name)) return { ok: false, error: "group-exists" };
-      const nearFailure = author === "claude" ? nearGroupFailure(meta.groups, name) : undefined;
-      if (nearFailure) return nearFailure;
+      const problem = newGroupProblem(name);
+      if (problem) return problem;
       return setGroups(withNewGroup(meta.groups, name, log));
     }
     case "groupFolderAdd": {
@@ -1302,11 +1307,9 @@ function step(items: TodoItem[], operation: TodoStepOperation, author: TodoAutho
         return setGroups(groups);
       }
       const to = groupName(operation.to);
-      if (!isTodoGroupName(to)) return { ok: false, error: "invalid-name" };
-      if (to === operation.name) return unchanged("");
-      if (meta.groups.some(group => group.name === to)) return { ok: false, error: "group-exists" };
-      const nearFailure = author === "claude" ? nearGroupFailure(meta.groups, to, operation.name) : undefined;
-      if (nearFailure) return nearFailure;
+      if (to === operation.name && isTodoGroupName(to)) return unchanged("");
+      const problem = newGroupProblem(to, operation.name);
+      if (problem) return problem;
       const groups = meta.groups.map(group => group.name === operation.name ? { ...group, name: to } : group);
       log("", "groups", before, groupRecord(groups, to));
       return setGroups(groups, renameGroupOnItems(items, operation.name, to, now, log));
@@ -1408,7 +1411,7 @@ function step(items: TodoItem[], operation: TodoStepOperation, author: TodoAutho
         touched = true;
       }
       if (!touched) return unchanged(item.id);
-      if ((updated.group ?? null) !== (item.group ?? null)) updated = author === "human" ? { ...updated, pinnedAt: now } : { ...updated, placement: { basis: operation.basis ?? "named", at: now, from: placeNow(items, meta.groups, item.id) } };
+      if ((updated.group ?? null) !== (item.group ?? null)) updated = markPlaced(updated, operation.basis);
       return { ok: true, itemId: item.id, reevaluate: restated ? [item.parentId] : [], items: items.map(entry => entry.id === item.id ? { ...updated, updatedAt: now } : entry),
         ...(nextMeta !== meta ? { meta: nextMeta } : {}) };
     }
@@ -1444,7 +1447,7 @@ function step(items: TodoItem[], operation: TodoStepOperation, author: TodoAutho
         if (unstable) return unstable;
       }
       log(item.id, "position", before, after, author === "claude" ? { basis: operation.basis ?? "named" } : undefined);
-      const marked: TodoItem = author === "human" ? { ...moved, pinnedAt: now } : { ...moved, placement: { basis: operation.basis ?? "named", at: now, from: placeNow(items, meta.groups, item.id) } };
+      const marked = markPlaced(moved, operation.basis);
       return { ok: true, items: next.map(entry => entry.id === item.id ? marked : entry), itemId: item.id, reevaluate: [item.parentId, operation.parentId] };
     }
     case "setState":
