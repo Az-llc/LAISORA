@@ -2,7 +2,7 @@
   "name": "laisora",
   "displayName": "LAISORA",
   "description": "%extension.description%",
-  "version": "1.23.0",
+  "version": "1.23.1",
   "publisher": "az-llc",
   "categories": [
     "AI",
@@ -521,6 +521,11 @@
           "type": "boolean",
           "default": true,
           "description": "%config.laisora.antigravity.autoUpdate.description%"
+        },
+        "laisora.panel.restoreMaximized": {
+          "type": "boolean",
+          "default": true,
+          "description": "%config.laisora.panel.restoreMaximized.description%"
         },
         "laisora.claude.remoteControlAtStartup": {
           "type": "boolean",

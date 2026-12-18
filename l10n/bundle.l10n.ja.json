@@ -684,6 +684,8 @@
   "Load more sessions": "さらに読み込む",
   "No matching sessions in loaded history": "読み込み済みの履歴に一致するセッションはありません",
   "Earlier history (app not recorded)": "以前の履歴（利用アプリの記録なし）",
+  "Maximize LAISORA again when all editor tabs close": "エディタのタブをすべて閉じたら LAISORA を最大化に戻す",
+  "Applies when LAISORA is in the panel or the secondary side bar. If it was maximized when you opened a file or settings, maximize it again once every editor tab is closed. Does nothing in the primary side bar or when LAISORA was not maximized.": "LAISORA をパネルかセカンダリ サイド バーに置いているときに働きます。最大化したままファイルや設定を開いた場合、エディタのタブをすべて閉じると最大化に戻ります。プライマリ サイド バーに置いているときや、最大化していなかったときは何もしません。",
   "Restore tabs on startup": "起動時にタブを復元",
   "Could not restore the tab \"{0}\": the record for session {1} could not be checked. Reopen it from the history list.": "タブ「{0}」を復元できませんでした: セッション {1} の記録の有無を確かめられませんでした。履歴一覧から開き直してください。",
   "Could not restore the tab \"{0}\": no record was found for session {1}.": "タブ「{0}」を復元できませんでした: セッション {1} の記録が見つかりません。",

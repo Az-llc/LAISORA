@@ -18,6 +18,7 @@ export interface WelcomeUiNames { menuGlyph: string; handoffItem: string; appear
 
 export function welcomeNews(): Readonly<Record<string, readonly WelcomeNewsItem[]>> {
   return {
+    "1.23.1": [],
     "1.23.0": [
       { kind: "new", text: l10n.t("Claude's replies can now be laid out for easier reading: pick a look, align the numbers in a column, fold the parts from the evidence down, and change the text size and line spacing. Turn on the reply shape at the top of the same page first: the look, the column and the folding apply to replies written in it."), setting: "replyFormat" },
       { kind: "new", text: l10n.t("Reply figures and the reply shape are no longer beta. When LAISORA updates, it also updates the reply shape you installed, unless you have edited the file.") },

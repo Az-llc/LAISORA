@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.23.1
+
+- **LAISORA goes back to maximized by itself.** If LAISORA was maximized in the panel or the
+  secondary side bar when you opened a file or settings, it is maximized again once every editor tab
+  is closed. If it was not maximized, its size does not change. Turn it off with "Maximize LAISORA
+  again when all editor tabs close" in the LAISORA settings, or `laisora.panel.restoreMaximized`.
+
 ## 1.23.0
 
 - **Reply format.** A new page in the LAISORA settings lays Claude's replies out for easier reading,

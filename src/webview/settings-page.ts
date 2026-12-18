@@ -618,6 +618,8 @@ const restoreText = row(
   l10n.t("Reopen the conversation tabs that were open when the window was last closed or reloaded. Tabs that never sent a message are not restored."),
   restoreSwitch
 );
+const restoreMaximizedPanelSwitch = switchButton("setting-restore-maximized-panel");
+row(chatCard, l10n.t("Maximize LAISORA again when all editor tabs close"), l10n.t("Applies when LAISORA is in the panel or the secondary side bar. If it was maximized when you opened a file or settings, maximize it again once every editor tab is closed. Does nothing in the primary side bar or when LAISORA was not maximized."), restoreMaximizedPanelSwitch);
 const eventLimitInput = numberInput("setting-event-limit", EVENT_LIMIT_MIN, EVENT_LIMIT_MAX, "1");
 const eventLimitText = row(chatCard, l10n.t("Events kept per conversation"), l10n.t("The official Claude Code VS Code extension keeps about 600 chat rows. LAISORA keeps more because SUMMARY and ANALYSIS read the log. Higher values use more memory and make long conversations slower. Events older than the limit drop out of the live log."), eventLimitInput);
 let pendingEventLimit: number | null = null;
@@ -740,6 +742,7 @@ const fileLinkSwitches: Record<FileLinkBooleanSetting, HTMLButtonElement> = {
   chromeIntegration: chromeIntegrationSwitch,
   mcpElicitation: mcpElicitationSwitch,
   writesLostNotice: writesLostNoticeSwitch,
+  restoreMaximizedPanel: restoreMaximizedPanelSwitch,
   revealInExplorer: switchButton("setting-file-link-reveal-in-explorer"),
   allowOutsideWorkspace: switchButton("setting-file-link-allow-outside"),
   confirmOutsideWorkspace: switchButton("setting-file-link-confirm-outside"),
@@ -1537,6 +1540,7 @@ const pendingFileLink: Record<FileLinkBooleanSetting, number | null> = {
   chromeIntegration: null,
   mcpElicitation: null,
   writesLostNotice: null,
+  restoreMaximizedPanel: null,
   revealInExplorer: null,
   allowOutsideWorkspace: null,
   confirmOutsideWorkspace: null,

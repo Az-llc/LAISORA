@@ -57,6 +57,7 @@ import { WORK_STAGE_ENABLED_SETTING, workStageCastSettingKey, workStageChoices, 
 import { workStageCastOf, workStageCastWrite, type WorkStageCast, type WorkStageCastSetting } from "./work-stage-cast";
 import { todoFeatureEnabled } from "./todo-surface";
 import { EDIT_SUMMARY_SETTING } from "./edit-summary";
+import { RESTORE_MAXIMIZED_PANEL_SETTING, restoreMaximizedPanelOn } from "./maximized-panel-host";
 import { replyShapeStatus } from "./reply-shape-host";
 import { REMOTE_CONTROL_CARD_SETTING } from "./remote-control";
 import { IMPROVEMENT_MENU_SETTING } from "./improvement-brief";
@@ -229,6 +230,7 @@ export const FILE_LINK_SETTING_KEYS: Record<FileLinkSetting, string> = {
   chromeIntegration: CHROME_INTEGRATION_SETTING_KEY,
   mcpElicitation: MCP_ELICITATION_SETTING_KEY,
   writesLostNotice: WRITES_LOST_NOTICE_SETTING_KEY,
+  restoreMaximizedPanel: RESTORE_MAXIMIZED_PANEL_SETTING,
 };
 
 export function instructionSettingsOf(cfg: vscode.WorkspaceConfiguration) {
@@ -409,6 +411,7 @@ export function settingsStateMessage(): Extract<HostToSettingsPage, { type: "set
     chromeIntegration: chromeIntegrationEnabled((key) => cfg.get<unknown>(key)),
     mcpElicitation: mcpElicitationEnabled((key) => cfg.get<unknown>(key)),
     writesLostNotice: writesLostNoticeOn(),
+    restoreMaximizedPanel: restoreMaximizedPanelOn(),
     ...fileLinkOpenSettingsOf(cfg),
   };
 }

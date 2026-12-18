@@ -841,7 +841,7 @@ export function normalizeComposerSendKey(v: unknown): ComposerSendKey {
   return v === "shiftEnter" ? "shiftEnter" : "enter";
 }
 
-export const FILE_LINK_BOOLEAN_SETTINGS = ["fileLinkInstruction", "planInstruction", "termInstruction", "closingSummary", "chromeIntegration", "mcpElicitation", "writesLostNotice", "revealInExplorer", "allowOutsideWorkspace", "confirmOutsideWorkspace", "openOutsideReadOnly"] as const;
+export const FILE_LINK_BOOLEAN_SETTINGS = ["fileLinkInstruction", "planInstruction", "termInstruction", "closingSummary", "chromeIntegration", "mcpElicitation", "writesLostNotice", "restoreMaximizedPanel", "revealInExplorer", "allowOutsideWorkspace", "confirmOutsideWorkspace", "openOutsideReadOnly"] as const;
 export const FILE_LINK_SETTINGS = [...FILE_LINK_BOOLEAN_SETTINGS, "openWithSystemApp"] as const;
 export type FileLinkBooleanSetting = (typeof FILE_LINK_BOOLEAN_SETTINGS)[number];
 export type FileLinkSetting = (typeof FILE_LINK_SETTINGS)[number];
@@ -1305,6 +1305,7 @@ export type WebviewToHost =
     }
   | { type: "newTab" }
   | { type: "composerFocus"; focused: boolean }
+  | { type: "surfaceSize"; width: number; height: number; windowWidth: number; windowHeight: number; scale: number }
   | { type: "composerDrafts"; tabIds: string[] }
   | { type: "youWaiting"; tabId: string; generation: number; seq: number; items: WaitReportItem[] }
   | { type: "closeTab"; tabId: string }
@@ -3982,6 +3983,11 @@ export function isWebviewToHost(v: unknown): v is WebviewToHost {
   if (t === "composerFocus") {
     return hasOnlyKeys(v as Record<string, unknown>, ["type", "focused"])
       && typeof (v as { focused?: unknown }).focused === "boolean";
+  }
+  if (t === "surfaceSize") {
+    const m = v as Record<string, unknown>;
+    return hasOnlyKeys(m, ["type", "width", "height", "windowWidth", "windowHeight", "scale"])
+      && [m.width, m.height, m.windowWidth, m.windowHeight, m.scale].every(isNonNegativeNumber);
   }
   if (t === "composerDrafts") {
     const m = v as Record<string, unknown>;

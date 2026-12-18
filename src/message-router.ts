@@ -3,6 +3,7 @@ import * as l10n from "@vscode/l10n";
 
 import { handleComposerMessage } from "./composer-io";
 import { setComposerFocus } from "./composer-paste";
+import { noteSurfaceSize } from "./maximized-panel-host";
 import { handleAnalysisMessage } from "./analysis-messages";
 import { handleConversationMessage } from "./conversation-lifecycle";
 import { openEditDiff } from "./edit-diff-host";
@@ -135,6 +136,9 @@ export async function handleWebviewMessage(
         break;
       case "composerFocus":
         setComposerFocus(sender, msg.focused);
+        break;
+      case "surfaceSize":
+        noteSurfaceSize(sender, msg);
         break;
       case "composerDrafts":
         noteComposerDrafts(sender, msg.tabIds);

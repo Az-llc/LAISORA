@@ -534,6 +534,21 @@ function syncActiveHeadLayout(): void {
 }
 window.addEventListener("resize", syncActiveHeadLayout);
 
+let surfaceSizePending = false;
+function reportSurfaceSize(): void {
+  if (surfaceSizePending) return;
+  surfaceSizePending = true;
+  setTimeout(() => {
+    surfaceSizePending = false;
+    vscode.postMessage({
+      type: "surfaceSize", width: window.innerWidth, height: window.innerHeight,
+      windowWidth: window.outerWidth, windowHeight: window.outerHeight, scale: window.devicePixelRatio,
+    });
+  }, 50);
+}
+window.addEventListener("resize", reportSurfaceSize);
+reportSurfaceSize();
+
 function autosizeComposer(): void {
   const previous = inputEl.style.height;
   inputEl.style.height = "auto";

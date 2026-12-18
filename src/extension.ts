@@ -17,6 +17,7 @@ export { normalizeDriveLetter } from "./claude-settings";
 import { TODO_ENABLED_SETTING } from "./todo-store";
 import { disposeTodoSurface, releaseOwnedTodoConversations, syncTodoSurface, toggleTodoDrawer } from "./todo-surface";
 import { EDIT_SUMMARY_SETTING } from "./edit-summary";
+import { trackHomeView, watchEditorTabs } from "./maximized-panel-host";
 import { TRANSCRIPT_RETENTION_DAYS_KEY } from "./transcript-retention";
 import { REMOTE_CONTROL_CARD_SETTING } from "./remote-control";
 import { IMPROVEMENT_MENU_SETTING } from "./improvement-brief";
@@ -303,6 +304,8 @@ function activateReady(context: vscode.ExtensionContext): void {
   if (displayConfigSub) context.subscriptions.push(displayConfigSub);
   const telemetrySub = vscode.env.onDidChangeTelemetryEnabled?.(waitNotifyAvailabilityChanged);
   if (telemetrySub) context.subscriptions.push(telemetrySub);
+  const editorTabsSub = watchEditorTabs();
+  if (editorTabsSub) context.subscriptions.push(editorTabsSub);
   let selTimer: ReturnType<typeof setTimeout> | undefined;
   context.subscriptions.push(
     vscode.window.onDidChangeTextEditorSelection((e) => {
@@ -333,6 +336,7 @@ function activateReady(context: vscode.ExtensionContext): void {
             return;
           }
           const st = ensureStore();
+          trackHomeView(view);
           view.webview.options = chatWebviewOptions(context);
           mountChatWebview(context, st, view.webview, "view");
           view.onDidChangeVisibility(() => st.setVisible(view.webview, view.visible));
