@@ -11,7 +11,7 @@ import { DISPLAY_NAME_MAX, displayNameLength, exportedUserName, normalizeDisplay
 import { normalizeSystemAppExtension } from "../file-link-open-mode";
 import { EVENT_LIMIT_DEFAULT, EVENT_LIMIT_MIN, EVENT_LIMIT_MAX, isEventLimit } from "../event-limits";
 import { TRANSCRIPT_RETENTION_DAYS_MIN, isTranscriptRetentionDays, type TranscriptRetentionFallback } from "../transcript-retention";
-import { EXECUTORS, EXTERNAL_EXECUTORS, DEFAULT_EXECUTOR, canonicalExecutorEfforts, claudeModelIdLabel, EXTERNAL_TIMEOUT_MAX_MINUTES, EXTERNAL_TIMEOUT_MIN_MINUTES, executorModelList, executorServesRole, modelSelectionState, isExecutorId, isExternalExecutorId, rowEfforts, rowComplete, PROBE_REASON, type ExecutorId, type ExecutorRow, type ExternalModels } from "../orchestration-executors";
+import { EXECUTORS, EXTERNAL_EXECUTORS, DEFAULT_EXECUTOR, canonicalExecutorEfforts, claudeModelIdLabel, EXTERNAL_TIMEOUT_MAX_MINUTES, EXTERNAL_TIMEOUT_MIN_MINUTES, executorModelList, modelSelectionState, isExecutorId, isExternalExecutorId, rowEfforts, rowComplete, PROBE_REASON, type ExecutorId, type ExecutorRow, type ExternalModels } from "../orchestration-executors";
 import { findModelRow, modelListStatusText, modelsLoadingText, shortModelDisplayName } from "../model-display-name";
 import { resolveOrchestrationCacheTtl, emptyOrchestrationRole, externalExecutorName, isExternalModel, isExternalTimeout, isRoleName, orchestrationVariants, orchestrationExternalTargets, ROSTER_ROWS_MAX } from "../orchestration-roster";
 import { type OrchestrationSettingRow, type RecommendedRosterChange } from "../orchestration-roster";
@@ -1279,7 +1279,6 @@ function renderOrchestration(state: SettingsState): void {
     const visibleRows = draft ? [...entry.rows, draft] : entry.rows;
     visibleRows.forEach((executorRow, rowIndex) => {
       const definition = EXECUTORS[executorRow.executor];
-      const rowServed = executorServesRole(entry.role, executorRow.executor);
       const isDraft = rowIndex === entry.rows.length;
       const updateRow = (patch: Partial<ExecutorRow>): number | undefined => {
         if (controlsDisabled || pendingOrchestration !== null) return undefined;
@@ -1313,18 +1312,13 @@ function renderOrchestration(state: SettingsState): void {
         group.disabled = detected?.state === "notInstalled";
         const selection = modelSelectionState(candidate.id, list, state.externalDetection[candidate.id]);
         const choices = selection.choices;
-        const served = executorServesRole(entry.role, candidate.id);
         const option = (model: string, label: string) => {
           const item = element("option", "", label);
           item.value = cascadeValue(candidate.id, model);
-          item.disabled = !served || entry.rows.some((value, i) => i !== rowIndex && value.executor === candidate.id && value.model === model);
+          item.disabled = entry.rows.some((value, i) => i !== rowIndex && value.executor === candidate.id && value.model === model);
           group.appendChild(item);
         };
-        if (!served) {
-          if (candidate.id !== executorRow.executor || !executorRow.model) continue;
-          const saved = choices?.find((choice) => choice.model === executorRow.model);
-          if (saved) option(saved.model, saved.label ?? saved.model);
-        } else if (selection.checking) {
+        if (selection.checking) {
           group.disabled = true;
           option("", l10n.t("checking…"));
           group.firstElementChild?.setAttribute("disabled", "");
@@ -1334,13 +1328,13 @@ function renderOrchestration(state: SettingsState): void {
         if (!group.disabled && candidate.id === executorRow.executor && executorRow.model && !choices?.some((choice) => choice.model === executorRow.model)) {
           option(executorRow.model, notInListLabel(executorRow.model));
         }
-        if (served && selection.refreshFailed) {
+        if (selection.refreshFailed) {
           const unavailable = element("option", "", l10n.t("List not obtained (use Recheck to try again)"));
           unavailable.value = "";
           unavailable.disabled = true;
           group.appendChild(unavailable);
         }
-        if (served || group.childElementCount) cascade.appendChild(group);
+        cascade.appendChild(group);
       }
       if (executorRow.model && !Array.from(cascade.options).some((option) => option.value === cascadeValue(executorRow.executor, executorRow.model))) {
         const saved = element("option", "", notInListLabel(`${definition.displayName} — ${executorRow.model}`));
@@ -1356,9 +1350,7 @@ function renderOrchestration(state: SettingsState): void {
       });
       modelField.append(settingsHiddenLabel(cascade, `${entry.role} Model`), cascade);
       const list = executorModelList(executorRow.executor, state.externalModels);
-      const workerNoteId = `roster-${index}-row-${rowIndex}-worker-note`;
-      if (!rowServed) cascade.setAttribute("aria-describedby", workerNoteId);
-      if (rowServed && modelSelectionState(executorRow.executor, list, state.externalDetection[executorRow.executor]).manual) {
+      if (modelSelectionState(executorRow.executor, list, state.externalDetection[executorRow.executor]).manual) {
         const input = element("input", "settings-input");
         input.id = `roster-${index}-row-${rowIndex}-model-id`;
         input.type = "text";
@@ -1379,17 +1371,15 @@ function renderOrchestration(state: SettingsState): void {
       } else {
         for (let column = 0; column < 6; column++) {
           const effort = definition.efforts[column];
-          const saved = executorRow.efforts.includes(effort);
-          if (!executorRow.model || !effort || (!supported.includes(effort) && !saved)) { matrix.appendChild(element("span", "settings-effort-slot")); continue; }
-          const pressed = saved && rowServed;
+          const pressed = executorRow.efforts.includes(effort);
+          if (!executorRow.model || !effort || (!supported.includes(effort) && !pressed)) { matrix.appendChild(element("span", "settings-effort-slot")); continue; }
           const button = buttonElement("settings-segment settings-chip", `${pressed ? "✓ " : ""}${effort}`);
           button.id = `roster-${index}-row-${rowIndex}-${effort}`;
           button.dataset.chip = effort;
           button.dataset.column = String(column + 2);
           button.setAttribute("aria-pressed", String(pressed));
           button.setAttribute("aria-label", `${entry.role} ${definition.displayName} ${cascade.selectedOptions[0]?.textContent ?? executorRow.model} ${effort}`);
-          button.disabled = controlsDisabled || !rowServed || !supported.includes(effort);
-          if (!rowServed) button.setAttribute("aria-describedby", workerNoteId);
+          button.disabled = controlsDisabled || !supported.includes(effort);
           if (!supported.includes(effort)) {
             button.classList.add("settings-unsupported");
             button.title = l10n.t(" (not supported by this model)");
@@ -1408,12 +1398,7 @@ function renderOrchestration(state: SettingsState): void {
         } else update({ rows: entry.rows.filter((_, i) => i !== rowIndex) });
       });
       matrix.appendChild(removeRow);
-      if (rowServed && !rowComplete(executorRow, state.externalModels)) matrix.appendChild(element("div", "settings-matrix-caption settings-muted settings-incomplete-note", l10n.t("Select a Model and an Effort to enable this row")));
-      if (!rowServed) {
-        const workerNote = element("div", "settings-matrix-caption settings-muted settings-worker-note", l10n.t("This executor cannot edit files; use it for explorer or reviewer"));
-        workerNote.id = workerNoteId;
-        matrix.appendChild(workerNote);
-      }
+      if (!rowComplete(executorRow, state.externalModels)) matrix.appendChild(element("div", "settings-matrix-caption settings-muted settings-incomplete-note", l10n.t("Select a Model and an Effort to enable this row")));
       const unsupported = executorRow.efforts.filter((effort) => !supported.includes(effort));
       if (unsupported.length) matrix.appendChild(element("div", "settings-matrix-caption settings-muted settings-effort-warning", l10n.t("⚠ Unsupported Effort kept in settings and excluded from targets: {0}", unsupported.join(", "))));
     });

@@ -7,7 +7,7 @@ import { element } from "./element";
 import { installMarkProperties } from "./marks";
 import { turnLabel } from "./user-label";
 import { replyShapeLocale } from "../reply-shape";
-import { DEFAULT_REPLY_FORMAT, type ReplyFormatSettings } from "../reply-format-settings";
+import { DEFAULT_REPLY_FORMAT, type ReplyFormatSettings, type ReplyShapeVariant } from "../reply-format-settings";
 
 export interface ReplyFormatPreview {
   readonly element: HTMLElement;
@@ -36,11 +36,20 @@ export function createReplyFormatPreview(): ReplyFormatPreview {
   }
   shadow.appendChild(surface);
   installMarkProperties(surface);
-  renderMarkdownInto(seg, replyFormatSample(replyShapeLocale(document.documentElement.lang)), undefined, undefined, { replyFigures: true });
-  formatRenderedReply(seg, DEFAULT_REPLY_FORMAT);
+  const locale = replyShapeLocale(document.documentElement.lang);
+  let variant: ReplyShapeVariant | undefined;
+  const renderSample = (next: ReplyFormatSettings): void => {
+    if (next.shape === variant) return;
+    variant = next.shape;
+    seg.replaceChildren();
+    renderMarkdownInto(seg, replyFormatSample(locale, variant), undefined, undefined, { replyFigures: true });
+    formatRenderedReply(seg, next);
+  };
+  renderSample(DEFAULT_REPLY_FORMAT);
   return {
     element: host,
     render(settings, figures) {
+      renderSample(settings);
       installReplyFormat(surface, settings);
       setReplyFiguresEnabled(figures);
       swapReplyFigures(seg);

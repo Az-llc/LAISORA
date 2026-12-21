@@ -22,6 +22,7 @@ import {
   isRefusalErrorProse,
   assistantMessageIdOf,
   isReplacedErrorProse,
+  isCliUnansweredPlaceholder,
   recordedModelOf,
   accountErrorEvent,
   parseRefusalNotice,
@@ -1659,7 +1660,7 @@ async function readHistory(
             fileOrder: parentOrderCounter++,
           });
         }
-        if (text && !refusalIsErrorProse && accountError === undefined) {
+        if (text && !refusalIsErrorProse && accountError === undefined && !isCliUnansweredPlaceholder(obj)) {
           lastTurnActivityTimestamp = recordTime;
           rawEvents.push({
             body: {
@@ -3043,7 +3044,7 @@ function recordHandoffNotice(record: Record<string, unknown>): HandoffNoticeFact
 
 function shownAssistantText(record: Record<string, any>, message: Record<string, any> | null): { text: string; narration: boolean } {
   const read = assistantRecordText(message?.content, record.narration_block_indexes);
-  return isReplacedErrorProse(record, message) ? { ...read, text: "" } : read;
+  return isReplacedErrorProse(record, message) || isCliUnansweredPlaceholder(record) ? { ...read, text: "" } : read;
 }
 
 function recordLineOutcome(value: LineValue, partialTail: boolean): Record<string, unknown> | "malformed" | "partial" {

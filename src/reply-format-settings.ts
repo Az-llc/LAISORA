@@ -1,10 +1,11 @@
 import { configurationDefault, configurationSchema, resolveSettingGroup, type ConfigurationKey } from "./configuration-defaults";
 import { isObjectRecord } from "./object-record";
 
-export const REPLY_FORMAT_SECTION = "replyFormat";
-
 export const REPLY_STYLES = configurationSchema("replyFormat.style").enum as readonly ReplyStyle[];
-export type ReplyStyle = "plain" | "label" | "card" | "lane" | "off";
+export type ReplyStyle = "plain" | "label" | "card" | "lane" | "headline" | "off";
+
+export const REPLY_SHAPE_VARIANTS = configurationSchema("replyFormat.shape").enum as readonly ReplyShapeVariant[];
+export type ReplyShapeVariant = "summary" | "labels";
 
 export const REPLY_LINE_HEIGHT_KEYS = configurationSchema("replyFormat.lineHeight").enum as readonly ReplyLineHeight[];
 export type ReplyLineHeight = "standard" | "wide" | "wider";
@@ -17,6 +18,7 @@ export const VSCODE_CHAT_FONT_SIZE_SETTING = "chat.fontSize";
 const BASE_FONT_SIZE = 13;
 
 export interface ReplyFormatOptions {
+  shape: ReplyShapeVariant;
   style: ReplyStyle;
   alignNumbers: boolean;
   foldSections: boolean;
@@ -29,6 +31,7 @@ export interface ReplyFormatSettings extends ReplyFormatOptions {
 export type ReplyFormatSetting = keyof ReplyFormatOptions;
 
 export const REPLY_FORMAT_SETTING_KEYS: Readonly<Record<ReplyFormatSetting, ConfigurationKey>> = {
+  shape: "replyFormat.shape",
   style: "replyFormat.style",
   alignNumbers: "replyFormat.alignNumbers",
   foldSections: "replyFormat.foldSections",
@@ -37,6 +40,7 @@ export const REPLY_FORMAT_SETTING_KEYS: Readonly<Record<ReplyFormatSetting, Conf
 };
 
 export const DEFAULT_REPLY_FORMAT: ReplyFormatSettings = {
+  shape: configurationDefault<ReplyShapeVariant>(REPLY_FORMAT_SETTING_KEYS.shape),
   style: configurationDefault<ReplyStyle>(REPLY_FORMAT_SETTING_KEYS.style),
   alignNumbers: configurationDefault<boolean>(REPLY_FORMAT_SETTING_KEYS.alignNumbers),
   foldSections: configurationDefault<boolean>(REPLY_FORMAT_SETTING_KEYS.foldSections),
@@ -47,6 +51,7 @@ export const DEFAULT_REPLY_FORMAT: ReplyFormatSettings = {
 
 export function isReplyFormatSettingValue(setting: unknown, value: unknown): boolean {
   switch (setting) {
+    case "shape": return (REPLY_SHAPE_VARIANTS as readonly unknown[]).includes(value);
     case "style": return (REPLY_STYLES as readonly unknown[]).includes(value);
     case "alignNumbers":
     case "foldSections": return typeof value === "boolean";

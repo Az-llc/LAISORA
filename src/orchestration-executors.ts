@@ -55,7 +55,16 @@ export function externalRunStatus(outcome: ExternalRunOutcome): "completed" | "s
 export const AGY_EFFORTS = ["low", "medium", "high"] as const;
 export const AGY_DENIED_ACTIONS = ["write_file", "command", "unsandboxed", "mcp", "execute_url", "download_url", "read_url"] as const;
 export const AGY_TOOL_PERMISSION = "request-review";
-export const AGY_READ_ONLY_SETTINGS = JSON.stringify({ toolPermission: AGY_TOOL_PERMISSION, permissions: { deny: AGY_DENIED_ACTIONS.map((action) => `${action}(*)`) } });
+const AGY_WRITE_ACTION = "write_file";
+function agySettings(permissions: { allow?: string[]; deny: string[] }): string {
+  return JSON.stringify({ toolPermission: AGY_TOOL_PERMISSION, permissions });
+}
+export const AGY_READ_ONLY_SETTINGS = agySettings({ deny: AGY_DENIED_ACTIONS.map((action) => `${action}(*)`) });
+export function agyWorkerSettings(cwd: string, outside: readonly string[]): string {
+  const write = (path: string): string => `${AGY_WRITE_ACTION}(${/^(?:[A-Za-z]:|\\\\)/.test(path) ? path.replace(/\\/g, "/") : path})`;
+  return agySettings({ allow: [write(cwd)],
+    deny: [...outside.map(write), ...AGY_DENIED_ACTIONS.filter((action) => action !== AGY_WRITE_ACTION).map((action) => `${action}(*)`)] });
+}
 export function splitEffortSuffix(id: string, efforts: readonly string[]): { model: string; effort?: string } {
   const at = id.lastIndexOf("-");
   const effort = id.slice(at + 1);
@@ -96,7 +105,6 @@ export interface ExecutorDefinition {
   id: ExecutorId;
   displayName: string;
   kind: "agent" | "external";
-  writable: boolean;
   efforts: readonly string[];
   models(list?: ExternalModelsState): ExecutorModelChoice[] | undefined;
   fallbackEfforts(model: string): readonly string[];
@@ -105,7 +113,9 @@ export interface ExecutorDefinition {
   targetKey(role: string, model: string, effort?: string): string;
   localPath?: readonly string[];
   preamble?: string;
-  argv?: (model: string, effort: string | undefined, cwd: string, minutes: number, prompt: string, role: string) => string[];
+  workerPreamble?: string;
+  workerNeedsOutsidePaths?: boolean;
+  argv?: (model: string, effort: string | undefined, cwd: string, minutes: number, prompt: string, role: string, outside?: readonly string[]) => string[];
   parseOutput?: (output: string, exitCode: number | null, stderr?: string) => { outcome: "ok" | "failed" | "refused"; answer: string; reason?: string; usage?: TokenUsage };
   detect?: (probe: ExecutorProbe) => Promise<ExternalDetection>;
   listModels?: (probe: ExecutorProbe) => Promise<ExternalModelList>;
@@ -116,10 +126,7 @@ export function isExecutorId(value: unknown): value is ExecutorId {
 export function isExternalExecutorId(value: unknown): value is ExternalExecutorId {
   return isExecutorId(value) && EXECUTORS[value].kind === "external";
 }
-const EDITING_ROLE = "worker";
-export function executorServesRole(role: string, executor: ExecutorId): boolean {
-  return role !== EDITING_ROLE || EXECUTORS[executor].writable;
-}
+export function isEditingRole(role: string | undefined): boolean { return role === "worker"; }
 export const RUN_METADATA_MAX = 200;
 const RUN_METADATA = /^[A-Za-z0-9][A-Za-z0-9._:\[\]-]*$/;
 export function isRunMetadata(value: unknown): value is string {
@@ -151,6 +158,8 @@ export const EXTERNAL_TIMEOUT_MIN_MINUTES = configurationBound(EXTERNAL_TIMEOUT_
 export const EXTERNAL_TIMEOUT_MAX_MINUTES = configurationBound(EXTERNAL_TIMEOUT_SETTING_KEY, "maximum");
 export const EXTERNAL_MODEL_LIST_MAX = 100;
 export const EXTERNAL_FAILURE_DETAIL_MAX = 300;
+export const EXTERNAL_OUTSIDE_UNKNOWN = "R-ORC-26: the folders outside the run directory could not be listed, so writing there cannot be refused";
+export const EXTERNAL_OUTSIDE_TOO_LONG = "R-ORC-26: the list of files and folders outside the run directory that the worker is refused leaves no room for the task prompt on the command line; shorten the prompt or choose a cwd whose parent folders hold fewer entries";
 export const EXTERNAL_STDERR_TAIL_MAX = 8192;
 export const CODEX_SANDBOX_SETUP_ERROR = "helper_unknown_error";
 export const CODEX_SANDBOX_EXEC_FAILED = "exec_command failed:";
@@ -265,7 +274,7 @@ export function parseCodexModels(result: unknown): (ExternalModelList & { nextCu
 
 export const EXECUTORS: Record<ExecutorId, ExecutorDefinition> = {
   claude: {
-    id: "claude", writable: true, displayName: "Claude", kind: "agent", efforts: CLAUDE_EFFORTS,
+    id: "claude", displayName: "Claude", kind: "agent", efforts: CLAUDE_EFFORTS,
     models: (list) => list?.state === "ok"
       ? list.models.map(({ id, label }) => ({ model: id, label, efforts: claudeModelEfforts(id) }))
       : CLAUDE_ALIASES.map((model) => ({ model, efforts: claudeModelEfforts(model) })),
@@ -280,7 +289,7 @@ export const EXECUTORS: Record<ExecutorId, ExecutorDefinition> = {
     targetKey: (role, model, effort) => `${ORCHESTRATION_PLUGIN_NAME}:${claudeAgentName(role, model)}${effort ? `-${effort}` : ""}`,
   },
   agy: {
-    id: "agy", writable: false, displayName: "Antigravity", kind: "external", efforts: AGY_EFFORTS,
+    id: "agy", displayName: "Antigravity", kind: "external", efforts: AGY_EFFORTS,
     models: (list) => list?.state === "ok" ? agyModelChoices(list) : undefined,
     fallbackEfforts: () => [],
     normalize: (row, legacy) => { if (!legacy) return row; const split = splitAgyModel(row.model); return { ...row, model: split.model, efforts: split.effort ? [split.effort] : row.efforts }; },
@@ -288,7 +297,13 @@ export const EXECUTORS: Record<ExecutorId, ExecutorDefinition> = {
     targetKey: (role, model, effort) => `${role}/agy@${model}${effort ? `-${effort}` : ""}`,
     localPath: ["agy", "bin"], detect: detectVersion,
     preamble: "You are a read-only reviewer. The command tool is unavailable and fails immediately. Do not list or search directories. Read only the absolute file paths listed below.",
-    argv: (model, effort, cwd, minutes, prompt) => ["--add-dir", cwd, "--settings", AGY_READ_ONLY_SETTINGS, "--print-timeout", `${minutes}m`, "--output-format", "json", "--model", `${model}${effort ? `-${effort}` : ""}`, `--print=${prompt}`],
+    workerPreamble: "You may create and edit files under the current directory with the file tools. Do not commit or run the build. The command tool is unavailable and fails immediately, so you cannot delete, move, or run anything: name the files to delete or move and the checks to run in your reply. Writes outside the current directory are refused; do not work around a refusal. Report the files you changed.",
+    workerNeedsOutsidePaths: true,
+    argv: (model, effort, cwd, minutes, prompt, role, outside) => {
+      if (isEditingRole(role) && !outside) throw new Error(EXTERNAL_OUTSIDE_UNKNOWN);
+      const settings = isEditingRole(role) ? agyWorkerSettings(cwd, outside!) : AGY_READ_ONLY_SETTINGS;
+      return ["--add-dir", cwd, "--settings", settings, "--print-timeout", `${minutes}m`, "--output-format", "json", "--model", `${model}${effort ? `-${effort}` : ""}`, `--print=${prompt}`];
+    },
     parseOutput: (output, code, stderr) => executorResult(output, code, stderr, (text) => {
       const value = JSON.parse(text);
       return { completed: typeof value.status === "string" && value.status.toUpperCase() === "SUCCESS", failed: !!value.error,
@@ -305,14 +320,15 @@ export const EXECUTORS: Record<ExecutorId, ExecutorDefinition> = {
     },
   },
   codex: {
-    id: "codex", writable: true, displayName: "Codex", kind: "external", efforts: CODEX_EFFORTS,
+    id: "codex", displayName: "Codex", kind: "external", efforts: CODEX_EFFORTS,
     models: (list) => list?.state === "ok" ? list.models.map((model) => ({ model: model.id, efforts: model.efforts ?? CODEX_EFFORTS })) : undefined,
     fallbackEfforts: () => CODEX_EFFORTS, normalize: (row) => row,
     legacy: (entry) => legacyEntries(entry.codex).map((row) => ({ executor: "codex", model: typeof row.model === "string" ? row.model : "", efforts: legacyEfforts(row.efforts) })),
     targetKey: (role, model, effort) => `${role}/codex@${model}-${effort}`,
     localPath: ["Programs", "OpenAI", "Codex", "bin"], detect: detectVersion,
     preamble: "You are a read-only reviewer. Review the supplied task and files without modifying files.",
-    argv: (model, effort, _cwd, _minutes, prompt, role) => ["exec", "--skip-git-repo-check", "-s", role === "worker" ? "workspace-write" : "read-only", "-m", model, "-c", `model_reasoning_effort=${effort}`, "--json", prompt],
+    workerPreamble: "You may edit files under the current directory. Do not commit, push, stash, or checkout. Do not run the build. Report the files you changed.",
+    argv: (model, effort, _cwd, _minutes, prompt, role) => ["exec", "--skip-git-repo-check", "-s", isEditingRole(role) ? "workspace-write" : "read-only", "-m", model, "-c", `model_reasoning_effort=${effort}`, "--json", prompt],
     parseOutput: (output, code, stderr) => executorResult(output, code, stderr, (text) => {
       let answer = "", completed = false, failed = false, error: string | undefined, sandboxFailed = false, usage: TokenUsage | undefined;
       for (const line of text.split(/\r?\n/).filter((line) => line.trim())) {

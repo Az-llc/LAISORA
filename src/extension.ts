@@ -62,7 +62,7 @@ import {
   type PersistedOpenTab,
 } from "./session-list-wiring";
 import { ASK_QUALITY_CHECK_SETTING, FILE_LINK_SETTING_KEYS, openWelcome, REPLY_FIGURES_SETTING, userSettingsMessage, welcomeSettingChanged } from "./gateway-host-actions";
-import { REPLY_FORMAT_SECTION, VSCODE_CHAT_FONT_SIZE_SETTING } from "./reply-format-settings";
+import { REPLY_FORMAT_SETTING_KEYS, VSCODE_CHAT_FONT_SIZE_SETTING } from "./reply-format-settings";
 export { settingsStateMessage, setExternalDetectorForTest } from "./gateway-host-actions";
 import { openSettingsPanel, postSettingsState } from "./settings-panel";
 import { postOrchestrationView } from "./conversation-lifecycle";
@@ -85,7 +85,7 @@ function affectsProductConfiguration(e: vscode.ConfigurationChangeEvent, key: st
 }
 
 function affectsReplyFormat(e: vscode.ConfigurationChangeEvent): boolean {
-  return affectsProductConfiguration(e, REPLY_FORMAT_SECTION) || e.affectsConfiguration(VSCODE_CHAT_FONT_SIZE_SETTING);
+  return Object.entries(REPLY_FORMAT_SETTING_KEYS).some(([setting, key]) => setting !== "shape" && affectsProductConfiguration(e, key)) || e.affectsConfiguration(VSCODE_CHAT_FONT_SIZE_SETTING);
 }
 
 const restoringStores = new WeakSet<SessionStore>();
@@ -254,6 +254,7 @@ function activateReady(context: vscode.ExtensionContext): void {
   );
   const displayConfigSub = vscode.workspace.onDidChangeConfiguration?.((e) => {
     if (affectsProductConfiguration(e, TODO_ENABLED_SETTING)) syncTodoSurface();
+    if (affectsProductConfiguration(e, REPLY_FORMAT_SETTING_KEYS.shape)) void refreshReplyShape().finally(postSettingsState);
     if (["enabled", "agents", "externalTimeoutMinutes", "conductorPolicy"]
       .some((key) => affectsProductConfiguration(e, `orchestration.${key}`))
       || affectsProductConfiguration(e, GUARD_ENABLED_SETTING) || affectsProductConfiguration(e, MEMORY_BLOCK_PROJECT_TYPE_SETTING)) {

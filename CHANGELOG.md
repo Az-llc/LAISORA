@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.24.0
+
+- **Headings you can skim.** The reply shape can now have Claude write each heading as a short tag
+  and a one-line summary of that part (for example "Conclusion | The list opens in 0.8 s"), so the
+  headings alone tell you the reply. Choose it with "How headings are written" under the reply shape switch;
+  "Fixed labels" keeps the previous headings. **If you use the reply shape and have not edited its
+  file, it switches to the new headings when LAISORA updates.** Choose "Fixed labels" to go back.
+- **New look: Headline reading.** Tags sit in one column and the text in another, every heading has the
+  same size, and no part is boxed or made louder than the rest, so your eyes move straight down the
+  reply. Replies written with part names only show those names as the tags.
+- Reply figures draw only what was written, and a list of "item: text" lines becomes one panel.
+- Antigravity can be used as a worker: its edits stay in the run folder, and paths outside it and
+  every command are refused.
+- After a reload, a handed-off conversation no longer shows Claude Code's placeholder reply.
+- The placement guard also checks shell commands inside skills.
+- Updated the Claude Agent SDK to 0.3.353 (Claude Code 2.1.353).
+
 ## 1.23.1
 
 - **LAISORA goes back to maximized by itself.** If LAISORA was maximized in the panel or the

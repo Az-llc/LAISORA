@@ -897,9 +897,11 @@ ${ctxJson}`
         options.systemPrompt = { ...prompt, prompt: [prompt.prompt, todoLinkedInstruction(linkedItem)].filter(Boolean).join("\n\n") };
       }
     }
+    const onFailure = honorsHookOnFailure(await cliVersion) ? { onFailure: "block" as const } : {};
     if (this.placement.guardEnabled) {
       const guard: ClaudeCodeSdk.HookCallback = async input => {
-        if (input.hook_event_name !== "PreToolUse") return {};
+        if (input.hook_event_name !== "PreToolUse" && input.hook_event_name !== "PreSkillShellCommand") return {};
+        const hookEventName = input.hook_event_name;
         const delegate = typeof input.agent_id === "string" && input.agent_id.length > 0;
         if (!(delegate ? isFileChangingTool(input.tool_name) : isFileWritingTool(input.tool_name)) && !runsShellCommand(input.tool_name)) return {};
         return failClosedGuard(async () => {
@@ -934,13 +936,14 @@ ${ctxJson}`
           const unchecked = unreadable && input.tool_name !== "Write";
           const destination = memoryDecision?.blocked ? "memory" : decision.destination;
           if ((!memoryDecision?.blocked && !decision.blocked && !unchecked) || !destination) return {};
-          return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny",
+          return { hookSpecificOutput: { hookEventName, permissionDecision: "deny",
             permissionDecisionReason: delegate ? (memoryDecision?.blocked ? memoryGuardReason(memoryDecision, this.placement) : delegateControlRefusal(decision.refusal))
               : unchecked ? PLACEMENT_UNREADABLE_REFUSAL : memoryDecision?.blocked ? memoryGuardReason(memoryDecision, this.placement)
               : decision.reasons.includes("edit-not-applied") ? PLACEMENT_EDIT_NOT_APPLIED_REFUSAL : PLACEMENT_GUARD_REFUSAL } };
-        }, this.opts.log);
+        }, this.opts.log, hookEventName);
       };
       addHooks(options, "PreToolUse", [{ hooks: [guard] }], 0);
+      addHooks(options, "PreSkillShellCommand", [{ ...onFailure, hooks: [guard] }]);
     }
     const delegateContext = [this.placement.guardEnabled ? DELEGATE_PLACEMENT_NOTICE : "", this.orchestrationEnabled ? HANDBACK_DELEGATE_NOTICE : ""].filter(Boolean).join("\n");
     if (delegateContext) {
@@ -1061,7 +1064,6 @@ ${ctxJson}`
     addHooks(options, "PreToolUse", [{ hooks: [delegateForeground] }]);
     const preToolUse = options.hooks?.PreToolUse ?? [];
     if (preToolUse.length) {
-      const onFailure = honorsHookOnFailure(await cliVersion) ? { onFailure: "block" as const } : {};
       options.hooks = { ...(options.hooks ?? {}), PreToolUse: [{ ...onFailure, hooks: [async (input, id, context) => {
         type PreToolUseSpecific = Extract<NonNullable<ClaudeCodeSdk.SyncHookJSONOutput["hookSpecificOutput"]>, { hookEventName: "PreToolUse" }>;
         let rest: ClaudeCodeSdk.SyncHookJSONOutput = {};

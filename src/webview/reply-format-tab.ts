@@ -6,11 +6,11 @@ import { appearanceSectionTitle } from "./accent-settings";
 import { createReplyFormatPreview } from "./reply-format-preview";
 import { settingsGeneralTitle } from "../settings-labels";
 import {
-  REPLY_FONT_SIZES, REPLY_LINE_HEIGHT_KEYS, REPLY_STYLES,
-  type ReplyFormatSetting, type ReplyFormatSettings, type ReplyLineHeight, type ReplyStyle,
+  REPLY_FONT_SIZES, REPLY_LINE_HEIGHT_KEYS, REPLY_SHAPE_VARIANTS, REPLY_STYLES,
+  type ReplyFormatSetting, type ReplyFormatSettings, type ReplyLineHeight, type ReplyShapeVariant, type ReplyStyle,
 } from "../reply-format-settings";
 
-type SegmentedSetting = "style" | "lineHeight" | "fontSize";
+type SegmentedSetting = "shape" | "style" | "lineHeight" | "fontSize";
 type SwitchSetting = "alignNumbers" | "foldSections";
 type SettingValue = ReplyFormatSettings[ReplyFormatSetting];
 
@@ -27,8 +27,13 @@ function styleLabels(): Record<ReplyStyle, { label: string; note: string }> {
     label: { label: l10n.t("Labels and rules"), note: l10n.t("Turns headings into labels and separates the evidence with rules. What you need to do is shown with a left line and a strong label.") },
     card: { label: l10n.t("Colored cards"), note: l10n.t("Puts the conclusion on a filled band and frames what you need to do and each evidence item.") },
     lane: { label: l10n.t("Left lines"), note: l10n.t("Runs a line down the left of each part and fills only what you need to do.") },
+    headline: { label: l10n.t("Headline reading"), note: l10n.t("Draws every heading at the same size, with the tags in one column and the text in the next, so your eye runs straight down the headings. The kind of each part shows only in the colour of its tag.") },
     off: { label: l10n.t("Off"), note: l10n.t("Shows replies as ordinary text. Numbers are not aligned and parts are not folded.") },
   };
+}
+
+function shapeLabels(): Record<ReplyShapeVariant, string> {
+  return { summary: l10n.t("Summary of the part"), labels: l10n.t("Fixed labels") };
 }
 
 function lineHeightLabels(): Record<ReplyLineHeight, string> {
@@ -38,7 +43,7 @@ function lineHeightLabels(): Record<ReplyLineHeight, string> {
 export function createReplyFormatTab(category: HTMLElement, write: (setting: ReplyFormatSetting, value: SettingValue) => number, openAppearance: () => void): ReplyFormatTab {
   let settings: ReplyFormatSettings | undefined;
   let previewKey = "";
-  const pending: Record<ReplyFormatSetting, { readonly id: number; readonly value: SettingValue } | null> = { style: null, alignNumbers: null, foldSections: null, lineHeight: null, fontSize: null };
+  const pending: Record<ReplyFormatSetting, { readonly id: number; readonly value: SettingValue } | null> = { shape: null, style: null, alignNumbers: null, foldSections: null, lineHeight: null, fontSize: null };
 
   const request = (setting: ReplyFormatSetting, value: SettingValue): void => {
     if (settings === undefined || pending[setting] !== null || settings[setting] === value) return;
@@ -79,6 +84,9 @@ export function createReplyFormatTab(category: HTMLElement, write: (setting: Rep
 
   const styles = styleLabels();
   const layoutCard = section(controls, l10n.t("Reply layout"));
+  const shapes = shapeLabels();
+  const shapeText = row(layoutCard, l10n.t("How headings are written"), l10n.t("How the reply shape has Claude write each heading: a short tag and a one-line summary of that part, so the headings alone tell you the reply, or only the name of the part. If the installed reply-shape file is still as LAISORA wrote it, the file is rewritten right away and the change applies to conversations started afterwards."),
+    segmented("shape", REPLY_SHAPE_VARIANTS.map((variant) => [variant, shapes[variant]] as const)), checkedRadio("shape"));
   const styleGroup = segmented("style", REPLY_STYLES.map((style) => [style, styles[style].label] as const), "settings-reply-segmented-wrap");
   const styleText = row(layoutCard, l10n.t("Reply appearance"), l10n.t("Choose how headings, dividers and emphasis are drawn in Claude's replies. The reply text and what is copied do not change."), styleGroup, checkedRadio("style"));
   styleText.parentElement?.classList.add("settings-row-stack");
@@ -100,7 +108,7 @@ export function createReplyFormatTab(category: HTMLElement, write: (setting: Rep
     segmented("fontSize", REPLY_FONT_SIZES.map((size) => [size, size === "vscode" ? l10n.t("Match VS Code") : `${size} px`] as const)), checkedRadio("fontSize"));
   const lineHeightText = row(textCard, l10n.t("Line spacing"), l10n.t("The space between the lines of a reply. Wider spacing makes the lines of a long reply easier to follow."),
     segmented("lineHeight", REPLY_LINE_HEIGHT_KEYS.map((key) => [key, lineHeights[key]] as const)), checkedRadio("lineHeight"));
-  const texts: Record<ReplyFormatSetting, HTMLElement> = { style: styleText, alignNumbers: alignNumbersText, foldSections: foldSectionsText, fontSize: fontSizeText, lineHeight: lineHeightText };
+  const texts: Record<ReplyFormatSetting, HTMLElement> = { shape: shapeText, style: styleText, alignNumbers: alignNumbersText, foldSections: foldSectionsText, fontSize: fontSizeText, lineHeight: lineHeightText };
 
   const head = element("div", "settings-reply-preview-head");
   const body = element("div", "settings-reply-preview-body");

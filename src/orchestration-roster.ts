@@ -1,7 +1,7 @@
 import { configurationDefault } from "./configuration-defaults";
 import { CONDUCTOR_CONTROL_LINE } from "./placement-line";
 import { EXECUTORS, EXTERNAL_EXECUTORS, CLAUDE_EFFORTS, CODEX_EFFORTS, canonicalExecutorEfforts, isOrchestrationEffort, claudeAgentName,
-  executorModelList, executorServesRole, isExecutorId, isExternalExecutorId, isExternalModel, rowComplete, EXTERNAL_MODEL_LIST_MAX, EXTERNAL_TIMEOUT_DEFAULT_MINUTES, EXTERNAL_TIMEOUT_MAX_MINUTES, EXTERNAL_TIMEOUT_MIN_MINUTES,
+  executorModelList, isExecutorId, isExternalExecutorId, isExternalModel, rowComplete, EXTERNAL_MODEL_LIST_MAX, EXTERNAL_TIMEOUT_DEFAULT_MINUTES, EXTERNAL_TIMEOUT_MAX_MINUTES, EXTERNAL_TIMEOUT_MIN_MINUTES,
   PROBE_REASON, type ExecutorId, type ExecutorRow, type ExternalExecutorId, type ExternalModel, type ExternalModels, type ExternalDetection, type OrchestrationEffort } from "./orchestration-executors";
 import { isExactObjectRecord } from "./object-record";
 export * from "./orchestration-executors";
@@ -219,11 +219,10 @@ export interface ExternalRow {
 }
 export function externalExecutorName(executor: ExecutorId): string { return EXECUTORS[executor].displayName; }
 export function orchestrationExternalTargets(roster: readonly OrchestrationRow[], models?: ExternalModels, log?: (message: string) => void): readonly ExternalRow[] {
-  const excluded: string[] = [], nonWritable: string[] = [];
+  const excluded: string[] = [];
   const targets = roster.filter((entry) => entry.enabled).flatMap((entry) => entry.rows.flatMap((row) => {
     if (!isExternalExecutorId(row.executor)) return [];
     const executor = row.executor, definition = EXECUTORS[executor];
-    if (!executorServesRole(entry.role, executor)) { nonWritable.push(`${entry.role}/${executor}@${row.model}`); return []; }
     const supported = definition.models(executorModelList(executor, models))?.find((choice) => choice.model === row.model)?.efforts;
     return selectedEfforts(row, models).flatMap((effort) => {
       const target = definition.targetKey(entry.role, row.model, effort);
@@ -231,7 +230,6 @@ export function orchestrationExternalTargets(roster: readonly OrchestrationRow[]
       return [Object.freeze({ target, role: entry.role, enabled: true, executor, model: row.model, description: entry.description, ...(effort ? { effort } : {}) })];
     });
   }));
-  if (nonWritable.length) log?.(`R-ORC-26: ${nonWritable.join(", ")} excluded: executor cannot edit files`);
   if (excluded.length) log?.(`R-ORC-12: ${excluded.join(", ")} excluded: effort not supported by model`);
   return Object.freeze(targets);
 }
@@ -249,7 +247,7 @@ export function estimateTokens(text: string): number {
   }
   return Math.ceil(asciiChars / 4 + nonAsciiChars / 1.5);
 }
-export const EXTERNAL_CAPABILITIES = "Explorer and reviewer external targets are read-only and return only text. Worker Codex targets may edit files under the chosen working directory, never commit, and cannot run the build; the conductor runs checks and commits.";
+export const EXTERNAL_CAPABILITIES = "Explorer and reviewer external targets are read-only and return only text. Worker external targets may edit files under the chosen working directory, never commit, and cannot run the build; Antigravity workers cannot run any command, so they cannot delete or move files either. The conductor runs checks and commits.";
 export const EXTERNAL_EXECUTOR_NAMES = EXTERNAL_EXECUTORS.map((definition) => definition.displayName).join(" and ");
 export function externalUsageNote(subject: string): string {
   return `${subject} cost no Claude usage. ${EXTERNAL_CAPABILITIES}`;

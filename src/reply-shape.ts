@@ -1,5 +1,6 @@
 import { isObjectRecord } from "./object-record";
 import { uiLanguage } from "./ui-language";
+import { REPLY_SHAPE_VARIANTS, type ReplyShapeVariant } from "./reply-format-settings";
 
 export const REPLY_SHAPE_STYLE = "low-load-report";
 export const REPLY_SHAPE_TEMPLATE = ["media", "reply-shape.md"] as const;
@@ -17,43 +18,69 @@ export const REPLY_SHAPE_WORDS: Record<ReplyShapeLocale, Record<string, string>>
     earlierOption: "the earlier option", above: "above", asMentioned: "as mentioned", thatMatter: "that matter", some: "some", aLot: "a lot", probably: "probably A; to confirm, B", nowItIs: "now it is A",
   },
 };
+const REPLY_SHAPE_TAGS: Record<ReplyShapeLocale, Record<string, string>> = {
+  ja: { youDo: "すること", unverified: "未確認", sep: "｜" },
+  en: { youDo: "To do", unverified: "Unverified", sep: " | " },
+};
 const REPLY_SHAPE_LOCALES = Object.keys(REPLY_SHAPE_WORDS) as ReplyShapeLocale[];
+export const REPLY_SHAPE_SEPARATORS: readonly string[] = [...new Set(Object.values(REPLY_SHAPE_TAGS).map((tags) => tags.sep.trim()))];
+export const REPLY_SHAPE_PARTS = ["conclusion", "youDo", "premise", "options", "evidence", "unverified", "details"] as const;
+export type ReplyShapePart = typeof REPLY_SHAPE_PARTS[number];
+
+export function replyShapeWords(locale: ReplyShapeLocale, variant: ReplyShapeVariant): Readonly<Record<string, string>> {
+  return variant === "summary" ? { ...REPLY_SHAPE_WORDS[locale], ...REPLY_SHAPE_TAGS[locale] } : REPLY_SHAPE_WORDS[locale];
+}
+
+export const REPLY_SHAPE_EDITIONS: ReadonlyArray<{ readonly locale: ReplyShapeLocale; readonly variant: ReplyShapeVariant }> =
+  REPLY_SHAPE_LOCALES.flatMap((locale) => REPLY_SHAPE_VARIANTS.map((variant) => ({ locale, variant })));
 
 export function replyShapeLocale(language: string): ReplyShapeLocale {
   return uiLanguage(language);
 }
 
-export function renderReplyShape(template: string, locale: ReplyShapeLocale): string {
-  return template.replace(/\{\{(\w+)\}\}/g, (whole, key: string) => {
-    const word = key === "style" ? REPLY_SHAPE_STYLE : REPLY_SHAPE_WORDS[locale][key];
-    if (word === undefined) throw new Error(`reply shape template has an unknown part ${whole}`);
-    return word;
-  });
+export function renderReplyShape(template: string, locale: ReplyShapeLocale, variant: ReplyShapeVariant): string {
+  const words = replyShapeWords(locale, variant);
+  return template
+    .replace(/\{\{#(\w+)\}\}([\s\S]*?)\{\{\/\1\}\}/g, (whole, name: string, body: string) => {
+      if (!(REPLY_SHAPE_VARIANTS as readonly string[]).includes(name)) throw new Error(`reply shape template has an unknown variant ${whole.slice(0, 40)}`);
+      return name === variant ? body : "";
+    })
+    .replace(/\{\{(\w+)\}\}/g, (whole, key: string) => {
+      const word = key === "style" ? REPLY_SHAPE_STYLE : words[key];
+      if (word === undefined) throw new Error(`reply shape template has an unknown part ${whole}`);
+      return word;
+    });
 }
 
 export function isBundledReplyShape(file: string, template: string): boolean {
-  return REPLY_SHAPE_LOCALES.some((locale) => renderReplyShape(template, locale) === file);
+  return REPLY_SHAPE_EDITIONS.some(({ locale, variant }) => renderReplyShape(template, locale, variant) === file);
 }
 
-export type ReplyShapeRecord = { file: string; sha256: string; locale: ReplyShapeLocale };
+export type ReplyShapeRecord = { file: string; sha256: string; locale: ReplyShapeLocale; variant: ReplyShapeVariant };
 export type ReplyShapeRefresh = { write?: string; record: ReplyShapeRecord };
 
 export function replyShapeRecordOf(value: unknown): ReplyShapeRecord | undefined {
   if (!isObjectRecord(value)) return undefined;
   const { file, sha256, locale } = value;
-  return typeof file === "string" && typeof sha256 === "string" && REPLY_SHAPE_LOCALES.includes(locale as ReplyShapeLocale)
-    ? { file, sha256, locale: locale as ReplyShapeLocale } : undefined;
+  const variant = value.variant ?? "labels";
+  return typeof file === "string" && typeof sha256 === "string" && REPLY_SHAPE_LOCALES.includes(locale as ReplyShapeLocale) && (REPLY_SHAPE_VARIANTS as readonly unknown[]).includes(variant)
+    ? { file, sha256, locale: locale as ReplyShapeLocale, variant: variant as ReplyShapeVariant } : undefined;
 }
 
-export function replyShapeRefresh(file: string, installed: string | undefined, template: string, record: ReplyShapeRecord | undefined, sha256: (text: string) => string): ReplyShapeRefresh | undefined {
+export function replyShapeRefresh(file: string, installed: string | undefined, template: string, record: ReplyShapeRecord | undefined, variant: ReplyShapeVariant, sha256: (text: string) => string): ReplyShapeRefresh | undefined {
   if (installed === undefined) return undefined;
   const installedHash = sha256(installed);
   if (record !== undefined && record.file === file && record.sha256 === installedHash) {
-    const expected = renderReplyShape(template, record.locale);
-    return expected === installed ? undefined : { write: expected, record: { file, sha256: sha256(expected), locale: record.locale } };
+    const expected = renderReplyShape(template, record.locale, variant);
+    if (expected === installed && record.variant === variant) return undefined;
+    const next = { file, sha256: sha256(expected), locale: record.locale, variant };
+    return expected === installed ? { record: next } : { write: expected, record: next };
   }
-  const locale = REPLY_SHAPE_LOCALES.find((candidate) => renderReplyShape(template, candidate) === installed);
-  return locale === undefined ? undefined : { record: { file, sha256: installedHash, locale } };
+  const edition = REPLY_SHAPE_EDITIONS.find((candidate) => renderReplyShape(template, candidate.locale, candidate.variant) === installed);
+  if (edition === undefined) return undefined;
+  if (edition.variant === variant || (record !== undefined && record.file !== file)) return { record: { file, sha256: installedHash, ...edition } };
+  const expected = renderReplyShape(template, edition.locale, variant);
+  return { write: expected, record: { file, sha256: sha256(expected), locale: edition.locale, variant } };
 }
 
 export function replyShapeState(installed: string | undefined, template: string, outputStyle: unknown): ReplyShapeState {

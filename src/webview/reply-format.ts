@@ -1,6 +1,8 @@
 import * as l10n from "@vscode/l10n";
-import { REPLY_SHAPE_WORDS } from "../reply-shape";
+import { REPLY_SHAPE_EDITIONS, REPLY_SHAPE_PARTS, REPLY_SHAPE_SEPARATORS, REPLY_SHAPE_WORDS, replyShapeWords, type ReplyShapePart } from "../reply-shape";
+import { escapeRegExp } from "../regexp-escape";
 import { DEFAULT_REPLY_FORMAT, REPLY_LINE_HEIGHTS, replyFontScale, type ReplyFormatSettings } from "../reply-format-settings";
+import { KV_KEY } from "../reply-figure-syntax";
 import { REPLY_FIGURE_SELECTOR, replyFigureSource } from "./reply-figures";
 import { SEG_CHUNK_CLASS, SEG_COMMITTED_CLASS, SEG_TAIL_CLASS } from "./turn-layout";
 
@@ -9,8 +11,29 @@ export type SectionKind = "lead" | "action" | "basis" | "unsure" | "other" | "so
 export const REPLY_ROOTS = ".assistant-seg, .block.assistant";
 export const SOURCES_LABELS: readonly string[] = ["Sources", "出典"];
 
-const HEADING_KINDS: ReadonlyArray<readonly [string, SectionKind]> = [["conclusion", "lead"], ["youDo", "action"], ["evidence", "basis"], ["unverified", "unsure"]];
+const PART_KINDS: Readonly<Record<ReplyShapePart, SectionKind>> = { conclusion: "lead", youDo: "action", premise: "other", options: "other", evidence: "basis", unverified: "unsure", details: "other" };
+const HEADING_KINDS = Object.entries(PART_KINDS).filter(([, kind]) => kind !== "other");
 const SHAPE_WORDS = Object.values(REPLY_SHAPE_WORDS);
+const TAG_KINDS: ReadonlyMap<string, SectionKind> = new Map(REPLY_SHAPE_EDITIONS.flatMap(({ locale, variant }) => {
+  const words = replyShapeWords(locale, variant);
+  return REPLY_SHAPE_PARTS.map((part) => [words[part].toLowerCase(), PART_KINDS[part]] as const);
+}));
+const PART_NAMES: ReadonlySet<string> = new Set(REPLY_SHAPE_EDITIONS.flatMap(({ locale, variant }) => {
+  const words = replyShapeWords(locale, variant);
+  return REPLY_SHAPE_PARTS.flatMap((part) => nameParts(words[part]));
+}));
+const MARKER = new RegExp(`^(\\s*)(.+?)(\\s*)(${REPLY_SHAPE_SEPARATORS.map(escapeRegExp).join("|")})(\\s*)`);
+
+export interface HeadingMarker { readonly kind: SectionKind; readonly tagStart: number; readonly tagEnd: number; readonly barStart: number; readonly barEnd: number; readonly summaryStart: number }
+
+export function headingMarker(heading: string): HeadingMarker | null {
+  const m = MARKER.exec(heading);
+  const kind = m === null ? undefined : TAG_KINDS.get(m[2].toLowerCase());
+  if (m === null || kind === undefined) return null;
+  const tagEnd = m[1].length + m[2].length;
+  const barStart = tagEnd + m[3].length;
+  return { kind, tagStart: m[1].length, tagEnd, barStart, barEnd: barStart + m[4].length, summaryStart: m[0].length };
+}
 
 function nameParts(word: string): string[] {
   const name = word.toLowerCase();
@@ -22,6 +45,8 @@ function headingName(heading: string): string {
 }
 
 export function sectionKindOf(heading: string): SectionKind {
+  const marker = headingMarker(heading);
+  if (marker !== null) return marker.kind;
   const name = headingName(heading);
   if (SOURCES_LABELS.some((label) => label.toLowerCase() === name)) return "sources";
   return HEADING_KINDS.find(([key]) => SHAPE_WORDS.some((words) => nameParts(words[key]).includes(name)))?.[1] ?? "other";
@@ -52,7 +77,6 @@ const ARROW = "(?:[→⇒]|[-=]>)";
 const CONTINUED = `(?!\\s*(?:${ARROW}|[〜～~/／–-])?\\s*${QUALIFIER}\\d)`;
 const VALUE_PART = new RegExp(`(?:${ARROW}\\s*)?${QUALIFIER}${NUMBER}\\s?${UNIT}`, "g");
 const METRIC_VALUE = new RegExp(`^(\\s*${QUALIFIER})(${NUMBER})(\\s?${UNIT})((?:\\s*(?:${ARROW}\\s*${QUALIFIER})?${NUMBER}\\s?${UNIT})*)${UNIT_END}${CONTINUED}([。.、，,]?)`);
-const KV_KEY = /^(\s*[^:：。\n]{1,24}?[:：])(?![\d\\/])/;
 const SOURCES_LINE = /^\s*([^:：\n]{1,24})[:：]/;
 
 export interface MetricValue { prefix: string; number: string; unit: string; more: string; stop: string; rest: string }
@@ -75,6 +99,12 @@ const SECTION_CLASS = "rv-sec";
 const FOLD_HEAD_CLASS = "rv-fold-head";
 const HEADING_CLASS = "md-h4";
 const NONE_CLASS = "md-h-none";
+const TAG_CLASS = "rv-tag";
+const TAG_SEP_CLASS = "rv-tag-sep";
+const TAG_GAP_CLASS = "rv-tag-gap";
+const HEAD_LINE_CLASS = "rv-head-line";
+const HEAD_TEXT_CLASS = "rv-head-text";
+const HEAD_TAG_CLASS = "rv-head-tag";
 const UNIT_CLASS = "rv-metric-unit";
 const CHUNKS_CLASS = "rv-chunks";
 const CHUNK_START_CLASS = "rv-chunk-start";
@@ -83,6 +113,13 @@ const MARKABLE_BLOCKS = ".md-line, ul, ol, .md-quote, .md-table";
 const NUMBER_SKIP = "code, a, .file-link, .md-h, .rv-metric-val, button, .code-copy-status, mark, input";
 const UNFOLDED_KINDS: readonly SectionKind[] = ["lead", "action"];
 const METRIC_KINDS: readonly SectionKind[] = ["basis", "other"];
+const KV_PANEL_KINDS: readonly SectionKind[] = ["basis", "unsure", "other"];
+const KV_PANEL_CLASS = "rv-kv";
+const MIN_KV_ITEMS = 2;
+const KV_KEY_ELEMENTS = "strong, code, a, .file-link";
+const LINK_CONTROLS = ".link-copy-button, .code-copy-status";
+const LEADING_COLON = /^\s*[:：](?![\d\\/])/;
+const TRAILING_COLON = /[:：]\s*$/;
 
 // Text split by foreign marks stops metricValueMatch and kvKeyMatch from matching, so find highlights come off before any reshape (RFM-dom-find).
 let beforeReshape: (container: HTMLElement) => void = () => undefined;
@@ -212,6 +249,36 @@ function mergeNone(nodes: readonly Node[], finished: boolean): void {
   }
 }
 
+function headingContent(heading: HTMLElement, after: Node | null): Node[] {
+  const nodes: Node[] = [];
+  for (let node = after === null ? heading.firstChild : after.nextSibling; node !== null; node = node.nextSibling) if (!(isElement(node) && node.classList.contains(NONE_CLASS))) nodes.push(node);
+  return nodes;
+}
+
+function markHeadingTag(heading: HTMLElement): void {
+  const text = headingText(heading);
+  const marker = headingMarker(text);
+  const first = heading.firstChild;
+  if (marker === null) {
+    const content = headingContent(heading, null);
+    if (PART_NAMES.has(headingName(text)) && content.length > 0) wrapNodes(content, HEAD_TAG_CLASS);
+    return;
+  }
+  if (!isText(first) || first.data.length < marker.summaryStart) return;
+  const tag = first.splitText(marker.tagStart);
+  const gapBefore = tag.splitText(marker.tagEnd - marker.tagStart);
+  const bar = gapBefore.splitText(marker.barStart - marker.tagEnd);
+  const gapAfter = bar.splitText(marker.barEnd - marker.barStart);
+  const after = gapAfter.splitText(marker.summaryStart - marker.barEnd);
+  const line = wrapNodes(headingContent(heading, tag.previousSibling), HEAD_LINE_CLASS);
+  wrapNodes([tag], TAG_CLASS);
+  for (const gap of [gapBefore, gapAfter]) if (gap.data !== "") wrapNodes([gap], TAG_GAP_CLASS);
+  wrapNodes([bar], TAG_SEP_CLASS);
+  const parts = Array.from(line.childNodes);
+  const summary = wrapNodes(parts.slice(parts.indexOf(after)), HEAD_TEXT_CLASS);
+  if (isNoneText(summary.textContent ?? "")) summary.classList.add(NONE_CLASS);
+}
+
 function section(kind: SectionKind): HTMLElement {
   const sec = wrapper("section", SECTION_CLASS);
   sec.dataset.kind = kind;
@@ -227,6 +294,7 @@ function wrapSections(nodes: readonly Node[]): HTMLElement[] {
       continue;
     }
     if (isHeading(node)) {
+      markHeadingTag(node);
       current = section(sectionKindOf(headingText(node)));
       node.before(current);
       sections.push(current);
@@ -339,6 +407,63 @@ function markNumbers(block: HTMLElement): void {
   }
 }
 
+interface KvPlan { body: HTMLElement; keyNodes: number; cut: number | null }
+
+function kvPlan(li: HTMLElement): KvPlan | null {
+  if (li.classList.contains("rv-metric")) return null;
+  const body = itemBody(li);
+  if (body === li ? li.querySelector(":scope > ul, :scope > ol") !== null : li.childNodes.length > 1) return null;
+  const nodes = Array.from(body.childNodes);
+  const lead = nodes.findIndex((node) => !(isText(node) && node.data === ""));
+  if (lead < 0) return null;
+  const first = nodes[lead];
+  let end = lead + 1;
+  while (end < nodes.length && isElement(nodes[end]) && (nodes[end] as HTMLElement).matches(LINK_CONTROLS)) end++;
+  const next = nodes[end];
+  let plan: KvPlan;
+  if (isElement(first) && (first.classList.contains("rv-kv-key") || (first.matches(KV_KEY_ELEMENTS) && TRAILING_COLON.test(first.textContent ?? "")))) plan = { body, keyNodes: end, cut: null };
+  else if (isElement(first) && first.matches(KV_KEY_ELEMENTS) && next !== undefined && isText(next)) {
+    const colon = LEADING_COLON.exec(next.data);
+    if (colon === null) return null;
+    plan = { body, keyNodes: end, cut: colon[0].length };
+  } else return null;
+  const valueStart = nodes[plan.keyNodes];
+  const value = valueStart === undefined ? "" : textFrom(valueStart).slice(plan.cut ?? 0);
+  return value.trim() === "" || metricValueMatch(value) !== null ? null : plan;
+}
+
+function hideColon(key: HTMLElement): void {
+  const walker = document.createTreeWalker(key, NodeFilter.SHOW_TEXT);
+  let last: Text | null = null;
+  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) if (TRAILING_COLON.test((node as Text).data)) last = node as Text;
+  if (last === null) return;
+  const colon = last.splitText(last.data.search(TRAILING_COLON));
+  colon.splitText(1);
+  wrapNodes([colon], "l-visually-hidden");
+}
+
+function markKvPanel(list: HTMLElement): void {
+  const items = Array.from(list.children).filter(isElement);
+  if (items.length < MIN_KV_ITEMS || items.some((li) => li.tagName !== "LI")) return;
+  const plans = items.map(kvPlan);
+  if (plans.some((plan) => plan === null)) return;
+  for (const plan of plans as KvPlan[]) {
+    const nodes = Array.from(plan.body.childNodes);
+    const keyNodes = nodes.slice(0, plan.keyNodes);
+    if (plan.cut !== null) {
+      const colon = nodes[plan.keyNodes] as Text;
+      colon.splitText(plan.cut);
+      keyNodes.push(colon);
+    }
+    const key = wrapNodes(keyNodes, "rv-kv-name");
+    hideColon(key);
+    const rest: Node[] = [];
+    for (let node = key.nextSibling; node !== null; node = node.nextSibling) rest.push(node);
+    wrapNodes(rest, "rv-kv-text");
+  }
+  list.classList.add(KV_PANEL_CLASS);
+}
+
 function markBlocks(nodes: readonly Node[], kind: SectionKind, alignNumbers: boolean): void {
   for (const block of nodes) {
     if (!isElement(block) || !block.matches(MARKABLE_BLOCKS)) continue;
@@ -348,6 +473,7 @@ function markBlocks(nodes: readonly Node[], kind: SectionKind, alignNumbers: boo
       items.forEach(markMetricRow);
       new Set(items.map((li) => li.parentElement)).forEach((list) => { if (list !== null) shareUnitWidth(list); });
     }
+    if (block.tagName === "UL" && KV_PANEL_KINDS.includes(kind)) markKvPanel(block);
     markNumbers(block);
   }
 }
@@ -434,10 +560,12 @@ function revertNodes(container: HTMLElement, nodes: readonly Node[]): void {
       none.remove();
       head.after(line);
     }
-    el.querySelectorAll("li.rv-metric").forEach((li) => {
-      li.classList.remove("rv-metric");
-      if (li.classList.length === 0) li.removeAttribute("class");
-    });
+    for (const [selector, name] of [["li.rv-metric", "rv-metric"], [`ul.${KV_PANEL_CLASS}`, KV_PANEL_CLASS]]) {
+      [...(el.matches(selector) ? [el] : []), ...Array.from(el.querySelectorAll(selector))].forEach((marked) => {
+        marked.classList.remove(name);
+        if (marked.classList.length === 0) marked.removeAttribute("class");
+      });
+    }
   }
   const wrappers = elements.flatMap((el) => [...(el.hasAttribute(WRAP_ATTRIBUTE) ? [el] : []), ...Array.from(el.querySelectorAll<HTMLElement>(`[${WRAP_ATTRIBUTE}]`))]);
   const parents = new Set<Node>();

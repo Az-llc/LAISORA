@@ -18,6 +18,10 @@ export interface WelcomeUiNames { menuGlyph: string; handoffItem: string; appear
 
 export function welcomeNews(): Readonly<Record<string, readonly WelcomeNewsItem[]>> {
   return {
+    "1.24.0": [
+      { kind: "new", text: l10n.t("The reply shape now has Claude write each heading as a short tag and a one-line summary of that part, so the headings alone tell you the reply. If you use the reply shape and have not edited its file, it has switched to these headings; choose Fixed labels under the reply shape to go back."), setting: "replyFormat" },
+      { kind: "new", text: l10n.t("New look, Headline reading: tags in one column and text in another, every heading the same size, so your eyes move straight down the reply."), setting: "replyFormat" },
+    ],
     "1.23.1": [],
     "1.23.0": [
       { kind: "new", text: l10n.t("Claude's replies can now be laid out for easier reading: pick a look, align the numbers in a column, fold the parts from the evidence down, and change the text size and line spacing. Turn on the reply shape at the top of the same page first: the look, the column and the folding apply to replies written in it."), setting: "replyFormat" },

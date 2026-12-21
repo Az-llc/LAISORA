@@ -1,23 +1,26 @@
 import * as l10n from "@vscode/l10n";
 import type { MdListNode, MdNode, MdTableNode } from "../markdown-ast";
-import { CHANGE_ARROW, FLOW_MARKS, GRADE_MARKS, NOTE_SEPARATOR, RECOMMENDED_WORDS, STATUS_MARKS } from "../reply-figure-syntax";
+import { CHANGE_ARROW, FLOW_MARKS, GRADE_MARKS, KV_KEY, NOTE_SEPARATOR, RECOMMENDED_WORDS, STATUS_MARKS } from "../reply-figure-syntax";
 import { element } from "./element";
 
 export type Inline = readonly MdNode[];
-export type StatusState = "ok" | "ng" | "you" | "wait";
+export type StatusState = "ok" | "ng" | "wait";
 export type FlowState = "done" | "now" | "todo";
 export type CompareGrade = "good" | "mid" | "bad";
 
 export interface StatusRow { state: StatusState; name: Inline; note: Inline }
-export interface ChangePair { before: Inline; after: Inline; removed: [number, number]; added: [number, number] }
-export interface CompareCell { mark: string; grade: CompareGrade; criterion: Inline; note: Inline }
+export interface ChangePair { name: Inline; colon: string; before: Inline; after: Inline; removed: [number, number]; added: [number, number] }
+export interface GradeCell { mark: string; grade: CompareGrade; note: Inline }
+export interface CompareCell extends GradeCell { criterion: Inline }
+export interface GradeRow { label: Inline; cells: GradeCell[] }
 export interface CompareOption { title: Inline; recommended: boolean; cells: CompareCell[] }
 export interface FlowStep { state: FlowState; title: Inline; meta: Inline; metaText: string }
 
 export type ReplyFigure =
   | { kind: "status"; rows: StatusRow[] }
-  | { kind: "change"; pairs: ChangePair[] }
+  | { kind: "change"; named: boolean; pairs: ChangePair[] }
   | { kind: "compare"; options: CompareOption[] }
+  | { kind: "grade"; head: Inline[]; aligns: (string | null)[]; rows: GradeRow[] }
   | { kind: "flow"; start: number; steps: FlowStep[] };
 
 export type InlineRenderer = (nodes: Inline, into: HTMLElement) => void;
@@ -33,7 +36,8 @@ const CHANGE_SPLIT = new RegExp(escape(CHANGE_ARROW));
 const NOTE_SPLIT = new RegExp(`${escape(NOTE_SEPARATOR)}|:\\s`);
 const RECOMMENDED = new RegExp(`\\s*[（(](?:${RECOMMENDED_WORDS.map(escape).join("|")})[）)]\\s*`, "i");
 const TAIL_NOTE = /\s*[（(]([^（）()]*)[）)]$/;
-const ADDRESSES_YOU = /あなた|\byou\b/i;
+const MIN_CHANGE_ITEMS = 2;
+const MARK_SHARED_SHARE = 0.5;
 const FIGURE_CLASS = "reply-figure";
 
 interface Flat { text: string; plain: boolean[] }
@@ -122,8 +126,7 @@ function detectStatus(items: readonly Item[]): ReplyFigure | null {
     const noteStart = split === null ? end : split.index + split[0].length;
     const name = trimmedSlice(rest, 0, split === null ? end : split.index);
     const note = trimmedSlice(rest, noteStart, end);
-    const state: StatusState = mark[1] === STATUS_MARKS.ok ? "ok" : mark[1] === STATUS_MARKS.ng ? "ng"
-      : ADDRESSES_YOU.test(rest.flat.text.slice(noteStart)) ? "you" : "wait";
+    const state: StatusState = mark[1] === STATUS_MARKS.ok ? "ok" : mark[1] === STATUS_MARKS.ng ? "ng" : "wait";
     rows.push({ state, name, note });
   }
   return { kind: "status", rows };
@@ -142,24 +145,49 @@ function diffRanges(before: string, after: string): { removed: [number, number];
   while (p < a.length && p < b.length && a[p] === b[p]) p++;
   let s = 0;
   while (s < a.length - p && s < b.length - p && a[a.length - 1 - s] === b[b.length - 1 - s]) s++;
+  if (p + s < Math.min(a.length, b.length) * MARK_SHARED_SHARE) return { removed: [0, 0], added: [0, 0] };
   const ao = codePointOffsets(before);
   const bo = codePointOffsets(after);
   return { removed: [ao[p], ao[a.length - s]], added: [bo[p], bo[b.length - s]] };
 }
 
+function nameEnd(item: Item, arrowAt: number): number | null {
+  const key = KV_KEY.exec(item.flat.text);
+  if (key === null) return null;
+  const end = key[1].length;
+  const { text, plain } = item.flat;
+  return plain[end - 1] && text.slice(0, end - 1).trim() !== "" && end < arrowAt && text.slice(end, arrowAt).trim() !== "" ? end : null;
+}
+
 function detectChange(items: readonly Item[]): ReplyFigure | null {
-  const pairs: ChangePair[] = [];
+  if (items.length < MIN_CHANGE_ITEMS) return null;
+  const arrows: number[] = [];
   for (const item of items) {
     const arrow = plainMatch(item.flat, CHANGE_SPLIT);
     if (arrow === null || plainMatch(item.flat, CHANGE_SPLIT, arrow.index + 1) !== null) return null;
-    const before = trimmedSlice(item, 0, arrow.index);
-    const after = trimmedSlice(item, arrow.index + arrow[0].length, item.flat.text.length);
-    const beforeText = flatten(before).text;
-    const afterText = flatten(after).text;
-    if (beforeText === "" || afterText === "") return null;
-    pairs.push({ before, after, ...diffRanges(beforeText, afterText) });
+    arrows.push(arrow.index);
   }
-  return { kind: "change", pairs };
+  const names = items.map((item, i) => nameEnd(item, arrows[i]));
+  const named = names.every((end) => end !== null);
+  const pairs: ChangePair[] = [];
+  items.forEach((item, i) => {
+    const start = named ? names[i]! : 0;
+    pairs.push({
+      name: named ? trimmedSlice(item, 0, start - 1) : [],
+      colon: named ? item.flat.text[start - 1] : "",
+      before: trimmedSlice(item, start, arrows[i]),
+      after: trimmedSlice(item, arrows[i] + CHANGE_ARROW.length, item.flat.text.length),
+      removed: [0, 0],
+      added: [0, 0],
+    });
+  });
+  for (const pair of pairs) {
+    const beforeText = flatten(pair.before).text;
+    const afterText = flatten(pair.after).text;
+    if (beforeText === "" || afterText === "") return null;
+    Object.assign(pair, diffRanges(beforeText, afterText));
+  }
+  return { kind: "change", named, pairs };
 }
 
 function detectFlow(items: readonly Item[], start: number): ReplyFigure | null {
@@ -186,6 +214,18 @@ function detectCompare(table: MdTableNode): ReplyFigure | null {
   if (head.length < 2 || table.body.length === 0) return null;
   const rows = table.body.map((row) => row.children.map((cell) => itemOf(cell.children)));
   if (!rows.every((row) => row.length === head.length && row.slice(1).every((cell) => COMPARE_MARK.test(cell.flat.text)))) return null;
+  const gradeOf = (cell: Item): GradeCell => {
+    const mark = cell.flat.text.match(COMPARE_MARK)!;
+    return { mark: mark[1], grade: COMPARE_GRADES[mark[1]], note: afterMark(cell, mark).nodes };
+  };
+  if (head.slice(1).every((header) => plainMatch(header.flat, RECOMMENDED) === null)) {
+    return {
+      kind: "grade",
+      head: head.map((header) => header.nodes),
+      aligns: table.head.children.map((cell, index) => cell.align ?? table.align[index] ?? null),
+      rows: rows.map((row) => ({ label: row[0].nodes, cells: row.slice(1).map(gradeOf) })),
+    };
+  }
   const options = head.slice(1).map((header, index): CompareOption => {
     const recommended = plainMatch(header.flat, RECOMMENDED);
     const length = header.flat.text.length;
@@ -197,11 +237,7 @@ function detectCompare(table: MdTableNode): ReplyFigure | null {
     return {
       title,
       recommended: recommended !== null,
-      cells: rows.map((row) => {
-        const cell = row[index + 1];
-        const mark = cell.flat.text.match(COMPARE_MARK)!;
-        return { mark: mark[1], grade: COMPARE_GRADES[mark[1]], criterion: row[0].nodes, note: afterMark(cell, mark).nodes };
-      }),
+      cells: rows.map((row) => ({ ...gradeOf(row[index + 1]), criterion: row[0].nodes })),
     };
   });
   return { kind: "compare", options };
@@ -220,7 +256,6 @@ type Tone = "ok" | "ng" | "you" | "plain" | "solid";
 
 function pill(tone: Tone, label: string, inline?: { nodes: Inline; render: InlineRenderer }): HTMLElement {
   const node = element("span", `rf-pill rf-pill-${tone}`);
-  if (tone === "ng") node.append(element("span", "rf-ng-mark", STATUS_MARKS.ng), " ");
   node.append(label);
   inline?.render(inline.nodes, node);
   return node;
@@ -252,22 +287,29 @@ function strip(states: readonly string[]): HTMLElement {
   return node;
 }
 
+const STATUS_ORDER: readonly StatusState[] = ["ok", "ng", "wait"];
+const STATUS_TONES: Record<StatusState, Tone> = { ok: "ok", ng: "ng", wait: "plain" };
+
+function statusPill(state: StatusState, count?: number): HTMLElement {
+  const node = element("span", `rf-pill rf-pill-${STATUS_TONES[state]}`);
+  node.append(element("span", state === "ng" ? "rf-ng-mark" : "", STATUS_MARKS[state]));
+  if (count !== undefined) node.append(` ${count}`);
+  return node;
+}
+
 function drawStatus(rows: readonly StatusRow[], render: InlineRenderer): HTMLElement {
-  const count = (state: StatusState): number => rows.filter((row) => row.state === state).length;
   const figure = frame("status", l10n.t("Status figure"));
-  const top = element("div", "rf-top");
-  top.append(tally(count("ok"), rows.length, l10n.t("checks passed")), element("span", "rf-spacer"));
-  if (count("ng") > 0) top.append(pill("ng", l10n.t("Failed checks: {0}", count("ng"))));
-  if (count("you") > 0) top.append(pill("you", l10n.t("Checks waiting for you: {0}", count("you"))));
-  if (count("wait") > 0) top.append(pill("plain", l10n.t("Checks waiting: {0}", count("wait"))));
+  const top = element("div", "rf-top rf-st-counts");
+  for (const state of STATUS_ORDER) {
+    const count = rows.filter((row) => row.state === state).length;
+    if (count > 0) top.append(statusPill(state, count));
+  }
   figure.append(top, strip(rows.map((row) => row.state)));
-  const labels: Record<StatusState, string> = { ok: `${STATUS_MARKS.ok} ${l10n.t("passed")}`, ng: l10n.t("failed"), you: l10n.t("waiting for you"), wait: l10n.t("waiting") };
-  const tones: Record<StatusState, Tone> = { ok: "ok", ng: "ng", you: "you", wait: "plain" };
   const list = element("div", "rf-st-rows");
   for (const row of rows) {
     const line = element("div", `rf-st-row ${row.state}`);
     const state = element("span", "");
-    state.append(pill(tones[row.state], labels[row.state]));
+    state.append(statusPill(row.state));
     line.append(state, inlineElement("rf-st-name", row.name, render), inlineElement("rf-st-note", row.note, render));
     list.append(line);
   }
@@ -275,9 +317,8 @@ function drawStatus(rows: readonly StatusRow[], render: InlineRenderer): HTMLEle
   return figure;
 }
 
-function changeCard(className: string, label: string, nodes: Inline, [from, to]: [number, number], changed: () => HTMLElement, render: InlineRenderer): HTMLElement {
+function changeCard(className: string, nodes: Inline, [from, to]: [number, number], changed: () => HTMLElement, render: InlineRenderer): HTMLElement {
   const card = element("div", `rf-ch-card ${className}`);
-  card.dataset.label = label;
   render(sliceInline(nodes, 0, from), card);
   if (to > from) {
     const part = changed();
@@ -288,25 +329,25 @@ function changeCard(className: string, label: string, nodes: Inline, [from, to]:
   return card;
 }
 
-function drawChange(pairs: readonly ChangePair[], render: InlineRenderer): HTMLElement {
+function drawChange(named: boolean, pairs: readonly ChangePair[], render: InlineRenderer): HTMLElement {
   const figure = frame("change", l10n.t("Change figure"));
-  const grid = element("div", "rf-ch-grid");
-  const before = l10n.t("as it is now");
-  const after = l10n.t("after the change");
-  const beforeLabel = element("div", "rf-ch-col-label");
-  beforeLabel.append(pill("plain", before));
-  const afterLabel = element("div", "rf-ch-col-label");
-  afterLabel.append(pill("plain", after));
-  grid.append(beforeLabel, element("div", "rf-ch-col-label"), afterLabel);
+  const grid = element("div", named ? "rf-ch-grid rf-ch-named" : "rf-ch-grid");
   for (const pair of pairs) {
+    const row = element("div", "rf-ch-pair");
+    if (named) {
+      const name = inlineElement("rf-ch-name", pair.name, render);
+      name.append(element("span", "l-visually-hidden", pair.colon));
+      row.append(name);
+    }
     const arrow = element("div", "rf-ch-arrow");
     arrow.setAttribute("aria-hidden", "true");
     arrow.append(element("span", "", CHANGE_ARROW.trim()));
-    grid.append(
-      changeCard("rf-ch-before", before, pair.before, pair.removed, () => element("del", "rf-ch-old"), render),
+    row.append(
+      changeCard("rf-ch-before", pair.before, pair.removed, () => element("del", "rf-ch-old"), render),
       arrow,
-      changeCard("rf-ch-after", after, pair.after, pair.added, () => element("span", "rf-ch-new"), render),
+      changeCard("rf-ch-after", pair.after, pair.added, () => element("span", "rf-ch-new"), render),
     );
+    grid.append(row);
   }
   figure.append(grid);
   return figure;
@@ -336,6 +377,44 @@ function drawCompare(options: readonly CompareOption[], render: InlineRenderer):
   return figure;
 }
 
+function drawGrade(head: readonly Inline[], aligns: readonly (string | null)[], rows: readonly GradeRow[], render: InlineRenderer): HTMLElement {
+  const figure = frame("grade", l10n.t("Rating table"));
+  const table = element("table", "md-table");
+  table.tabIndex = 0;
+  const cell = (tag: "th" | "td", index: number): HTMLTableCellElement => {
+    const node = element(tag, "");
+    const align = aligns[index];
+    if (align) node.style.textAlign = align;
+    return node;
+  };
+  const headRow = element("tr", "");
+  head.forEach((nodes, index) => {
+    const th = cell("th", index);
+    render(nodes, th);
+    headRow.append(th);
+  });
+  const thead = element("thead", "");
+  thead.append(headRow);
+  const tbody = element("tbody", "");
+  for (const row of rows) {
+    const tr = element("tr", "");
+    const label = cell("td", 0);
+    render(row.label, label);
+    tr.append(label);
+    row.cells.forEach((grade, index) => {
+      const td = cell("td", index + 1);
+      const box = element("div", "rf-gr-cell");
+      box.append(element("span", `rf-mk ${grade.grade}`, grade.mark), inlineElement("rf-gr-note", grade.note, render));
+      td.append(box);
+      tr.append(td);
+    });
+    tbody.append(tr);
+  }
+  table.append(thead, tbody);
+  figure.append(table);
+  return figure;
+}
+
 function flowState(step: FlowStep, render: InlineRenderer): HTMLElement {
   const meta = step.metaText === "" ? undefined : { nodes: step.meta, render };
   if (step.state === "done") return pill("ok", `${FLOW_MARKS.done} ${meta === undefined ? l10n.t("done") : ""}`, meta);
@@ -360,8 +439,9 @@ function drawFlow(start: number, steps: readonly FlowStep[], render: InlineRende
 export function drawReplyFigure(figure: ReplyFigure, render: InlineRenderer): HTMLElement {
   switch (figure.kind) {
     case "status": return drawStatus(figure.rows, render);
-    case "change": return drawChange(figure.pairs, render);
+    case "change": return drawChange(figure.named, figure.pairs, render);
     case "compare": return drawCompare(figure.options, render);
+    case "grade": return drawGrade(figure.head, figure.aligns, figure.rows, render);
     case "flow": return drawFlow(figure.start, figure.steps, render);
   }
 }

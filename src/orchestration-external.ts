@@ -16,7 +16,8 @@ import type { ApiKeyPolicy } from "./protocol";
 
 export { isExternalRows, isExternalTimeout } from "./orchestration-roster";
 export type { ExternalRow } from "./orchestration-roster";
-import { EXECUTORS, EXECUTOR_PROBE_TIMEOUT_MS, EXTERNAL_MODEL_LIST_OUTPUT_MAX, EXTERNAL_STDERR_TAIL_MAX, MODEL_LIST_REASON, executorInstallPath, externalTimeoutHint, modelListFull, newListedModelId, isExternalExecutorId, isExternalModel, isExternalRunOutcome, isRunMetadata, tokenUsage, type ExternalRunOutcome, type TokenUsage, type ExecutorProbe } from "./orchestration-executors";
+import { outsideWritePaths } from "./outside-write-paths";
+import { EXECUTORS, EXECUTOR_PROBE_TIMEOUT_MS, EXTERNAL_OUTSIDE_TOO_LONG, EXTERNAL_OUTSIDE_UNKNOWN, isEditingRole, EXTERNAL_MODEL_LIST_OUTPUT_MAX, EXTERNAL_STDERR_TAIL_MAX, MODEL_LIST_REASON, executorInstallPath, externalTimeoutHint, modelListFull, newListedModelId, isExternalExecutorId, isExternalModel, isExternalRunOutcome, isRunMetadata, tokenUsage, type ExternalRunOutcome, type TokenUsage, type ExecutorProbe } from "./orchestration-executors";
 import { isObjectRecord } from "./object-record";
 import { trackSettled } from "./track-settled";
 export { tokenUsage, parseAgyModels, parseCodexModels } from "./orchestration-executors";
@@ -95,6 +96,7 @@ export interface ExternalDependencies {
   spawn?: ExternalSpawn;
   worktrees?: (cwd: string) => Promise<string[]>;
   commonDir?: (dir: string) => Promise<string | undefined>;
+  outsidePaths?: (cwd: string) => Promise<string[]>;
   resolve?: (executor: ExternalRow["executor"]) => string | undefined;
   killTree?: (pid: number) => Promise<void>;
   signal?: AbortSignal;
@@ -241,15 +243,14 @@ export function externalDescription(rows: readonly ExternalRow[]): string {
 
 export function externalPrompt(executor: ExternalRow["executor"], input: ExternalInput, role?: string): string {
   if (input.files?.some((file) => !isAbsolute(file))) throw new Error("R-ORC-12: files must be absolute paths");
-  const preamble = executor === "codex" && role === "worker"
-    ? "You may edit files under the current directory. Do not commit, push, stash, or checkout. Do not run the build. Report the files you changed."
-    : EXECUTORS[executor].preamble;
+  const { preamble: readOnlyPreamble, workerPreamble } = EXECUTORS[executor];
+  const preamble = isEditingRole(role) ? workerPreamble : readOnlyPreamble;
   return `${preamble}\nAllowed absolute file paths:\n${(input.files ?? []).map((file) => JSON.stringify(file)).join("\n")}\nDiff:\n${input.diff ?? ""}\nTask:\n${input.prompt}`;
 }
 
-export function externalArgv(row: ExternalRow, cwd: string, minutes: number, prompt: string): string[] {
+export function externalArgv(row: ExternalRow, cwd: string, minutes: number, prompt: string, outside?: readonly string[]): string[] {
   if (!isExternalRows([row]) || !isExternalTimeout(minutes) || !isAbsolute(cwd)) throw new Error("R-ORC-12: invalid executor settings");
-  return EXECUTORS[row.executor].argv!(row.model, row.effort, cwd, minutes, prompt, row.role);
+  return EXECUTORS[row.executor].argv!(row.model, row.effort, cwd, minutes, prompt, row.role, outside);
 }
 export function parseExternalOutput(executor: ExternalRow["executor"], output: string, exitCode: number | null, stderr?: string): { outcome: ExternalRunRecord["outcome"]; answer: string; reason?: string; usage?: TokenUsage } {
   return EXECUTORS[executor].parseOutput!(output, exitCode, stderr);
@@ -1017,15 +1018,17 @@ async function runExternalUntracked(row: ExternalRow, input: ExternalInput, opti
     if (!executable) return completedRun();
     const base = externalPrompt(row.executor, input, row.role);
     const env = buildClaudeEnv(process.env, "externalCli", options.apiKeyPolicy).env;
+    const outside = isEditingRole(row.role) && EXECUTORS[row.executor].workerNeedsOutsidePaths
+      ? await (deps.outsidePaths ?? outsideWritePaths)(cwd).catch(() => { throw new Error(EXTERNAL_OUTSIDE_UNKNOWN); }) : undefined;
     const commandLineUsage = (prompt: string) => {
-      const launch = externalLaunch(executable!, externalArgv(row, cwd!, options.timeoutMinutes, prompt), env);
+      const launch = externalLaunch(executable!, externalArgv(row, cwd!, options.timeoutMinutes, prompt, outside), env);
       return windowsCommandLineUnits(launch.executable, launch.args);
     };
-    if (commandLineUsage(base) > WINDOWS_COMMAND_LINE_UTF16_LIMIT) throw new Error(EXTERNAL_COMMAND_LINE_EXCEEDED);
-    args = externalArgv(row, cwd, options.timeoutMinutes, base);
+    if (commandLineUsage(base) > WINDOWS_COMMAND_LINE_UTF16_LIMIT) throw new Error(outside ? EXTERNAL_OUTSIDE_TOO_LONG : EXTERNAL_COMMAND_LINE_EXCEEDED);
+    args = externalArgv(row, cwd, options.timeoutMinutes, base, outside);
   } catch (error) {
     parsed = { outcome: "failed", answer: error instanceof Error && [
-        EXTERNAL_COMMAND_LINE_EXCEEDED, "R-ORC-12: files must be absolute paths", "R-ORC-12: invalid executor settings", "R-ORC-12: unsupported executable shim",
+        EXTERNAL_COMMAND_LINE_EXCEEDED, EXTERNAL_OUTSIDE_TOO_LONG, EXTERNAL_OUTSIDE_UNKNOWN, "R-ORC-12: files must be absolute paths", "R-ORC-12: invalid executor settings", "R-ORC-12: unsupported executable shim",
       ].includes(error.message) ? error.message : runFailureReason("R-ORC-12: invalid external executor input or settings.", error) };
     return completedRun();
   }

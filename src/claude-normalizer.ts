@@ -349,6 +349,15 @@ export function assistantMessageIdOf(message: { id?: unknown } | null | undefine
   return typeof id === "string" && id.length > 0 ? id : null;
 }
 
+const CLI_UNANSWERED_PLACEHOLDER_TEXT = "No response requested.";
+
+export function isCliUnansweredPlaceholder(record: Record<string, unknown>): boolean {
+  const message = record.message as { model?: unknown; content?: unknown } | null | undefined;
+  if (record.type !== "assistant" || !isSyntheticModel(message?.model) || !Array.isArray(message?.content)) return false;
+  const [block, ...rest] = message.content as ({ type?: unknown; text?: unknown } | null)[];
+  return rest.length === 0 && block?.type === "text" && block.text === CLI_UNANSWERED_PLACEHOLDER_TEXT;
+}
+
 export function isReplacedErrorProse(record: Record<string, unknown>, message: unknown): boolean {
   return isRefusalErrorProse(record, message) || accountErrorOfRecord(record) !== undefined;
 }

@@ -8,6 +8,7 @@ import { claudeConfigDir, claudeUserSettingsFile } from "./claude-env";
 import { confirmModal } from "./confirm-modal";
 import { updateClaudeCodeSettings } from "./claude-settings";
 import { extensionContext, output } from "./host-context";
+import { replyFormatSettings } from "./reply-format-config";
 import { replaceFileThroughLinks } from "./replace-file-through-links";
 import { isBundledReplyShape, otherOutputStyle, outputStyleAfterRemove, readClaudeSettingsText, renderReplyShape, replyShapeLocale, replyShapeRecordOf, replyShapeRefresh, replyShapeState, REPLY_SHAPE_STYLE, REPLY_SHAPE_TEMPLATE, type ReplyShapeRecord, type ReplyShapeState } from "./reply-shape";
 
@@ -98,17 +99,18 @@ export async function installReplyShape(): Promise<void> {
     if (inputs === undefined) return;
     const { template, settings, file, existing, lostChanges } = inputs;
     const locale = replyShapeLocale(vscode.env.language ?? "");
-    const expected = renderReplyShape(template, locale);
     const other = otherOutputStyle(settings.outputStyle);
     const details: string[] = [];
     if (other !== undefined) details.push(l10n.t("Claude Code now uses the output style \"{0}\". It will be replaced by {1}.", other, REPLY_SHAPE_STYLE));
     details.push(...lostChanges);
     if (!await confirmed(l10n.t("Replace with LAISORA's reply shape?"), details, l10n.t("Replace"))) return;
+    const { shape: variant } = replyFormatSettings();
+    const expected = renderReplyShape(template, locale, variant);
     if (existing !== expected) {
       mkdirSync(dirname(file), { recursive: true });
       replaceFileThroughLinks(file, expected);
     }
-    await rememberWritten({ file, sha256: sha256(expected), locale });
+    await rememberWritten({ file, sha256: sha256(expected), locale, variant });
     settingsWriteFailed(updateClaudeCodeSettings({ outputStyle: REPLY_SHAPE_STYLE }));
   } catch (e) {
     writeFailed(e);
@@ -137,11 +139,11 @@ export async function refreshReplyShape(): Promise<void> {
     const installed = await readFile(file, "utf8").catch(absentOrThrow);
     if (installed === undefined) return;
     const template = await readFile(templateFile, "utf8");
-    const step = replyShapeRefresh(file, installed, template, replyShapeRecordOf(extensionContext?.globalState.get<unknown>(REPLY_SHAPE_RECORD_KEY)), sha256);
+    const step = replyShapeRefresh(file, installed, template, replyShapeRecordOf(extensionContext?.globalState.get<unknown>(REPLY_SHAPE_RECORD_KEY)), replyFormatSettings().shape, sha256);
     if (step === undefined) return;
     if (step.write !== undefined) {
       replaceFileThroughLinks(file, step.write);
-      output.appendLine(`[reply-shape] refreshed ${file} to the bundled version (${step.record.locale})`);
+      output.appendLine(`[reply-shape] refreshed ${file} to the bundled version (${step.record.locale}, ${step.record.variant})`);
     }
     await rememberWritten(step.record);
   } catch (e) {

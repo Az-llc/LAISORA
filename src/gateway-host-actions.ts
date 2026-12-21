@@ -66,7 +66,8 @@ import { welcomeNews, welcomeTips } from "./welcome-content";
 import { laterWelcomeVersion, nextWelcomeTip, welcomeNewsVersion } from "./welcome-rules";
 import { enabledUnlessFalse } from "./setting-enabled";
 import { errorText } from "./error-text";
-import { isReplyFormatSettingValue, REPLY_FORMAT_SETTING_KEYS, resolveReplyFormatSettings, type ReplyFormatSetting, type ReplyFormatSettings, VSCODE_CHAT_FONT_SIZE_SETTING } from "./reply-format-settings";
+import { isReplyFormatSettingValue, REPLY_FORMAT_SETTING_KEYS, type ReplyFormatSetting } from "./reply-format-settings";
+import { replyFormatSettings } from "./reply-format-config";
 
 export function editSummarySettingEnabled(): boolean {
   return getLaisoraConfiguration().get<boolean>(EDIT_SUMMARY_SETTING) === true;
@@ -76,11 +77,6 @@ export const REPLY_FIGURES_SETTING = "replyFigures.enabled";
 
 export function replyFiguresEnabled(): boolean {
   return getLaisoraConfiguration().get<boolean>(REPLY_FIGURES_SETTING) === true;
-}
-
-export function replyFormatSettings(): ReplyFormatSettings {
-  const cfg = getLaisoraConfiguration();
-  return resolveReplyFormatSettings((key) => cfg.get<unknown>(key), vscode.workspace.getConfiguration().get<unknown>(VSCODE_CHAT_FONT_SIZE_SETTING));
 }
 
 export async function writeReplyFormatSetting(setting: ReplyFormatSetting, value: unknown): Promise<SettingWriteFailure | undefined> {
