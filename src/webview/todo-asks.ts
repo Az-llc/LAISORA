@@ -135,7 +135,7 @@ export function todoAskTabMerge(record: TodoAskRecordView | undefined, tabs: rea
 }
 
 export type TodoAskOrigin =
-  | { readonly kind: "tab"; readonly tabId: string; readonly title: string }
+  | { readonly kind: "tab"; readonly tabId: string; readonly sessionId?: string; readonly title: string }
   | { readonly kind: "record"; readonly sessionId: string; readonly where: TodoAskWhere; readonly title?: string };
 
 export interface TodoAskEntry {
@@ -163,14 +163,26 @@ export interface TodoAskRow {
 
 const originKey = (origin: TodoAskOrigin): string => origin.kind === "tab" ? `tab:${origin.tabId}` : `record:${origin.sessionId}`;
 
+function conversationItems(entries: readonly TodoAskEntry[]): (entry: TodoAskEntry) => readonly YouItem[] {
+  const recordHere = entries.find(({ origin }) => origin.kind === "record" && origin.where === "here");
+  const unnamedTab = entries.find(({ origin }) => origin.kind === "tab" && origin.sessionId === undefined);
+  const recordOpen = recordHere !== undefined && entries.some(({ origin }) => origin.kind === "tab" && origin.sessionId === recordHere.origin.sessionId);
+  const keyOf = (entry: TodoAskEntry): string =>
+    entry === unnamedTab && recordHere !== undefined && !recordOpen ? keyOf(recordHere) : entry.origin.sessionId ?? originKey(entry.origin);
+  const pooled = new Map<string, YouItem[]>();
+  for (const entry of entries) pooled.set(keyOf(entry), [...(pooled.get(keyOf(entry)) ?? []), ...entry.items]);
+  return entry => pooled.get(keyOf(entry)) ?? [];
+}
+
 export function todoAskRows(sources: readonly TodoAskSource[], now: number): { byItem: Map<string, TodoAskRow[]>; count: number; nextStaleAt: number | null; unreadable: Set<string> } {
   const byItem = new Map<string, TodoAskRow[]>();
   const unreadable = new Set<string>();
   let count = 0;
   for (const source of sources) {
     if (source.unreadable) unreadable.add(source.itemId);
-    const siblings = source.entries.flatMap(entry => entry.items);
+    const siblingsOf = conversationItems(source.entries);
     for (const entry of source.entries) {
+      const siblings = siblingsOf(entry);
       for (const item of entry.items) {
         if (!isWaitingYouItem(item)) continue;
         let rows = byItem.get(source.itemId);
@@ -190,6 +202,7 @@ export function todoAskRows(sources: readonly TodoAskSource[], now: number): { b
 
 export interface TodoAskTab {
   readonly tabId: string;
+  readonly sessionId?: string;
   readonly title: string;
   readonly reader: YouItemsReader;
   messageOf(item: YouItem): string | undefined;
@@ -214,7 +227,7 @@ export interface TodoAskHost {
 type RecordStore = ReturnType<typeof recordAskStore>;
 
 interface PendingJump {
-  readonly itemId: string;
+  readonly sessionId: string;
   readonly message: string;
   readonly openBy: number;
   activated?: string;
@@ -390,16 +403,17 @@ export class TodoAskBoard {
       const ref = refOf.get(itemId);
       const record = ref ? this.records.get(ref.sessionId) : undefined;
       const itemTabs = tabsOf.get(itemId) ?? [];
+      const recordTab = ref && itemTabs.find(tab => tab.sessionId === ref.sessionId);
       const entries: TodoAskEntry[] = [];
       const store = ref && record ? record.store : undefined;
       const message = (item: YouItem) => store?.messageOf(item.anchor.id);
       const merged = todoAskTabMerge(store && record ? { items: store.reader.get(), endedAt: record.endedAt, messageOf: message } : undefined,
         itemTabs.map(tab => ({ items: tab.reader.get(), messageOf: (item: YouItem) => tab.messageOf(item) })));
       if (ref && store) {
-        entries.push({ origin: { kind: "record", sessionId: ref.sessionId, where: ref.where, ...(itemTabs[0] && ref.where === "here" ? { title: itemTabs[0].title } : {}) },
+        entries.push({ origin: { kind: "record", sessionId: ref.sessionId, where: ref.where, ...(recordTab ? { title: recordTab.title } : {}) },
           items: merged.record, message });
       }
-      itemTabs.forEach((tab, index) => entries.push({ origin: { kind: "tab", tabId: tab.tabId, title: tab.title }, items: merged.tabs[index] }));
+      itemTabs.forEach((tab, index) => entries.push({ origin: { kind: "tab", tabId: tab.tabId, ...(tab.sessionId !== undefined ? { sessionId: tab.sessionId } : {}), title: tab.title }, items: merged.tabs[index] }));
       sources.push({ itemId, entries, unreadable: ref !== undefined && ref.where !== "here" && this.failed.has(ref.sessionId) });
     }
     return todoAskRows(sources, now);
@@ -412,7 +426,7 @@ export class TodoAskBoard {
     }
     if (row.message === undefined) return;
     this.stopJump();
-    this.pending = { itemId: row.itemId, message: row.message, openBy: Date.now() + TODO_ASK_OPEN_WAIT_MS };
+    this.pending = { sessionId: row.origin.sessionId, message: row.message, openBy: Date.now() + TODO_ASK_OPEN_WAIT_MS };
     this.pendingTimer = setInterval(() => this.tryJump(), TODO_ASK_JUMP_POLL_MS);
     this.host.post({ type: "todoOpenConversation", itemId: row.itemId, fresh: false });
     this.tryJump();
@@ -452,7 +466,7 @@ export class TodoAskBoard {
   private tryJump(): void {
     const pending = this.pending;
     if (pending === null) return;
-    const tabId = this.tabItems.find(entry => entry.itemId === pending.itemId && this.subscriptions.has(entry.tabId))?.tabId;
+    const tabId = this.host.tabs().find(tab => tab.sessionId === pending.sessionId && this.subscriptions.has(tab.tabId))?.tabId;
     if (tabId === undefined) {
       if (Date.now() <= pending.openBy) return;
       this.stopJump();

@@ -1,3 +1,4 @@
+import { isFileUri } from "./dropped-files";
 import { SKIP_PROMPT_HISTORY_ENV } from "./skip-prompt-history-env";
 import { clipText } from "./text-clip";
 import { basename, capturesFilePath, isToolIntentInput, type ToolIntentInput } from "./tool-intent";
@@ -170,6 +171,10 @@ export function fallbackNoticeOutcome(state: ModelFallbackState | undefined,
   return state?.turnOutcomes?.[fallbackTurnKey(notice)] ?? "unknown";
 }
 
+function resolvedFallback(state: ModelFallbackState, appliedModel: string, at: number): ModelFallbackState {
+  return { ...state, appliedModel, resolvedAt: state.resolvedAt ?? at };
+}
+
 export function sameModel(a: string | null | undefined, b: string | null | undefined, models: readonly ModelInfo[] = []): boolean {
   if (!a || !b) return false;
   const resolved = (id: string): string => models.find(row => row.id === id)?.resolvedModel ?? id;
@@ -179,9 +184,8 @@ export function sameModel(a: string | null | undefined, b: string | null | undef
 export function applyFallbackModel(state: ModelFallbackState | undefined, model: string | null | undefined,
   at: number, models: readonly ModelInfo[] = []): ModelFallbackState | undefined {
   if (!state || !model) return state;
-  if (state.resolvedAt === undefined && sameModel(model, fallbackOriginalModel(state), models)) {
-    return withTurnOutcome({ ...state, appliedModel: model, resolvedAt: at }, "resolved");
-  }
+  const settled = state.resolvedAt !== undefined && fallbackNoticeOutcome(state, state.notice) === "resolved";
+  if (!settled && sameModel(model, fallbackOriginalModel(state), models)) return withTurnOutcome(resolvedFallback(state, model, at), "resolved");
   if (state.resolvedAt !== undefined && sameModel(model, state.notice.fallbackModel, models) &&
     !sameModel(model, state.appliedModel, models)) {
     const { resolvedAt: _resolvedAt, autoRevert: _autoRevert, ...open } = state;
@@ -195,7 +199,7 @@ export function resolveFallbackByChoice(state: ModelFallbackState | undefined, m
   if (!state) return state;
   const appliedModel = model === null ? models.find(row => row.id === "default")?.resolvedModel || state.appliedModel
     : model || state.appliedModel;
-  const resolved = { ...state, appliedModel, resolvedAt: state.resolvedAt ?? at };
+  const resolved = resolvedFallback(state, appliedModel, at);
   return fallbackIsLive(state) ? withTurnOutcome(resolved, "resolved") : resolved;
 }
 
@@ -307,14 +311,15 @@ export type NormalizedEventBody =
     | { kind: "conversation_closed"; reason: string; stopped?: true }
     | { kind: "turn_started"; turnId: string; cliInserted?: true; laisoraInput?: true; laisoraWake?: true }
     | { kind: "auto_resume"; state: "pending"; at: number }
-    | { kind: "auto_resume"; state: "cancelled" | "fired" | "exhausted" }
+    | { kind: "auto_resume"; state: "cancelled" | "exhausted" }
+    | { kind: "auto_resume"; state: "fired"; uuid?: string }
     | { kind: "turn_completed"; turnId: string; usage?: UsageSnapshot; endedByInterrupt?: true }
     | { kind: "turn_interrupted"; turnId: string }
     | {
         kind: "turn_failed";
         turnId: string;
         reason: string;
-        errorKind?: "usage_limit" | "account" | typeof CONFIG_FILE_INVALID;
+        errorKind?: "usage_limit" | "account" | "conversation_ended" | typeof CONFIG_FILE_INVALID;
         resetsAt?: number | null;
         detail?: string;
       }
@@ -598,6 +603,7 @@ export const TODO_IMAGE_MAX_BASE64_LEN = 8_000_000;
 export const SEND_TEXT_MAX_LEN = 1_000_000;
 export const SESSION_ID_RE = /^[A-Za-z0-9._-]+$/;
 export const PICKED_FILE_MAX_COUNT = 20;
+export const DROPPED_FILE_MAX_COUNT = IMAGE_MAX_COUNT + PICKED_FILE_MAX_COUNT;
 
 export type PermissionModeId =
   | "default"
@@ -1314,7 +1320,8 @@ export type WebviewToHost =
   | { type: "setModel"; tabId: string; model: string | null }
   | { type: "setEffort"; tabId: string; effort: string | null }
   | { type: "queryFiles"; tabId: string; reqId: number; query: string }
-  | { type: "pickFiles"; reqId: number; tabId: string }
+  | { type: "pickFiles"; tabId: string }
+  | { type: "dropFiles"; tabId: string; uris: string[] }
   | { type: "openFile"; tabId: string; target: string }
   | { type: "openEditDiff"; tabId: string; firstToolUseId: string; lastToolUseId: string }
   | { type: "copyFilePath"; tabId: string; target: string; reqId: number }
@@ -1392,7 +1399,7 @@ export type WebviewToHost =
     }
   | {
       type: "webviewDiagnostic";
-      kind: "error" | "ready-retry" | "first-paint" | "orphan-turn-adopted";
+      kind: "error" | "ready-retry" | "first-paint" | "input-lag" | "orphan-turn-adopted";
       message: string;
     }
   | { type: "resumeSession"; sessionId: string; filePath: string; intoTabId?: string }
@@ -1823,6 +1830,7 @@ export interface ConversationHistoryMessagePayload {
   clipped?: true;
   asksPastCut?: true;
   remote?: true;
+  interrupted?: true;
 }
 
 export interface ConversationHistoryPagePayload {
@@ -3528,7 +3536,7 @@ export interface ResumeHydrationSendDisposition {
 
 export type HostToWebview =
   | { type: "orchestrationView"; tabId: string; state: OrchestrationView }
-  | { type: "init"; protocolVersion: number; tabs: TabSnapshot[]; hostWindows?: boolean; systemAppExtensions?: string[]; activeTabId?: string; askMarks?: AskMarks }
+  | { type: "init"; protocolVersion: number; tabs: TabSnapshot[]; hostWindows?: boolean; systemAppExtensions?: string[]; activeTabId?: string; restoredFrontTabId?: string; askMarks?: AskMarks }
   | { type: "askMarksChanged"; marks: AskMarks; origin: AskMarksOrigin }
   | { type: "events"; tabId: string; events: NormalizedEvent[] }
   | {
@@ -3567,6 +3575,7 @@ export type HostToWebview =
   | { type: "tabCleared"; tab: TabSnapshot; replaced?: true }
   | { type: "tabRestored"; tab: TabSnapshot }
   | { type: "tabRenamed"; tabId: string; title: string }
+  | { type: "handoffSourceTitle"; tabId: string; sourceSessionId: string; title: string }
   | {
       type: "handoffStatus";
       tabId: string;
@@ -3606,7 +3615,7 @@ export type HostToWebview =
   | { type: "effortChanged"; tabId: string; effort: string | null; notice?: string }
   | { type: "configuredEffortChanged"; tabId: string; effort: string | null; model?: string | null; defaultEffort?: string | null; appliedModel?: string | null; appliedEffort?: string | null }
   | { type: "files"; reqId: number; rows: FileSuggestRow[] }
-  | { type: "pickedFiles"; reqId: number; paths: string[] }
+  | { type: "pickedFiles"; tabId: string; paths: string[] }
   | { type: "copyFilePathResult"; reqId: number; ok: boolean }
   | { type: "attachments"; tabId: string; items: PendingAttachmentInfo[] }
   | { type: "attachmentAdded"; tabId: string; item: PendingAttachmentInfo }
@@ -3916,7 +3925,7 @@ export function isWebviewToHost(v: unknown): v is WebviewToHost {
   if (t === "webviewDiagnostic") {
     const diagnostic = v as { kind?: unknown; message?: unknown };
     return (diagnostic.kind === "error" || diagnostic.kind === "ready-retry" ||
-      diagnostic.kind === "first-paint" || diagnostic.kind === "orphan-turn-adopted") &&
+      diagnostic.kind === "first-paint" || diagnostic.kind === "input-lag" || diagnostic.kind === "orphan-turn-adopted") &&
       typeof diagnostic.message === "string" && diagnostic.message.length > 0 &&
       diagnostic.message.length <= 2000;
   }
@@ -4208,13 +4217,19 @@ export function isWebviewToHost(v: unknown): v is WebviewToHost {
       (v as { query: string }).query.length <= 200
     );
   }
-  if (t === "pickFiles") {
+  if (t === "dropFiles") {
     const message = v as Record<string, unknown>;
     return (
-      hasOnlyKeys(message, ["type", "reqId", "tabId"]) &&
-      typeof message.reqId === "number" &&
-      typeof tabId === "string"
+      hasOnlyKeys(message, ["type", "tabId", "uris"]) &&
+      typeof tabId === "string" &&
+      Array.isArray(message.uris) &&
+      message.uris.length > 0 &&
+      message.uris.length <= DROPPED_FILE_MAX_COUNT &&
+      (message.uris as unknown[]).every((uri) => typeof uri === "string" && isFileUri(uri))
     );
+  }
+  if (t === "pickFiles") {
+    return hasOnlyKeys(v as Record<string, unknown>, ["type", "tabId"]) && typeof tabId === "string";
   }
   if (t === "closeTab") return typeof tabId === "string";
   if (t === "clearTab") return typeof tabId === "string";
@@ -4475,7 +4490,8 @@ function isConversationHistoryMessage(value: unknown, textMax = CONVERSATION_TEX
     (m.restoredApproval === undefined || isRestoredApprovalCard(m.restoredApproval)) &&
     (m.clipped === undefined || m.clipped === true) &&
     (m.asksPastCut === undefined || (m.asksPastCut === true && m.clipped === true)) &&
-    (m.remote === undefined || m.remote === true)
+    (m.remote === undefined || m.remote === true) &&
+    (m.interrupted === undefined || (m.interrupted === true && m.role === "system"))
   );
 }
 
@@ -5082,6 +5098,7 @@ export function isHostToWebview(v: unknown): v is HostToWebview {
       Array.isArray(tabs) &&
       (tabs as unknown[]).every(isTabSnapshotShape) &&
       ((v as { activeTabId?: unknown }).activeTabId === undefined || typeof (v as { activeTabId?: unknown }).activeTabId === "string") &&
+      ((v as { restoredFrontTabId?: unknown }).restoredFrontTabId === undefined || typeof (v as { restoredFrontTabId?: unknown }).restoredFrontTabId === "string") &&
       ((v as { askMarks?: unknown }).askMarks === undefined || isAskMarks((v as { askMarks?: unknown }).askMarks))
     );
   }
@@ -5120,6 +5137,10 @@ export function isHostToWebview(v: unknown): v is HostToWebview {
   if (t === "tabRestored") return isTabSnapshotShape((v as { tab?: unknown }).tab);
   if (t === "tabRenamed") {
     return typeof tabId === "string" && typeof (v as { title?: unknown }).title === "string";
+  }
+  if (t === "handoffSourceTitle") {
+    const m = v as Record<string, unknown>;
+    return typeof tabId === "string" && typeof m.sourceSessionId === "string" && typeof m.title === "string";
   }
   if (t === "handoffStatus") {
     const m = v as Record<string, unknown>;
@@ -5236,8 +5257,8 @@ export function isHostToWebview(v: unknown): v is HostToWebview {
   if (t === "pickedFiles") {
     const paths = (v as { paths?: unknown }).paths;
     return (
-      hasOnlyKeys(v as Record<string, unknown>, ["type", "reqId", "paths"]) &&
-      typeof (v as { reqId?: unknown }).reqId === "number" &&
+      hasOnlyKeys(v as Record<string, unknown>, ["type", "tabId", "paths"]) &&
+      typeof tabId === "string" &&
       Array.isArray(paths) &&
       paths.length <= PICKED_FILE_MAX_COUNT &&
       (paths as unknown[]).every((p) => typeof p === "string" && p.length > 0)

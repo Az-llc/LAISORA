@@ -1170,6 +1170,8 @@ export class ClaudeLiveNormalizer {
             { reason: formatRefusalReason(this.refusalWithoutFallback.category) },
             defaultMeta
           );
+        } else if (record.terminal_reason === "conversation_ended") {
+          this.endTurn("turn_failed", { reason: "conversation_ended", errorKind: "conversation_ended" }, defaultMeta);
         } else if (record.is_error) {
           const resultText = typeof record.result === "string" ? record.result : "";
           if (this.isUsageLimitText(resultText)) {

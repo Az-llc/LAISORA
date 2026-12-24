@@ -2062,7 +2062,7 @@ function resumeReadsNumber(resumed: DelegationSpan, lane: TimeLane): boolean {
   return lane === "main" && resumed.parentToolUseId === undefined;
 }
 
-// The appended unnumbered resume is the one being judged, so its run takes the launch's item (R-DSP-42).
+// The appended unnumbered resume is the one being judged, so its run takes the launch's item (R-DSP-0042).
 export function resumeVerdict(state: TimeBucketState, to: string, namedToolUseId: string | undefined, toolUseId: string,
   running: (toolUseId: string) => boolean, summary?: string): ResumeVerdict {
   const agentId = keyedGet(state.delegationsByAgent, to) !== undefined ? to

@@ -1,3 +1,4 @@
+import { noteForegroundActivity } from "./background-pace";
 import { applyFallbackModel, fallbackCoalesces, fallbackOriginalModel, fallbackTurnKey, fallbackUnresolved, reportedPermissionMode, resolveFallbackByChoice, type EventProvenance, type FallbackRevertOutcome, type NormalizedEventBody, type PermissionModeId, type PermissionModeRequest } from "./protocol";
 import { randomUUID } from "node:crypto";
 import { configuredApiKeyPolicy, getLaisoraConfiguration, writesLostNoticeOn } from "./claude-settings";
@@ -41,7 +42,7 @@ import { cliActivityOf, noteAutoHandoffEvent, noteAutoHandoffUserSend } from "./
 import { noteLaisoraWindowInput, noteWaitNotifyEvent, noteWaitNotifyHumanInput, waitNotifyLaunchOptions } from "./wait-notify-wiring";
 import * as l10n from "@vscode/l10n";
 import type { Session } from "./session";
-import { resumableSessionId } from "./session-record";
+import { turnRunning, resumableSessionId } from "./session-record";
 import { applyLiveDiscoveredModels, modelsMessage } from "./gateway-models";
 import { EXTENDED_CONTEXT_SUFFIX, hasExtendedContext, resolveModelDisplayName, withoutExtendedContext } from "./model-display-name";
 import { claudeAiSignInExpired, isAccountErrorReason } from "./account-error";
@@ -920,6 +921,7 @@ async function ensureConversationInner(s: Session, requestedAt: number): Promise
         s.effectiveEffort = ev.auth?.effort ?? undefined;
         rederiveConfiguredEffort(store, s);
       }
+      if (own && turnRunning(s)) noteForegroundActivity();
       s.pushEvent(ev, conversationId, meta);
       if (own && ev.kind === "conversation_closed") noteRemoteControlClosed(s, conv);
       if (own && ev.kind === "auth_status") flushRemoteControlRecord(s);

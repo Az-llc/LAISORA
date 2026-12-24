@@ -573,6 +573,14 @@ export function forkTabActivationTargets<W>(input: {
     .map((s) => s.surface);
 }
 
+async function unlinkFork(fs: Pick<HandoffRunnerDeps["fs"], "unlink">, filePath: string): Promise<void> {
+  try {
+    await fs.unlink(filePath);
+  } catch (error) {
+    if (errorCode(error) !== "ENOENT") throw error;
+  }
+}
+
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -1159,10 +1167,9 @@ export class HandoffRunner {
     for (const delay of UNLINK_RETRY_DELAYS_MS) {
       await (this.deps.sleep ?? sleep)(delay);
       try {
-        await this.deps.fs.unlink(entry.filePath);
+        await unlinkFork(this.deps.fs, entry.filePath);
         return true;
       } catch (error) {
-        if (errorCode(error) === "ENOENT") return true;
         this.deps.log(`handoff unlink failed: ${entry.forkSessionId}: ${errorText(error)}`);
       }
     }
@@ -1248,7 +1255,7 @@ export class HandoffRunner {
         continue;
       }
       try {
-        await deps.fs.unlink(entry.filePath);
+        await unlinkFork(deps.fs, entry.filePath);
         deleted.push(entry.filePath);
         await removeContextSnapshot(entry);
       } catch (error) {

@@ -49,7 +49,7 @@ import {
 import { buttonElement, element, labelledElement, labellingElement, liveStatus, textInput } from "./element";
 import { FAILURE_GLYPH } from "./marks";
 import { isReplyShapeOn, type ReplyShapeState } from "../reply-shape";
-import { capNameInput, renderSwitch, row, rowNote, section, sectionParts, select, settingsButton, switchButton } from "./settings-rows";
+import { capNameInput, chipRemoveButton, focusAfterRemove, focusIfUnheld, renderSwitch, row, rowNote, section, sectionParts, select, settingsButton, switchButton, type ChipFocus } from "./settings-rows";
 import { createWorkStageCastSettings } from "./work-stage-cast-settings";
 import { createReplyFormatTab } from "./reply-format-tab";
 import { TODO_NAME, todoEnableSettingLabel } from "../todo-labels";
@@ -728,7 +728,7 @@ const checkedApiKeyRadio = (): HTMLButtonElement | undefined => apiKeyRadios.fin
 const apiKeyText = row(
   section(generalCategory, l10n.t("Authentication")),
   l10n.t("API key"),
-  l10n.t("Inherit uses ANTHROPIC_API_KEY if it is set (billed to the API); Subscription only uses your signed-in subscription. Applies to conversations started afterwards."),
+  l10n.t("Inherit uses ANTHROPIC_API_KEY if it is set (billed to the API); Subscription only uses your signed-in subscription. Applies to conversations started or resumed afterwards."),
   apiKeyGroup,
   checkedApiKeyRadio
 );
@@ -820,6 +820,7 @@ extensionInput.setAttribute("aria-describedby", extensionError.id);
 extensionControl.append(extensionChips, extensionInput, extensionAdd, extensionError);
 const extensionText = row(fileLinkCard, l10n.t("Open with the default app"), l10n.t("Open these file extensions with the default app only inside the workspace and conversation folder."), extensionControl, () => extensionInput);
 let pendingExtensions: number | null = null;
+let extensionFocus: ChipFocus = null;
 function writeSystemAppExtensions(value: string[]): void {
   if (current === null || pendingExtensions !== null) return;
   pendingExtensions = nextRequestId();
@@ -841,15 +842,22 @@ function renderSystemAppExtensions(state: SettingsState): void {
   if (pendingExtensions === state.replyTo) pendingExtensions = null;
   extensionInput.disabled = extensionAdd.disabled = pendingExtensions !== null;
   extensionChips.replaceChildren();
-  for (const extension of state.openWithSystemApp) {
+  let focusTarget: HTMLElement = extensionInput;
+  state.openWithSystemApp.forEach((extension, index) => {
     const chip = element("span", "settings-extension-chip", extension);
-    const remove = buttonElement("settings-segment", CLOSE_GLYPH);
-    remove.setAttribute("aria-label", l10n.t("Remove {0}", extension));
-    remove.disabled = pendingExtensions !== null;
-    remove.addEventListener("click", () => writeSystemAppExtensions(state.openWithSystemApp.filter((item) => item !== extension)));
+    const remove = chipRemoveButton(extension, pendingExtensions !== null);
+    remove.addEventListener("click", () => {
+      if (pendingExtensions !== null) return;
+      extensionFocus = focusAfterRemove(state.openWithSystemApp, index);
+      writeSystemAppExtensions(state.openWithSystemApp.filter((item) => item !== extension));
+    });
+    if (extensionFocus !== null && extensionFocus !== "choice" && extensionFocus.id === extension) focusTarget = remove;
     chip.appendChild(remove);
     extensionChips.appendChild(chip);
-  }
+  });
+  if (extensionFocus === null || pendingExtensions !== null) return;
+  extensionFocus = null;
+  focusIfUnheld(focusTarget);
 }
 
 const orchestrationCard = element("div", "settings-card");

@@ -88,6 +88,11 @@ export interface TodoAskRecordRead {
   readonly messages: Array<TodoRecordMessage & { role: "user" | "assistant" }>;
 }
 
+export function savedTodoAskRead(value: unknown, version: string, key: string): TodoAskRecordRead | undefined {
+  if (!isObjectRecord(value) || value.version !== version || value.key !== key || typeof value.endedAt !== "number" || !Array.isArray(value.messages)) return undefined;
+  return { endedAt: value.endedAt, messages: value.messages as TodoAskRecordRead["messages"] };
+}
+
 export class TodoAskRecordReader extends RecordTailReader<TodoAskRecordRead> {
   constructor(sessionId: string) {
     super(() => {

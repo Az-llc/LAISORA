@@ -6,6 +6,7 @@ import { isDelegationTool } from "../claude-tool-names";
 import { askHeading, askOptionContent } from "./ask-view";
 import { approvalItemId, youAnchor } from "./you-items";
 import type { ElicitationSpec } from "../elicitation";
+import { SECRET_FIELD_NAME } from "../secret-patterns";
 
 export function buildRawJsonDetails(text: string): HTMLDetailsElement {
   const raw = document.createElement("details");
@@ -258,17 +259,18 @@ export function buildApprovalBody(toolName: string, inputJson?: string, inputSum
     }
     default: {
       out.push(genericApprovalLead(toolName, inputSummary));
-      const SECRET_RE = /(key|token|secret|password|passwd|credential|auth)/i;
       let shown = 0;
       const entries = Object.entries(obj);
       for (const [k, v] of entries) {
         if (shown >= 20) break;
         shown++;
-        if (SECRET_RE.test(k)) {
+        if (typeof v === "boolean" || v === null) {
+          out.push(approvalField(k, String(v)));
+        } else if (SECRET_FIELD_NAME.test(k)) {
           out.push(approvalField(k, l10n.t("(Masked — see raw data)")));
         } else if (typeof v === "string") {
           clippedField(k, v, 600, l10n.t("(Empty)"), v.includes("\n"));
-        } else if (typeof v === "number" || typeof v === "boolean" || v === null) {
+        } else if (typeof v === "number") {
           out.push(approvalField(k, String(v)));
         } else {
           out.push(approvalField(k, l10n.t("({0} — see raw data)", Array.isArray(v) ? l10n.t("array") : l10n.t("object"))));

@@ -1,3 +1,4 @@
+import { runBehind } from "./background-pace";
 import * as vscode from "vscode";
 import * as l10n from "@vscode/l10n";
 
@@ -55,7 +56,9 @@ import {
   captureResumeReadSet,
   claimParentParseTurn,
   createParseYielder,
+  frontTabAwaitsParseTurn,
   parentRecordSource,
+  REPLAY_MESSAGE_MAX,
   readConversationMessages,
   readResumePreviewTail,
   readSessionHistory,
@@ -326,7 +329,9 @@ export async function openResumedSession(
   if (s === undefined) return { tabPosted, session: undefined };
   const resumeT0 = Date.now();
   s.resuming = true;
-  const parseClaim = claimParentParseTurn(req.activate ? RESUME_FOREGROUND_PARSE_RESERVE_MS : 0);
+  const inFront = req.activate && (req.restoreEntry === undefined || st.seedRestoredFront(s.tabId));
+  const parseClaim = claimParentParseTurn(inFront ? RESUME_FOREGROUND_PARSE_RESERVE_MS : 0);
+  s.resumeParseClaim = parseClaim;
   let hydration: ResumeHydration | null = null;
   let preparation: ReturnType<Session["beginResumePreparation"]> | undefined;
   let resumeGeneration = s.logicalGeneration;
@@ -370,10 +375,10 @@ export async function openResumedSession(
         .disposeDetachedConversation(detached)
         .catch((e) => output.appendLine(`[${s.title}] 旧 CLI の破棄に失敗: ${String(e)}`));
     }
-    const titleRequest = requestResumeTitle(s, req.sessionId);
     let readSet: ResumeReadSet | undefined;
     let recordedModel: string | undefined;
     let recordedCwd = knownCwdMatchingStore(req.knownCwd, req.filePath);
+    const titleRequest = requestResumeTitle(s, req.sessionId, recordedCwd);
     if (recordedCwd !== undefined) {
       output.appendLine(`[${s.title}] resume cwd=${recordedCwd} source=known`);
     }
@@ -417,7 +422,7 @@ export async function openResumedSession(
     s.hydrationCoverageUnconfirmed = false;
     const preview = s.resumePreviewSnapshot(hydration);
     if (canReuse) st.post({ type: "tabCleared", tab: preview, replaced: true });
-    else if (req.activate) st.postActivating(req.activateIn, s.tabId, activate => ({ type: "tabCreated", tab: preview, activate }));
+    else if (inFront && (req.restoreEntry === undefined || st.lastShownTabId === s.tabId)) st.postActivating(req.activateIn, s.tabId, activate => ({ type: "tabCreated", tab: preview, activate }));
     else st.post({ type: "tabCreated", tab: preview, activate: false });
     tabPosted = !canReuse;
     noteHandoffForkTab({ kind: "opened", sessionId: req.sessionId });
@@ -484,7 +489,9 @@ export async function openResumedSession(
       started: Promise.race([cliStart, warmup(s)]),
       ...(timed ? {} : { releaseAfterReads: () => s.finishResumePreparation(pendingPreparation) }),
     };
-    await runResumeHydration(st, s, hydration, transcript, resumeT0, cliFirst, parseClaim);
+    const started = hydration;
+    const hydrate = (): Promise<void> => runResumeHydration(st, s, started, transcript, resumeT0, cliFirst, parseClaim);
+    await (req.restoreEntry === undefined ? hydrate() : runBehind(() => !st.isTabShown(s.tabId) && !frontTabAwaitsParseTurn(), hydrate));
   } catch (e) {
     output.appendLine(`[${s.title}] resume 失敗: ${String(e)}`);
     if (hydration === null || s.hydration === null) {
@@ -493,7 +500,7 @@ export async function openResumedSession(
       failUncommittedHydration(st, s, hydration, e);
     }
   } finally {
-    parseClaim.drop();
+    endParseClaim(s, parseClaim);
     if (preparation !== undefined) s.finishResumePreparation(preparation);
     lagProbe.stop();
   }
@@ -523,7 +530,7 @@ export async function handleResumeMessage(
       const h = s.hydration;
       if (h === null || h.phase !== "failed" || s.resuming || s.closed) break;
       Object.assign(h, hydrationAttemptStart(s));
-      trackResumeTitle(st, s, h, requestResumeTitle(s, h.sessionId));
+      trackResumeTitle(st, s, h, requestResumeTitle(s, h.sessionId, knownCwdMatchingStore(s.cwd, h.filePath)));
       s.resuming = true;
       st.post({ type: "resumeHydrationState", tabId: s.tabId, phase: "loading" });
       try {
@@ -639,15 +646,21 @@ function restoredRecordUuid(body: NormalizedEventBody): string | undefined {
 export function restoredMessagePlan(
   messages: readonly TranscriptMessage[],
   history: { readonly events: readonly HistoryEvent[] }
-): { head: TranscriptMessage[]; after: Map<string, TranscriptMessage[]>; tail: TranscriptMessage[] } {
+): { head: TranscriptMessage[]; after: Map<string, TranscriptMessage[]>; atTurnStart: Map<HistoryEvent, TranscriptMessage[]>; tail: TranscriptMessage[] } {
   const drawnOrder: string[] = [];
+  const laisoraTurns = new Map<number, HistoryEvent>();
+  const ownTurnUuids = new Set<string>();
+  const current = new Set(currentGenerationRecords(history.events));
   for (const ev of history.events) {
+    if (current.has(ev) && ev.body.kind === "turn_started" && ev.body.laisoraInput === true && ev.body.laisoraWake !== true) laisoraTurns.set(ev.timestamp, ev);
+    if (ev.body.kind === "local_command_output" && ev.body.handoffNotice === undefined && ev.body.uuid !== undefined) ownTurnUuids.add(ev.body.uuid);
     const uuid = restoredRecordUuid(ev.body);
     if (uuid !== undefined && !("priorGeneration" in ev.body && ev.body.priorGeneration === true)) drawnOrder.push(uuid);
   }
   const drawn = new Set(drawnOrder);
   let head: TranscriptMessage[] = [];
   const after = new Map<string, TranscriptMessage[]>();
+  const atTurnStart = new Map<HistoryEvent, TranscriptMessage[]>();
   let pending = head;
   for (const m of messages) {
     if (m.role !== "system" && m.restoredApproval === undefined && m.uuid !== undefined && drawn.has(m.uuid)) {
@@ -662,9 +675,14 @@ export function restoredMessagePlan(
       after.set(m.uuid, pending);
       continue;
     }
+    const start = drawn.size > 0 && m.role === "system" && (m.uuid === undefined || !ownTurnUuids.has(m.uuid)) ? laisoraTurns.get(m.timestamp) : undefined;
+    if (start !== undefined) {
+      pending = atTurnStart.get(start) ?? [];
+      atTurnStart.set(start, pending);
+    }
     pending.push(m);
   }
-  return { head: drawn.size === 0 ? [] : head, after, tail: drawn.size === 0 ? [...messages] : [] };
+  return { head: drawn.size === 0 ? [] : head, after, atTurnStart, tail: drawn.size === 0 ? messages.slice(-REPLAY_MESSAGE_MAX) : [] };
 }
 
 function replayedMessageEvent(m: TranscriptMessage): NormalizedEventBody {
@@ -824,6 +842,11 @@ export async function foldRestoredRecords(
     history,
     (step, ev) => {
       if (visit(step) === "stop") return "stop";
+      const starting = plan.atTurnStart.get(ev);
+      if (starting !== undefined) {
+        plan.atTurnStart.delete(ev);
+        if (foldMessages(starting) === "stop") return "stop";
+      }
       const uuid = restoredRecordUuid(ev.body);
       const following = uuid === undefined ? undefined : plan.after.get(uuid);
       if (uuid === undefined || following === undefined) return "continue";
@@ -835,7 +858,7 @@ export async function foldRestoredRecords(
   );
   if (folded !== "complete") return folded;
   for (const notice of restoredReadNotices(transcript, history)) if (foldBody(notice) === "stop") return "stopped";
-  const rest = await visitYielding([...[...plan.after.values()].flat(), ...plan.tail], (m) => foldMessages([m]), invalidated);
+  const rest = await visitYielding([...[...plan.atTurnStart.values(), ...plan.after.values()].flat(), ...plan.tail], (m) => foldMessages([m]), invalidated);
   if (rest !== "complete") return rest;
   if (writesLost !== undefined && foldBody({ kind: "session_writes_lost", ...writesLost }) === "stop") return "stopped";
   return "complete";
@@ -916,9 +939,9 @@ function titleStateOf(s: Session): ResumeTitleState {
   return { title: s.title, autoTitled: s.autoTitled };
 }
 
-function requestResumeTitle(s: Session, sessionId: string): ResumeTitleRequest {
+function requestResumeTitle(s: Session, sessionId: string, likelyDir: string | undefined): ResumeTitleRequest {
   return {
-    pending: sessionSummaryOf(sessionId).catch((error: unknown) => {
+    pending: sessionSummaryOf(sessionId, likelyDir).catch((error: unknown) => {
       output.appendLine(`[${s.title}] resume title lookup failed: ${String(error)}`);
       return undefined;
     }),
@@ -945,6 +968,15 @@ function trackResumeTitle(st: SessionStore, s: Session, h: ResumeHydration, requ
   });
 }
 
+function endParseClaim(s: Session, claim: ParentParseClaim): void {
+  if (s.resumeParseClaim === claim) s.resumeParseClaim = undefined;
+  claim.drop();
+}
+
+export function bringResumeForward(s: Session): void {
+  s.resumeParseClaim?.bringForward(RESUME_FOREGROUND_PARSE_RESERVE_MS);
+}
+
 async function runResumeHydration(
   st: SessionStore,
   s: Session,
@@ -952,13 +984,28 @@ async function runResumeHydration(
   capturedTranscript?: SessionTranscript,
   startedAt = Date.now(),
   cliFirst?: CliFirst,
-  parseClaim?: ParentParseClaim
+  parseClaim: ParentParseClaim = claimParentParseTurn(0)
 ): Promise<void> {
   const lagProbe = startLoopLagProbe();
+  s.resumeParseClaim = parseClaim;
   try {
     await runResumeHydrationStages(st, s, h, capturedTranscript, startedAt, lagProbe, cliFirst, parseClaim);
   } finally {
+    endParseClaim(s, parseClaim);
     lagProbe.stop();
+  }
+}
+
+async function fillHandoffSourceTitle(st: SessionStore, s: Session, likelyDir: string | undefined): Promise<void> {
+  const source = s.handoffSource;
+  if (source === undefined) return;
+  try {
+    const title = await sessionDisplayTitleOf(source.sessionId, likelyDir);
+    if (title === undefined || s.closed || s.handoffSource !== source) return;
+    s.handoffSource = { ...source, title };
+    st.post({ type: "handoffSourceTitle", tabId: s.tabId, sourceSessionId: source.sessionId, title });
+  } catch (error) {
+    output.appendLine(`[${s.title}] handoff source title failed: ${String(error)}`);
   }
 }
 
@@ -970,7 +1017,7 @@ async function runResumeHydrationStages(
   startedAt: number,
   lagProbe: LoopLagProbe,
   cliFirst: CliFirst | undefined,
-  parseClaim: ParentParseClaim | undefined
+  parseClaim: ParentParseClaim
 ): Promise<void> {
   const stages: string[] = [];
   let stageT0 = Date.now();
@@ -999,6 +1046,10 @@ async function runResumeHydrationStages(
   };
 
   if (cliFirst !== undefined && cliFirst.releaseAfterReads === undefined && !await yieldToCli(cliFirst.started)) return;
+  const contextUsageRead = handoffContextUsage().read(h.sessionId).catch((error) => {
+    output.appendLine(`[${s.title}] handoff context usage could not be read: ${String(error)}`);
+    return undefined;
+  });
   let parentRecords: ParentRecordSource | undefined;
   let transcript: SessionTranscript;
   let history: SessionHistoryRead;
@@ -1019,9 +1070,11 @@ async function runResumeHydrationStages(
     stage("conversation");
     if (invalidated()) return abort("会話履歴読み取り中にセッションが変化しました");
   } finally {
-    // Ends this tab's turn in parentRecordSource; this async frame stays alive through the fold.
+    // Frees the parsed parent: this async frame stays alive through the fold.
     parentRecords?.release();
+    parseClaim.parsed();
   }
+  const forkEnvelope = conversation.handoffEnvelope?.snapshot.forkSessionId === h.sessionId ? conversation.handoffEnvelope : undefined;
 
   const { title, messages } = transcript;
   s.recordedModel = transcript.recordedModel ?? s.recordedModel;
@@ -1072,7 +1125,6 @@ async function runResumeHydrationStages(
     }
   }
 
-  const forkEnvelope = conversation.handoffEnvelope?.snapshot.forkSessionId === h.sessionId ? conversation.handoffEnvelope : undefined;
   const forkCapturedAt = forkEnvelope === undefined ? Number.NaN : Date.parse(forkEnvelope.snapshot.capturedAt);
   const writesLost = restoredWritesLostOf([
     { sessionId: h.sessionId },
@@ -1113,20 +1165,12 @@ async function runResumeHydrationStages(
     .filter((u): u is string => typeof u === "string" && u.length > 0);
 
   if (forkEnvelope !== undefined) {
-    const sourceId = forkEnvelope.snapshot.sourceSessionId;
-    const [sourceTitle, storedContextUsage] = await Promise.all([
-      sessionDisplayTitleOf(sourceId),
-      handoffContextUsage().read(h.sessionId).catch((error) => {
-        output.appendLine(`[${s.title}] handoff context usage could not be read: ${String(error)}`);
-        return undefined;
-      }),
-    ]);
-    if (invalidated()) return abort("引き継ぎ元の題名の読み取り中にセッションが変化しました");
-    const restoredContextUsage = restoredHandoffContextUsage(storedContextUsage);
+    const restoredContextUsage = restoredHandoffContextUsage(await contextUsageRead);
+    stage("handoff-source");
+    if (invalidated()) return abort("引き継ぎ元の情報の読み取り中にセッションが変化しました");
     const unreadableLineCount = restoredHandoffUnreadableLineCount(extensionContext?.globalState.get(handoffUnreadableLinesKey(h.sessionId)));
     s.handoffSource = handoffSourceSnapshot(h.sessionId, {
-      sessionId: sourceId,
-      title: sourceTitle,
+      sessionId: forkEnvelope.snapshot.sourceSessionId,
       compact: forkEnvelope.snapshot.compact,
       contextUsage: restoredContextUsage,
       utteranceCount: forkEnvelope.userUtterances.length,
@@ -1193,6 +1237,7 @@ async function runResumeHydrationStages(
       ` / loop lag 最大 ${lagProbe.maxLagMs()}ms 計 ${lagProbe.blockedMs()}ms）`
   );
   s.resuming = false;
+  if (forkEnvelope !== undefined) void fillHandoffSourceTitle(st, s, knownCwdMatchingStore(s.cwd, h.filePath));
 
   s.flushHydrationPosts(h);
   if (sink.guardrailRefresh) s.guardrailRunner.scheduleGuardrailRefresh();

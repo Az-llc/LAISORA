@@ -265,7 +265,7 @@ html, body {
   :is(.tab, .tab-state).running .tab-dot { animation: none; }
   .tool-status::before { animation: none !important; }
 }
-/* 承認待ちは実行中より優先。CSS のソース順に依存させない（R-SES-02）。
+/* 承認待ちは実行中より優先。CSS のソース順に依存させない（R-SES-0002）。
    .running と併発するので、詳細度が勝つ形（2 クラス）で明示する */
 :is(.tab, .tab-state).needs-approval.running .tab-dot,
 :is(.tab, .tab-state).needs-approval .tab-dot {
@@ -607,7 +607,7 @@ button#auth.chip:hover { filter: brightness(1.15); }
   .session-header { flex-wrap: wrap; row-gap: 6px; }
   .session-heading-block { flex-basis: 140px; }
   .pane-progress-row { max-width: calc(100% - 24px); margin-left: auto; }
-  /* R-HND-08: stalled は装飾ではなく警告なので狭幅でも残す。 */
+  /* R-HND-0008: stalled は装飾ではなく警告なので狭幅でも残す。 */
   .handoff-status-playful:not(.stalled) { display: none; }
 }
 
@@ -655,7 +655,7 @@ button#auth.chip:hover { filter: brightness(1.15); }
 .conv-load-retry.hidden { display: none; }
 .conv-load-retry:focus-visible { outline: 1px solid var(--vscode-focusBorder); }
 
-/* 進行をヘッダー内で収め、中止ボタンの幅は文言より優先する（R-HND-08）。 */
+/* 進行をヘッダー内で収め、中止ボタンの幅は文言より優先する（R-HND-0008）。 */
 .handoff-status {
   display: flex;
   align-items: center;
@@ -947,7 +947,7 @@ details.handoff-row[open] > summary .handoff-row-chev { transform: rotate(90deg)
 /* 打鍵ごとの会話全体の再描画を止める。.panel-work へ広げない（fixed の .work-inspector が閉じ込められる）。-8px は包含で先頭の子の上 margin が .log-head の margin-bottom と相殺しなくなる分の打ち消しで、先頭に来うる子（.block / .convlog-history-note / .welcome）の上 margin が 8px 以上である前提。clip-margin は .flash の outline 用 */
 .panel-conv { contain: layout paint; margin-top: -8px; overflow-clip-margin: 6px; }
 
-/* 作業ログのターン区切り。見出し = 人の発言 1 行目（R-TAB-06） */
+/* 作業ログのターン区切り。見出し = 人の発言 1 行目（R-TAB-0006） */
 .worklog-turn {
   display: flex;
   align-items: baseline;
@@ -1010,7 +1010,7 @@ details.handoff-row[open] > summary .handoff-row-chev { transform: rotate(90deg)
 .block.worklog-approval-ref.withdrawn,
 .block.worklog-approval-ref.unanswered { border-left-color: var(--vscode-panel-border, var(--vscode-descriptionForeground)); }
 
-/* 返信フッター（R-CNV-15）。`.block` は付けない（会話面の行を数える検査と
+/* 返信フッター（R-CNV-0015）。`.block` は付けない（会話面の行を数える検査と
    `.block` の余白規則に返信フッターが混ざる）。常時表示は最新の返信だけで、
    それ以外は返信か自身への hover / focus-within で出す */
 .reply-footer {
@@ -1139,7 +1139,7 @@ details.handoff-row[open] > summary .handoff-row-chev { transform: rotate(90deg)
   cursor: pointer;
 }
 .edit-summary-toggle:hover { color: var(--vscode-foreground); }
-/* 発言フッター（R-CNV-16）。吹き出しの外（直後の兄弟）に置く。hover / focus-within で
+/* 発言フッター（R-CNV-0016）。吹き出しの外（直後の兄弟）に置く。hover / focus-within で
    opacity と pointer-events だけを切り替える。display や要素の出し入れで切り替えると
    行の高さが変わり会話面が揺れる。左の字下げは `.block.user` に合わせる */
 .msg-foot {
@@ -1381,7 +1381,7 @@ hr.md-hr {
   border: 1px solid var(--vscode-panel-border);
   padding: 3px 8px;
   text-align: left;
-  /* R-CNV-37: .block の word-break: break-word が min-content を 1 文字幅にし、狭い幅で列が潰れる */
+  /* R-CNV-0037: .block の word-break: break-word が min-content を 1 文字幅にし、狭い幅で列が潰れる */
   min-width: 6em;
   word-break: normal;
   overflow-wrap: normal;
@@ -1991,7 +1991,7 @@ hr.md-hr {
   line-height: 1.5;
   color: var(--vscode-descriptionForeground);
 }
-/* R-RFM-02: the stop stays in the text and the copy; only the value column hides it. */
+/* R-RFM-0002: the stop stays in the text and the copy; only the value column hides it. */
 [data-reply-style] :is(.assistant-seg, .block.assistant) .rv-metric-val:has(> .rv-metric-stop) { position: relative; }
 [data-reply-style] :is(.assistant-seg, .block.assistant) .rv-metric-stop {
   position: absolute;
@@ -2684,7 +2684,7 @@ hr.md-hr {
 .tool-status.done { background: var(--vscode-testing-iconPassed, #2d7d46); }
 .tool-status.failed { background: var(--vscode-errorForeground); }
 
-/* 実行ログの状態列は文字（✓ ✕ ⏸ 🔄）。丸はエージェントカードと通常の実行中だけに残す（R-TAB-06） */
+/* 実行ログの状態列は文字（✓ ✕ ⏸ 🔄）。丸はエージェントカードと通常の実行中だけに残す（R-TAB-0006） */
 .tool-row > summary > .tool-status.done,
 .tool-row > summary > .tool-status.failed,
 .tool-row > summary > .tool-status.stale,
@@ -2938,6 +2938,7 @@ hr.md-hr {
   padding: 10px var(--pane-padding) 12px calc(var(--pane-padding) * 2 + var(--view-nav-width));
   background: var(--vscode-editor-background);
 }
+#composer.drag-over { outline: 1px dashed var(--vscode-focusBorder); outline-offset: -4px; }
 #composer-top {
   display: flex;
   flex-direction: column;
@@ -3306,15 +3307,13 @@ button.danger {
 button:disabled { opacity: var(--l-disabled-opacity); cursor: default; }
 /* ストリーミングの増分描画: 確定済み(seg-committed)と未確定(seg-tail)を隙間なく繋ぐ */
 @property --seg-chunk-gap { syntax: "<length>"; inherits: true; initial-value: 0px; }
-.assistant-seg { --seg-chunk-gap: 0.6em; }
-.seg-committed:where(:not(:has(> .rv-chunks))) > div > *:first-child, .seg-tail > *:first-child { margin-top: 0; }
-.seg-committed:where(:not(:has(> .rv-chunks))) > div > *:last-child, .seg-tail > *:last-child { margin-bottom: 0; }
-.seg-committed:where(:not(:has(> .rv-chunks))) > div + div { margin-top: var(--seg-chunk-gap); }
-.seg-committed:not(:empty) + .seg-tail:not(:empty) { margin-top: var(--seg-chunk-gap); }
-.seg-committed .rv-chunk-start { margin-top: var(--seg-chunk-gap); }
-.seg-committed .rv-chunk-end { margin-bottom: 0; }
-.seg-committed > .rv-chunks + * { margin-top: 0; }
-.seg-committed:has(> .rv-chunks) > :last-child { margin-bottom: 0; }
+/* 段落の間は塊の切れ目に頼らず隣り合うブロックで決める。頼ると、受信のタイミングと復元の経路で間隔が変わる */
+:is(.assistant-seg, .block.assistant) { --seg-chunk-gap: 0.6em; }
+:is(.assistant-seg, .block.assistant, .seg-committed, .seg-chunk, .seg-tail, .rv-sec) > :where(:not(.turn-label, .rv-sec, .seg-chunk + .seg-chunk > .md-h)):first-child,
+:is(.assistant-seg, .block.assistant, .seg-committed, .seg-chunk, .seg-tail, .rv-sec) > :where(.turn-label, .rv-chunks) + :where(:not(.rv-sec)) { margin-top: 0; }
+:is(.assistant-seg, .block.assistant, .seg-committed, .seg-chunk, .seg-tail, .rv-sec) > :where(:not(.turn-label, .rv-sec, .md-h, .conv-clipped-more)),
+:is(.assistant-seg, .block.assistant, .seg-committed, .seg-chunk, .seg-tail, .rv-sec) > :where(:not(.turn-label, .rv-sec, .seg-chunk:not(:last-child) > .md-h)):last-child { margin-bottom: 0; }
+:is(.assistant-seg, .block.assistant, .seg-committed, .seg-chunk, .seg-tail, .rv-sec) > :where(:not(.turn-label, .rv-chunks, .rv-sec, .md-h, summary, .seg-committed:empty, .seg-chunk:has(> .md-h:last-child))) + :where(:not(.rv-sec, .md-h, .seg-tail:empty, .conv-clipped-more, .conv-clipped-error)) { margin-top: var(--seg-chunk-gap); }
 /* ターン終端時に完了イベントが来なかったツールの表示（回転を止めて中立色にする） */
 .tool-status.stale::before { animation: none !important; }
 .tool-status.stale { color: var(--vscode-descriptionForeground); opacity: 0.6; }
@@ -3711,7 +3710,7 @@ button.llm-evidence-chip:focus-visible { outline: 1px solid var(--vscode-focusBo
 
 /* ---------- 状況タブ（概要 / グラフ / インスペクター / 実行ログ） ---------- */
 
-/* 用語の注記（R-DSP-12） */
+/* 用語の注記（R-DSP-0012） */
 .term-note { border-bottom: 1px dashed var(--vscode-descriptionForeground); cursor: help; }
 
 /* 概要（work-overview.ts） */
@@ -3789,7 +3788,7 @@ button.llm-evidence-chip:focus-visible { outline: 1px solid var(--vscode-focusBo
 .wo-flow-h { font-size: var(--l-note); color: var(--vscode-descriptionForeground); margin-bottom: 9px; display: flex; align-items: baseline; gap: 9px; }
 .wo-list { list-style: none; margin: 0; padding: 0; }
 
-/* R-DSP-44 / R-DSP-46 / R-CNV-36 */
+/* R-DSP-0044 / R-DSP-0046 / R-CNV-0036 */
 .wg-stage { position: relative; }
 .wg-head { position: sticky; top: var(--log-head-h, 0px); z-index: 5; background: var(--vscode-editor-background); padding: 4px 0 0; }
 .wg-axis { display: block; max-width: 100%; }
@@ -3873,7 +3872,7 @@ button.llm-evidence-chip:focus-visible { outline: 1px solid var(--vscode-focusBo
 @media (prefers-reduced-motion: reduce) { .wg-row.running .wg-seg { animation: none; } }
 @media (max-width: 640px) { .wg-body { grid-template-columns: minmax(0, 1fr); } }
 
-/* 分析タブ: 分析の指標・スクリプト分析の所見（R-TAB-06） */
+/* 分析タブ: 分析の指標・スクリプト分析の所見（R-TAB-0006） */
 .wa-findings { display: flex; flex-direction: column; gap: 28px; margin: 4px 0 28px; }
 .wa-findings[hidden] { display: none; }
 .wa-fsec > .wa-code { margin-bottom: 4px; }
@@ -3882,7 +3881,7 @@ button.llm-evidence-chip:focus-visible { outline: 1px solid var(--vscode-focusBo
 .wa-origin-note { font-size: 11px; line-height: 16px; color: var(--vscode-descriptionForeground); }
 .wa-sec-h { cursor: help; }
 .wa-sec-h:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 1px; }
-/* 分析の指標（TIME / ROLES / ERR）。役割とトークンは時間の区分と別の token で塗る（R-CNV-36） */
+/* 分析の指標（TIME / ROLES / ERR）。役割とトークンは時間の区分と別の token で塗る（R-CNV-0036） */
 .wa-head { container: wa-metrics / inline-size; margin: 0 0 16px; }
 .wa-head[hidden] { display: none; }
 .wa-grid {
@@ -4166,7 +4165,7 @@ mark.find-match-current {
 }
 .auto-resume button:hover { background: var(--vscode-button-secondaryHoverBackground); }
 
-/* R-TAB-06; R-TAB-11 */
+/* R-TAB-0006; R-TAB-0011 */
 .panel-work { container-type: inline-size; --log-time: 60px; --log-status: 16px; --log-name: 56px; --log-gap: 8px; --log-preview: calc(var(--log-time) + var(--log-status) + var(--log-name) + 3 * var(--log-gap)); }
 .panel-work .worklog-turn {
   display: grid; grid-template-columns: 32px minmax(var(--l-text-min), 1fr) max-content;

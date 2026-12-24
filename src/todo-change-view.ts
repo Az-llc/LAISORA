@@ -1,6 +1,7 @@
 import type { TodoBatchRevert, TodoChangeView } from "./protocol";
-import { isClaudeOwnChange, isTodoGroupName, todoGenerationOf, todoGenerations, memoTextAt, TODO_ACKNOWLEDGE_MAX, todoChangeReverted, parseTodoChangeId, revertBlock, TODO_RECENT_CLAUDE_MS, todoGroupsOf, todoItemNumbers, todoItemPath, todoParentPlace, todoPlaceText, todoRevertUnitBlock, WORK_MEMO_SECTIONS,
+import { isClaudeOwnChange, isTodoGroupName, todoGenerationOf, todoGenerations, memoTextAt, TODO_ACKNOWLEDGE_MAX, todoChangeReverted, parseTodoChangeId, revertBlock, TODO_RECENT_CLAUDE_MS, todoGroupsOf, todoItemNumbers, todoItemPath, todoParentPlace, todoPlaceText, todoRevertUnitBlock, todoUnboundChange, WORK_MEMO_SECTIONS,
   type TodoChange, type TodoChangePlace, type TodoDocument, type TodoItem, type TodoMemoSection, type TodoRevertBlock } from "./todo-model";
+import { clipText } from "./text-clip";
 import { todoGroupLabel } from "./todo-labels";
 
 export const TODO_CLAUDE_CHANGES_MAX = 200;
@@ -76,7 +77,13 @@ function changeValue(document: TodoDocument, item: TodoItem | undefined, change:
   return section ? memoVersionText(item?.workMemo[section], record.version) : null;
 }
 
-export const todoClipped = (text: string | null, max: number) => text !== null && text.length > max ? `${text.slice(0, max)}…` : text;
+export const todoClipped = (text: string | null, max: number) => text === null ? null : clipText(text, max);
+
+function changeValues(document: TodoDocument, item: TodoItem | undefined, change: TodoChange): readonly [before: string | null, after: string | null] {
+  if (change.field !== "unboundFolders") return [changeValue(document, item, change, change.before), changeValue(document, item, change, change.after)];
+  const unbound = todoUnboundChange(change);
+  return [unbound?.removed.join(", ") || null, unbound?.added.join(", ") || null];
+}
 
 const documentNumbers = new WeakMap<TodoDocument, Map<string, string>>();
 
@@ -124,10 +131,11 @@ export function todoChangeView(document: TodoDocument, change: TodoChange, rever
   const item = document.items.find(entry => entry.id === change.itemId);
   const block = revert !== undefined ? revert : isClaudeOwnChange(change) ? revertBlock(document, change, "claude") : undefined;
   const max = change.field.startsWith("workMemo.") ? TODO_MEMO_VERSION_TEXT_MAX : TODO_CHANGE_TEXT_MAX;
+  const [before, after] = changeValues(document, item, change);
   const basis = change.basis ?? (item?.placement && item.placement.at === change.at && (change.field === "item" || change.field === "position" || change.field === "group") ? item.placement.basis : undefined);
   return {
     id: change.id, ...changeGeneration(document, change.id), at: change.at, author: change.author, itemId: change.itemId, itemTitle: item?.title ?? "", field: change.field,
-    before: todoClipped(changeValue(document, item, change, change.before), max), after: todoClipped(changeValue(document, item, change, change.after), max),
+    before: todoClipped(before, max), after: todoClipped(after, max),
     ...(change.cascade ? { cascade: true as const } : {}),
     ...(block !== undefined ? { revert: todoRevertView(block) } : {}),
     ...(change.acknowledged ? { acknowledged: true as const } : {}),

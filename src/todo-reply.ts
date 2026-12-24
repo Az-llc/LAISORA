@@ -1,4 +1,5 @@
 import type { ConversationMessage } from "./conversation-history";
+import { clipText } from "./text-clip";
 import { parseTodoChangeId, todoToolName, WORK_MEMO_SECTIONS, type TodoDocument } from "./todo-model";
 
 export const TODO_REPLY_EXCERPT_MAX = 300;
@@ -10,8 +11,7 @@ export function todoReplyText(messages: readonly Pick<ConversationMessage, "uuid
 }
 
 export function todoReplyExcerpt(text: string): string {
-  const flat = text.replace(/\s+/g, " ").trim();
-  return flat.length > TODO_REPLY_EXCERPT_MAX ? `${flat.slice(0, TODO_REPLY_EXCERPT_MAX)}…` : flat;
+  return clipText(text.replace(/\s+/g, " ").trim(), TODO_REPLY_EXCERPT_MAX);
 }
 
 export function todoFromReplyInstruction(request: { excerpt: string; linked?: { id: string; title: string }; start: boolean }): string {

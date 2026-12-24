@@ -107,8 +107,6 @@ const HEAD_TEXT_CLASS = "rv-head-text";
 const HEAD_TAG_CLASS = "rv-head-tag";
 const UNIT_CLASS = "rv-metric-unit";
 const CHUNKS_CLASS = "rv-chunks";
-const CHUNK_START_CLASS = "rv-chunk-start";
-const CHUNK_END_CLASS = "rv-chunk-end";
 const MARKABLE_BLOCKS = ".md-line, ul, ol, .md-quote, .md-table";
 const NUMBER_SKIP = "code, a, .file-link, .md-h, .rv-metric-val, button, .code-copy-status, mark, input";
 const UNFOLDED_KINDS: readonly SectionKind[] = ["lead", "action"];
@@ -204,11 +202,6 @@ function flattenChunks(committed: HTMLElement): Node[] {
   }
   const moved: Node[] = [];
   for (const chunk of chunks) {
-    const before = chunk.previousElementSibling;
-    const last = before === null ? null : lastBlockOf(before);
-    if (last?.classList.contains("md-h")) last.classList.remove(CHUNK_END_CLASS);
-    else if (before !== null && before !== holder) chunk.firstElementChild?.classList.add(CHUNK_START_CLASS);
-    chunk.lastElementChild?.classList.add(CHUNK_END_CLASS);
     const nodes = Array.from(chunk.childNodes);
     chunk.before(...nodes);
     holder.appendChild(chunk);

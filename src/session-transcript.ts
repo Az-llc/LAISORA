@@ -1,3 +1,4 @@
+import { restAfter } from "./background-pace";
 import { captureToolIntentInput } from "./tool-intent";
 import { escapeRegExp } from "./regexp-escape";
 import type { RosterSource } from "./roster-evidence";
@@ -32,7 +33,7 @@ import {
 } from "./claude-normalizer";
 import { HANDOFF_TAG, parseHandoffEnvelope, type HandoffEnvelopeV2, type HandoffParseResult, type HandoffUtterance } from "./handoff-envelope";
 import { capVerbatimText } from "./verbatim-cap";
-import { isLaisoraInputText, laisoraInputLine, parseLaisoraInput } from "./laisora-input";
+import { autoResumeLine, isLaisoraInputText, laisoraInputLine, laisoraInputOf, type LaisoraInput } from "./laisora-input";
 import { continuedWorkSummaryIn } from "./closing-summary";
 import { ASK_QUALITY_DENIAL_HEAD, feedbackRejectedTitles, resolveRejectedAsks, type AskRejection } from "./markdown-ast";
 import {
@@ -79,7 +80,7 @@ export interface SessionTranscript {
 
 export type TranscriptMessage = Omit<ConversationMessage, "uuid"> & { uuid?: string };
 
-const REPLAY_MESSAGE_MAX = 80;
+export const REPLAY_MESSAGE_MAX = 80;
 const PRIOR_GENERATION_KINDS: ReadonlySet<NormalizedEventBody["kind"]> = new Set(["compact_boundary", "local_command_output", "user_message", "assistant_text_delta", "model_observed", "tool_call_started", "tool_call_finished", "account_error"]);
 export const MAX_SUBAGENT_TRANSCRIPT_BYTES = 8 * 1024 * 1024;
 const RESUME_TAIL_MAX_BYTES = 1024 * 1024;
@@ -551,6 +552,7 @@ export async function captureResumeReadSet(parentPath: string): Promise<ResumeRe
 
 const PARSE_YIELD_RECORDS = 500;
 const PARSE_YIELD_MS = 8;
+let parseProgressAt = 0;
 
 export function createParseYielder(): () => Promise<void> | undefined {
   let recordCount = 0;
@@ -558,11 +560,17 @@ export function createParseYielder(): () => Promise<void> | undefined {
   return () => {
     recordCount++;
     if (recordCount < PARSE_YIELD_RECORDS && Date.now() - startedAt < PARSE_YIELD_MS) return;
-    return new Promise<void>((resolve) => setImmediate(() => {
-      recordCount = 0;
-      startedAt = Date.now();
-      resolve();
-    }));
+    const yieldedAt = parseProgressAt = Date.now();
+    const rest = restAfter(yieldedAt - startedAt);
+    return new Promise<void>((resolve) => {
+      const resume = (): void => {
+        recordCount = 0;
+        startedAt = Date.now();
+        resolve();
+      };
+      if (rest !== undefined) setTimeout(() => { rest.slept(Date.now() - yieldedAt); resume(); }, rest.ms);
+      else setImmediate(resume);
+    });
   };
 }
 
@@ -737,7 +745,7 @@ export class ParentRecordSource {
   private pending: Promise<RecordLines> | undefined;
   private released = false;
 
-  constructor(readonly filePath: string, readonly readSet: ResumeReadSet | undefined, private readonly onRelease: () => void) {}
+  constructor(readonly filePath: string, readonly readSet: ResumeReadSet | undefined) {}
 
   records(filePath: string, resumeReadSet: ResumeReadSet | undefined): Promise<RecordLines> {
     if (this.released || filePath !== this.filePath || resumeReadSet !== this.readSet) {
@@ -758,25 +766,46 @@ export class ParentRecordSource {
     if (this.released) return;
     this.released = true;
     this.pending = undefined;
-    this.onRelease();
   }
 }
 
-// One parsed parent at a time: restoring several tabs runs their reads concurrently (src/extension.ts#restorePersistedTabs).
+// One parsed parent at a time: several tabs restore concurrently (src/extension.ts#restorePersistedTabs). The tab in front keeps its turn until it is shown in full.
 const SHARED_PARSE_WAIT_MAX_MS = 30_000;
 
-export interface ParentParseClaim {
-  drop(): void;
-}
+export type { ParseTurnClaim as ParentParseClaim };
 
-class ParseTurnClaim implements ParentParseClaim {
+class ParseTurnClaim {
   requestSeq: number | undefined;
   grant: (() => void) | undefined;
   reserved: boolean;
   firstInLine = false;
+  inFront: boolean;
   hold: ReturnType<typeof setTimeout> | undefined;
-  constructor(readonly reserveMs: number) {
-    this.reserved = reserveMs > 0;
+  constructor(private reserveMs: number) {
+    this.reserved = this.inFront = reserveMs > 0;
+  }
+  private parseEnded = false;
+  bringForward(reserveMs: number): void {
+    const holder = parseTurnHolder;
+    if (holder !== undefined) holder.inFront = holder === this;
+    if (parseTurnClaims.includes(this)) this.takeLead(reserveMs);
+    if (holder?.parseEnded === true && !holder.inFront) endParseTurn(holder);
+    else grantParseTurn();
+  }
+  private takeLead(reserveMs: number): void {
+    for (const claim of parseTurnClaims) {
+      claim.endReservation();
+      claim.firstInLine = false;
+      claim.inFront = false;
+    }
+    this.inFront = true;
+    this.reserveMs = reserveMs;
+    if (this.requestSeq === undefined) this.reserved = true;
+    else this.firstInLine = true;
+  }
+  parsed(): void {
+    this.parseEnded = true;
+    if (!this.inFront) endParseTurn(this);
   }
   drop(): void {
     endParseTurn(this);
@@ -805,6 +834,10 @@ class ParseTurnClaim implements ParentParseClaim {
 const parseTurnClaims: ParseTurnClaim[] = [];
 let parseTurnHolder: ParseTurnClaim | undefined;
 let parseTurnRequestSeq = 0;
+
+export function frontTabAwaitsParseTurn(): boolean {
+  return parseTurnClaims.some((claim) => claim.inFront && claim.requestSeq !== undefined);
+}
 
 function nextParseTurn(): ParseTurnClaim | undefined {
   let next: ParseTurnClaim | undefined;
@@ -841,24 +874,21 @@ function endParseTurn(claim: ParseTurnClaim): void {
   grantParseTurn();
 }
 
-export function claimParentParseTurn(reserveMs: number): ParentParseClaim {
+export function claimParentParseTurn(reserveMs: number): ParseTurnClaim {
   const claim = new ParseTurnClaim(reserveMs);
   parseTurnClaims.push(claim);
   return claim;
 }
 
 export function unturnedParentRecordSource(filePath: string, readSet: ResumeReadSet | undefined): ParentRecordSource {
-  return new ParentRecordSource(filePath, readSet, () => {});
+  return new ParentRecordSource(filePath, readSet);
 }
 
 export async function parentRecordSource(
   filePath: string,
   readSet: ResumeReadSet | undefined,
-  claimed?: ParentParseClaim
+  claim: ParseTurnClaim
 ): Promise<{ source: ParentRecordSource | undefined; waitedMs: number; timedOut: boolean }> {
-  const claim = claimed instanceof ParseTurnClaim && parseTurnClaims.includes(claimed)
-    ? claimed
-    : claimParentParseTurn(0) as ParseTurnClaim;
   if (readSet === undefined) {
     claim.drop();
     return { source: undefined, waitedMs: 0, timedOut: false };
@@ -871,7 +901,15 @@ export async function parentRecordSource(
       claim.requestTurn();
       grantParseTurn();
     }),
-    new Promise<false>((resolve) => { timer = setTimeout(() => resolve(false), SHARED_PARSE_WAIT_MAX_MS); }),
+    new Promise<false>((resolve) => {
+      const waitFrom = (since: number): void => {
+        timer = setTimeout(() => {
+          if (parseProgressAt > since) waitFrom(parseProgressAt);
+          else resolve(false);
+        }, since + SHARED_PARSE_WAIT_MAX_MS - Date.now());
+      };
+      waitFrom(startedAt);
+    }),
   ]);
   clearTimeout(timer);
   const waitedMs = Date.now() - startedAt;
@@ -879,7 +917,7 @@ export async function parentRecordSource(
     claim.drop();
     return { source: undefined, waitedMs, timedOut: true };
   }
-  return { source: new ParentRecordSource(filePath, readSet, () => claim.drop()), waitedMs, timedOut: false };
+  return { source: new ParentRecordSource(filePath, readSet), waitedMs, timedOut: false };
 }
 
 function recordLinesOf(
@@ -1487,8 +1525,7 @@ async function readHistory(
 
       const message = asRecord(obj.message);
       const content = message?.content;
-      if (obj.type === "assistant") turnEndedByInterrupt = false;
-      else if (obj.type === "user" && currentTurnId !== null && isInterruptMarker(content)) turnEndedByInterrupt = true;
+      turnEndedByInterrupt = endsByInterruptAfter(turnEndedByInterrupt, obj, currentTurnId !== null);
       const assistantMessageId =
         obj.type === "assistant" ? assistantMessageIdOf(message) : null;
       if (pendingUsage && pendingUsage.messageId !== assistantMessageId) {
@@ -1507,40 +1544,32 @@ async function readHistory(
       }
 
       if (obj.type === "user" || extractQueuedPromptRecord(obj) !== null) {
-        const joinedText = joinTextBlocks(content);
-        if (isGapBoundaryText(joinedText)) {
+        if (isGapBoundaryText(joinTextBlocks(content))) {
           gapBoundaries.push(recordTime);
         }
         const prompt = extractHumanUserPrompt(obj, queuedSources, seenQueuedPrompts);
-        const humanText = prompt?.text ?? null;
-        const cliInsertedText = obj.type === "user" && humanText === null ? extractCliInsertedUserText(obj) : null;
-        const agentWake = obj.type === "user" && AGENT_WAKE_ORIGIN_KINDS.has(String(asRecord(obj.origin)?.kind));
-        const laisoraWake = humanText === null && isLaisoraWakeRecord(obj);
-        const handoffNotice = humanText === null ? recordHandoffNotice(obj) : undefined;
+        const { closesTurn, startsTurn, absorbed, askFeedback, insertedText, laisoraWake, handoffNotice } = userRecordTurn(obj, prompt, currentTurnId !== null);
         if (openNoticeCard !== undefined && obj.type === "user" && isInterruptMarker(content)) {
           (openNoticeCard.body as Extract<NormalizedEventBody, { kind: "local_command_output" }>).handoffNoticeStopped = true;
         }
-        if (humanText === null && currentTurnId !== null && handoffNotice === undefined && (STEER_TAG_RE.test(joinedText) || agentWake)) {
+        if (closesTurn && currentTurnId !== null) {
           closeTurn(currentTurnId, recordTime);
           currentTurnId = null;
           pendingSilentTurn = true;
           openNoticeCard = undefined;
         }
-        const askFeedback = cliInsertedText !== null && currentTurnId !== null && cliInsertedText.includes(ASK_QUALITY_DENIAL_HEAD) ? cliInsertedText : null;
         if (askFeedback !== null && currentTurnId !== null) {
           const texts = historyTurnTexts(rawEvents, currentTurnId).map((item) => (item.body as { text: string }).text);
           askRejections.push({ turnId: currentTurnId, upTo: texts.length, titles: feedbackRejectedTitles(texts.join("\n\n"), askFeedback) });
         }
-        const turnInsertedText = askFeedback === null ? cliInsertedText ?? (handoffNotice !== undefined || laisoraWake ? joinedText : null) : null;
-        const absorbedMidTurn = extractQueuedPromptRecord(obj) !== null && prompt !== null && currentTurnId !== null;
-        if (absorbedMidTurn && prompt !== null && currentTurnId !== null) {
+        if (absorbed && prompt !== null && currentTurnId !== null) {
           rawEvents.push({
             body: historyUserMessage(currentTurnId, prompt, true),
             timestamp: recordTime, sourcePriority: 0, fileOrder: parentOrderCounter++,
           });
           lastTurnActivityTimestamp = recordTime;
         }
-        if (!absorbedMidTurn && (prompt !== null || turnInsertedText !== null)) {
+        if (startsTurn) {
           pendingSilentTurn = false;
           if (currentTurnId !== null) closeTurn(currentTurnId, recordTime);
 
@@ -1557,8 +1586,8 @@ async function readHistory(
             body: {
               kind: "turn_started",
               turnId: currentTurnId,
-              ...(turnInsertedText !== null ? { cliInserted: true as const } : {}),
-              ...(turnInsertedText !== null && (handoffNotice !== undefined || laisoraWake || isLaisoraInputText(turnInsertedText)) ? { laisoraInput: true as const } : {}),
+              ...(insertedText !== null ? { cliInserted: true as const } : {}),
+              ...(insertedText !== null && (handoffNotice !== undefined || laisoraWake || isLaisoraInputText(insertedText)) ? { laisoraInput: true as const } : {}),
               ...(laisoraWake ? { laisoraWake: true as const } : {}),
               provenance: { path: "history" },
             },
@@ -2168,6 +2197,42 @@ function copiedChildGap(gaps: UsageSource["gaps"], copiedToolUseIds: ReadonlySet
   return childGapMessage(counts);
 }
 
+interface UserRecordTurn {
+  readonly closesTurn: boolean;
+  readonly startsTurn: boolean;
+  readonly absorbed: boolean;
+  readonly askFeedback: string | null;
+  readonly insertedText: string | null;
+  readonly laisoraWake: boolean;
+  readonly handoffNotice?: HandoffNoticeFacts;
+}
+
+function userRecordTurn(obj: Record<string, unknown>, prompt: ReturnType<typeof extractHumanUserPrompt>, turnOpen: boolean): UserRecordTurn {
+  if (prompt !== null) {
+    const absorbed = turnOpen && extractQueuedPromptRecord(obj) !== null;
+    return { closesTurn: false, startsTurn: !absorbed, absorbed, askFeedback: null, insertedText: null, laisoraWake: false };
+  }
+  const joinedText = joinTextBlocks(asRecord(obj.message)?.content);
+  const cliInsertedText = obj.type === "user" ? extractCliInsertedUserText(obj) : null;
+  const agentWake = obj.type === "user" && AGENT_WAKE_ORIGIN_KINDS.has(String(asRecord(obj.origin)?.kind));
+  const laisoraWake = isLaisoraWakeRecord(obj);
+  const handoffNotice = recordHandoffNotice(obj);
+  const closesTurn = turnOpen && handoffNotice === undefined && (STEER_TAG_RE.test(joinedText) || agentWake);
+  const askFeedback = turnOpen && !closesTurn && cliInsertedText?.includes(ASK_QUALITY_DENIAL_HEAD) ? cliInsertedText : null;
+  const insertedText = askFeedback === null ? cliInsertedText ?? (handoffNotice !== undefined || laisoraWake ? joinedText : null) : null;
+  return { closesTurn, startsTurn: insertedText !== null, absorbed: false, askFeedback, insertedText, laisoraWake, handoffNotice };
+}
+
+function laisoraSentRecord(obj: Record<string, unknown>, timestamp: number): { input?: LaisoraInput; message?: ConversationMessage } | undefined {
+  const inserted = obj.type === "user" ? extractCliInsertedUserText(obj) : null;
+  const input = inserted === null ? undefined : laisoraInputOf(inserted);
+  const notice = input === undefined ? recordHandoffNotice(obj) : undefined;
+  if (input === undefined && notice === undefined) return undefined;
+  const text = input === undefined ? handoffNoticeCardText(notice!) : input.kind === "resume" ? autoResumeLine("fired") : laisoraInputLine(input);
+  const uuid = typeof obj.uuid === "string" ? obj.uuid : "";
+  return { input, ...(text !== undefined && uuid.length > 0 ? { message: { uuid, role: "system" as const, text, timestamp } } : {}) };
+}
+
 export interface ConversationMessageParser {
   push(lines: readonly string[], options?: { lastLineMayBePartial?: boolean }): Promise<void>;
   result(): ReturnType<ConversationRecordParser["result"]>;
@@ -2265,18 +2330,37 @@ function createConversationRecordParser(sessionId?: string, keep?: (message: Con
   const approvalResults: ApprovalRestoreIndex = { results: approvalIndex, seen: new Set() };
   let lastTimestamp = 0;
   let askTurnFrom = 0;
+  let turnOpen = false;
   const askRejections: AskRejection[] = [];
   const wake = createWakeLineTracker();
+  let interruptLine: ConversationMessage | undefined;
+  const withdrawInterruptLine = (): ConversationMessage | undefined => {
+    const line = interruptLine;
+    if (line !== undefined) messages.splice(messages.lastIndexOf(line), 1);
+    interruptLine = undefined;
+    return line;
+  };
+  const placeInterruptLine = (line: ConversationMessage | undefined): void => {
+    if (line !== undefined) messages.push(line);
+    interruptLine = line;
+  };
   const compactBeforeTurn = (): void => {
     if (keep === undefined) return;
     messages = messages.slice(cutFrom).filter(keep);
     cutFrom = 0;
+  };
+  const endAskTurn = (): void => {
+    interruptLine = undefined;
+    resolveMessageAskRejections(messages, askTurnFrom, askRejections.splice(0));
+    compactBeforeTurn();
+    askTurnFrom = messages.length;
   };
   return {
     async pushRecords(records, options = {}) {
       const generation = records.generation(options.wholeRecord ? sessionId : undefined);
       for (const [source, uuid] of generation.queuedSources()) if (!queuedSources.has(source)) queuedSources.set(source, uuid);
       for (const [id, result] of generation.approvalResults()) approvalIndex.set(id, result);
+      if (generation.start > 0) turnOpen = true;
       const maybeYield = createParseYielder();
       for (let i = generation.start; i < records.count; i++) {
         const value = records.value(i);
@@ -2299,12 +2383,15 @@ function createConversationRecordParser(sessionId?: string, keep?: (message: Con
           if (sourceWakeLine !== undefined) messages.push(sourceWakeLine);
           cutFrom = messages.length;
           askTurnFrom = messages.length;
+          interruptLine = undefined;
           askRejections.length = 0;
           malformedLineCount = 0;
           droppedWithoutUuidCount = 0;
           continuedWorkSummary = false;
         }
         lastTimestamp = recordTimestamp(obj.timestamp, lastTimestamp);
+        const interrupted = endsByInterruptAfter(interruptLine !== undefined, obj, turnOpen);
+        if (!interrupted) withdrawInterruptLine();
         const localOutput = localCommandOutput(obj);
         if (localOutput !== undefined) {
           const uuid = typeof obj.uuid === "string" ? obj.uuid : "";
@@ -2313,29 +2400,40 @@ function createConversationRecordParser(sessionId?: string, keep?: (message: Con
           continue;
         }
         const tracked = wake.step(obj, lastTimestamp);
-        if (tracked.line !== undefined) messages.push(tracked.line);
+        if (tracked.line !== undefined) {
+          const line = withdrawInterruptLine();
+          messages.push(tracked.line);
+          placeInterruptLine(line);
+        }
+        if (interrupted && interruptLine === undefined) {
+          if (typeof obj.uuid === "string" && obj.uuid.length > 0) {
+            placeInterruptLine({ uuid: obj.uuid, role: "system", text: "", timestamp: lastTimestamp, interrupted: true });
+          } else droppedWithoutUuidCount++;
+        }
+        if (tracked.step === "wake") {
+          endAskTurn();
+          turnOpen = true;
+        }
         if (tracked.step === "wake" || tracked.step === "hide") continue;
         const approvalMessages = extractRestoredApprovalMessages(obj, approvalResults, lastTimestamp);
         const prompt = extractHumanUserPrompt(obj, queuedSources, seenQueuedPrompts);
         const uuid = prompt?.uuid ?? (typeof obj.uuid === "string" ? obj.uuid : "");
         if (obj.type === "user" || obj.type === "attachment") {
+          const { closesTurn, startsTurn, askFeedback } = userRecordTurn(obj, prompt, turnOpen);
+          if (closesTurn || startsTurn) {
+            turnOpen = startsTurn;
+            endAskTurn();
+          }
           if (prompt === null) {
-            const feedback = obj.type === "user" ? extractCliInsertedUserText(obj) : null;
-            const sentByLaisora = feedback === null ? undefined : parseLaisoraInput(feedback);
-            if (sentByLaisora !== undefined) {
-              if (continuedWorkSummaryIn(sentByLaisora.input)) continuedWorkSummary = true;
-              const line = laisoraInputLine(sentByLaisora.input);
-              if (line !== undefined && uuid.length > 0) messages.push({ uuid, role: "system", text: line, timestamp: lastTimestamp });
+            const sent = laisoraSentRecord(obj, lastTimestamp);
+            if (sent !== undefined) {
+              if (sent.input !== undefined && continuedWorkSummaryIn(sent.input)) continuedWorkSummary = true;
+              if (sent.message !== undefined) messages.push(sent.message);
               continue;
             }
-            const handoffNotice = recordHandoffNotice(obj);
-            if (handoffNotice !== undefined) {
-              if (uuid.length > 0) messages.push({ uuid, role: "system", text: handoffNoticeCardText(handoffNotice), timestamp: lastTimestamp });
-              continue;
-            }
-            if (feedback !== null && feedback.includes(ASK_QUALITY_DENIAL_HEAD)) {
+            if (askFeedback !== null) {
               const texts = messages.slice(askTurnFrom).filter((message) => message.role === "assistant").map((message) => message.text);
-              askRejections.push({ upTo: texts.length, titles: feedbackRejectedTitles(texts.join("\n\n"), feedback) });
+              askRejections.push({ upTo: texts.length, titles: feedbackRejectedTitles(texts.join("\n\n"), askFeedback) });
             }
             {
               const raw = verbatimTextOf(obj);
@@ -2359,9 +2457,7 @@ function createConversationRecordParser(sessionId?: string, keep?: (message: Con
             if (earlier < askTurnFrom) askTurnFrom--;
           }
           const { text: body, imageRefs, remote } = prompt;
-          resolveMessageAskRejections(messages, askTurnFrom, askRejections.splice(0));
-          compactBeforeTurn();
-          askTurnFrom = messages.length;
+          const line = withdrawInterruptLine();
           messages.push({
             uuid,
             role: "user",
@@ -2370,7 +2466,9 @@ function createConversationRecordParser(sessionId?: string, keep?: (message: Con
             ...(imageRefs ? { imageRefs } : {}),
             ...(remote ? { remote } : {}),
           });
+          placeInterruptLine(line);
         } else if (obj.type === "assistant") {
+          turnOpen = true;
           const message = asRecord(obj.message);
           const body = shownAssistantText(obj, message).text;
           if (!body) {
@@ -2444,6 +2542,22 @@ export async function readConversationMessages(
   return { ...read, ...boundaryPartialField(resumeReadSet, boundaryPartialExcludedCount) };
 }
 
+function replayedMessages(messages: readonly TranscriptMessage[]): TranscriptMessage[] {
+  const from = messages.length - REPLAY_MESSAGE_MAX;
+  const kept = new Set<number>();
+  let anchor: number | undefined;
+  messages.forEach((message, index) => {
+    const anchors = message.role !== "system" && message.restoredApproval === undefined && !!message.uuid;
+    if (index >= from || message.role === "system" || message.restoredApproval !== undefined || (anchors && anchor === undefined && kept.size > 0)) {
+      kept.add(index);
+      // src/resume-hydration.ts#restoredMessagePlan places a line after the message kept before it, so dropping that message moves the line.
+      if (!anchors && anchor !== undefined) kept.add(anchor);
+    }
+    if (anchors) anchor = index;
+  });
+  return messages.filter((_, index) => kept.has(index));
+}
+
 export async function readSessionTranscript(
   filePath: string,
   isAllowedPath: (filePath: string) => boolean,
@@ -2509,8 +2623,10 @@ export async function readSessionTranscript(
           continue;
         }
         if (obj.isSidechain !== true && acceptWakeRecord(obj)) {
-          const wakeLine = wake.step(obj, lastTimestamp).line;
+          const { step, line: wakeLine } = wake.step(obj, lastTimestamp);
           if (wakeLine !== undefined) messages.push(wakeLine);
+          const sent = step === "wake" || step === "hide" ? undefined : laisoraSentRecord(obj, lastTimestamp)?.message;
+          if (sent !== undefined) messages.push(sent);
         }
         if (obj.type === "user" || obj.type === "attachment") {
           const prompt = extractHumanUserPrompt(obj, queuedSources, seenQueuedPrompts);
@@ -2555,14 +2671,15 @@ export async function readSessionTranscript(
     coverage.details = "prefix-truncated";
   }
   const generationMessages = messages.slice(cutFrom);
-  const omittedMessageCount = Math.max(0, generationMessages.length - REPLAY_MESSAGE_MAX);
+  const replayed = replayedMessages(generationMessages);
+  const omittedMessageCount = generationMessages.length - replayed.length;
   if (omittedMessageCount > 0) {
     coverage.details = "prefix-truncated";
     coverage.omittedMessageCount = (coverage.omittedMessageCount ?? 0) + omittedMessageCount;
   }
   return {
     title,
-    messages: generationMessages.slice(-REPLAY_MESSAGE_MAX),
+    messages: replayed,
     coverage,
     malformedLineCount,
     ...boundaryPartialField(resumeReadSet, boundaryPartialExcludedCount),
@@ -2837,6 +2954,11 @@ export function restoredApprovalResolution(
   if (answers) return "answered";
   if (result?.isError) return "failed";
   return result === undefined && followUp !== undefined ? "withdrawn" : "unknown";
+}
+
+function endsByInterruptAfter(ended: boolean, obj: Record<string, unknown>, turnOpen: boolean): boolean {
+  if (obj.type === "assistant") return false;
+  return ended || (obj.type === "user" && turnOpen && isInterruptMarker(asRecord(obj.message)?.content));
 }
 
 function isInterruptMarker(content: unknown): boolean {

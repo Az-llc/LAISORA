@@ -65,6 +65,17 @@ export function paragraphText(parts: readonly RecordTextPart[]): string {
   return joinRecordTexts(parts.map((part) => part.text));
 }
 
+export function firstDrawnRecord(items: readonly TurnItem[], leadUuid: string | undefined): string | undefined {
+  let pending = false;
+  for (const item of items) {
+    if (item.kind === "uuid" && pending) return item.uuid;
+    if (item.kind !== "text" || item.text.length === 0) continue;
+    if (item.recordUuid) return item.recordUuid;
+    if (item.recordUuid === undefined) pending = true;
+  }
+  return pending ? leadUuid : undefined;
+}
+
 export function labelPendingParts(parts: readonly RecordTextPart[], uuid: string): boolean {
   const last = parts.at(-1);
   if (last?.complete && last.uuid === uuid) return true;

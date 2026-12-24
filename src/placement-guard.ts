@@ -1,4 +1,4 @@
-import { ASSIGNMENT_RE, POWERSHELL_ASSIGNMENT_RE, withDollars, programName, segmentProgram, isFdDuplication, shellSyntax, runsShellCommand, toolDialect, unescapeSequences, hashtableStatements, stringLiteral, MAX_SCRIPT_NESTING, QUERY_OPTIONS, FIND_EXEC_ACTIONS, type ScanBudget, type ShellDialect, type ShellSegment, type ShellSubshell, type ShellSyntax } from "./shell-tools";
+import { ASSIGNMENT_RE, isPythonProgram, POWERSHELL_ASSIGNMENT_RE, withDollars, programName, segmentProgram, isFdDuplication, shellSyntax, runsShellCommand, toolDialect, unescapeSequences, hashtableStatements, stringLiteral, MAX_SCRIPT_NESTING, QUERY_OPTIONS, FIND_EXEC_ACTIONS, type ScanBudget, type ShellDialect, type ShellSegment, type ShellSubshell, type ShellSyntax } from "./shell-tools";
 import { CLAUDE_EFFORTS, CODEX_EFFORTS, AGY_EFFORTS } from "./orchestration-executors";
 import { resolve, relative as relativePath, isAbsolute, join, basename, dirname, win32, posix } from "node:path";
 import fs, { readdirSync, statSync, readFileSync } from "node:fs";
@@ -136,11 +136,13 @@ function splitLines(text: string): string[] {
   return lfText(text).split("\n");
 }
 
+const withoutBom = (text: string): string => text.replace(/^\uFEFF/, "");
+
 export function addedLines(before: string | undefined, after: string): string[] {
   const remaining = new Map<string, number>();
-  for (const line of before === undefined ? [] : splitLines(before)) remaining.set(line, (remaining.get(line) ?? 0) + 1);
+  for (const line of before === undefined ? [] : splitLines(withoutBom(before))) remaining.set(line, (remaining.get(line) ?? 0) + 1);
   const added: string[] = [];
-  for (const line of splitLines(after)) {
+  for (const line of splitLines(withoutBom(after))) {
     const count = remaining.get(line) ?? 0;
     if (count > 0) remaining.set(line, count - 1); else added.push(line);
   }
@@ -401,7 +403,7 @@ export interface MemoryDecision {
 const MEMORY_METADATA_KEY = "metadata";
 
 function memoryTopicType(content: string, memoryTypes: readonly string[]): { type?: string; reason?: MemoryReason } {
-  const lines = splitLines(content.replace(/^\uFEFF/, ""));
+  const lines = splitLines(withoutBom(content));
   const end = lines.indexOf("---", 1);
   if (lines[0] !== "---" || end < 0) return { reason: "untyped" };
   const types: string[] = [];
@@ -442,7 +444,7 @@ export function judgeMemoryWrite(tool: string, input: unknown, current: string |
   if (content && "unapplied" in content) return { destination, blocked: true, reasons: ["edit-not-applied"], blockedLines: [] };
   if (content === undefined || content.after.trim() === "") return { destination, blocked: false, reasons: [], blockedLines: [] };
   const after = content.after;
-  const additions = addedLines(current?.replace(/^﻿/, ""), after.replace(/^﻿/, "")).filter(line => line.trim() !== "");
+  const additions = addedLines(current, after).filter(line => line.trim() !== "");
   if (!additions.length) return { destination, blocked: false, reasons: [], blockedLines: [] };
   const path = platform === "win32" ? win32 : posix;
   const canonical = platform === process.platform ? canonicalPlacement(filePath) : filePath;
@@ -548,8 +550,10 @@ const COPY_CMDLETS = new Set(["copy-item", "move-item"]);
 const MOVE_COMMANDS: ReadonlySet<string> = new Set(["move-item", "mv", "move"]);
 const GIT_VALUE_OPTIONS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env"]);
 const POWERSHELL_PROGRAMS: ReadonlySet<string> = new Set(["pwsh", "powershell"]);
-const INLINE_RUNNERS = new Set(["python", "python3", "node", ...POWERSHELL_PROGRAMS]);
-const INLINE_FLAGS = new Set(["-c", "-e", "-command", "--eval", "-p"]);
+const runsInlineCode = (program: string): boolean => program === "node" || isPythonProgram(program);
+const PYTHON_INLINE_FLAGS: ReadonlySet<string> = new Set(["-c"]);
+const NODE_INLINE_FLAGS: ReadonlySet<string> = new Set(["-e", "--eval", "-p"]);
+const isInlineFlag = (program: string, word: string): boolean => (program === "node" ? NODE_INLINE_FLAGS : PYTHON_INLINE_FLAGS).has(word);
 const PYTHON_STRING_PREFIX = "(?:[rRbBuU]{1,2})?";
 const PYTHON_WRITE_MODE = String.raw`${PYTHON_STRING_PREFIX}['"](?:[wax][bt+]*|r[bt]*\+[bt+]*)['"]`;
 const PYTHON_KEYWORD_ARGUMENT = String.raw`[A-Za-z_]\w*\s*=\s*(?:'[^'\n]*'|"[^"\n]*"|[\w.-]+)\s*,\s*`;
@@ -950,7 +954,7 @@ const SHELL_SCRIPT_VALUE_OPTIONS = new Set(["--rcfile", "--init-file"]);
 const SHELL_CLUSTER_VALUE_OPTION = /^[-+][a-zA-Z]*[oO]$/;
 const STDIN_SCRIPT_PATHS = new Set(["/dev/stdin", "/proc/self/fd/0", "/dev/fd/0"]);
 const POWERSHELL_VALUE_PARAMETERS: readonly (readonly string[])[] = [["file", "f"], ["command", "c"], ["encodedcommand", "e", "ec"], ["executionpolicy", "ep", "ex"],
-  ["workingdirectory", "wd"], ["windowstyle", "w"], ["configurationname", "config"], ["outputformat", "o", "of"], ["inputformat", "if", "in"], ["settingsfile", "settings"],
+  ["workingdirectory", "wd"], ["windowstyle", "w"], ["configurationname", "config"], ["configurationfile"], ["outputformat", "o", "of"], ["inputformat", "if", "in"], ["settingsfile", "settings"],
   ["custompipename"], ["version", "v"], ["encodedarguments", "ea"], ["psconsolefile"]];
 const LOOP_HEADERS = new Set(["for", "while", "until"]);
 const STASH_ROUND_TRIP_UNCLASSIFIED = /--autostash|reflog|update-ref|--config-env|--git-dir|--work-tree|--namespace|GIT_[A-Z_]+/i;
@@ -979,6 +983,9 @@ function parenthesizedLiteral(word: string, budget: ScanBudget): string | undefi
     && !segment.substitutions.length && !segment.blocks.length && !segment.operators.length ? stringLiteral(segment, 0) : undefined;
 }
 
+const joinPathArguments = (words: readonly string[], budget: ScanBudget): string[] =>
+  words.map(arg => parenthesizedLiteral(arg, budget) ?? /^\(\s*(\$(?:env:)?[A-Za-z_]\w*)\s*\)$/i.exec(arg)?.[1] ?? (arg.startsWith("(") ? `$${arg}` : arg));
+
 function joinPathWord(word: string, budget: ScanBudget): string | undefined {
   const inner = /^\s*\(([\s\S]*)\)\s*$/.exec(word)?.[1];
   if (inner === undefined) return undefined;
@@ -986,8 +993,8 @@ function joinPathWord(word: string, budget: ScanBudget): string | undefined {
   const [segment] = syntax.segments;
   if (!syntax.balanced || syntax.segments.length !== 1 || segment.words[0]?.toLowerCase() !== "join-path"
     || segment.blocks.length || segment.operators.length) return undefined;
-  const args = segment.words.slice(1).map(arg => parenthesizedLiteral(arg, budget) ?? /^\(\s*(\$(?:env:)?[A-Za-z_]\w*)\s*\)$/i.exec(arg)?.[1] ?? arg);
-  if (args.some(arg => arg.startsWith("(") || arg.includes("$("))) return undefined;
+  const args = joinPathArguments(segment.words.slice(1), budget);
+  if (args.some(arg => arg.includes("$("))) return undefined;
   const parsed = powershellArguments("join-path", args);
   if (parsed.uncertain) return undefined;
   const positional = [...parsed.positional];
@@ -1211,35 +1218,81 @@ function runnerArguments(program: string, words: readonly string[], index: numbe
 }
 
 function powershellParameter(word: string): string | undefined {
-  const name = word.replace(/^-+/, "").toLowerCase();
+  const name = word.replace(/^(?:-+|\/{1,2})/, "").toLowerCase();
   return (POWERSHELL_VALUE_PARAMETERS.find(names => names.slice(1).includes(name))
     ?? POWERSHELL_VALUE_PARAMETERS.find(names => name.length > 1 && names[0].startsWith(name)))?.[0];
 }
 
 export interface ShellScriptSource { readonly stdin: boolean; readonly script?: string }
 
-export function shellScriptSource(program: string, args: readonly string[]): ShellScriptSource {
-  const operand = (word: string | undefined): ShellScriptSource => word === undefined || word === "-" || STDIN_SCRIPT_PATHS.has(word) ? { stdin: true } : { stdin: false, script: word };
+const scriptOperand = (word: string | undefined): ShellScriptSource => word === undefined || word === "-" || STDIN_SCRIPT_PATHS.has(word) ? { stdin: true } : { stdin: false, script: word };
+const POWERSHELL_LAUNCH_OPTION = /^(?:-.|\/{1,2}[a-z]+$)/i;
+
+function powershellLaunch(program: string, args: readonly string[]): ShellScriptSource & { readonly commandAt?: number } {
   for (let i = 0; i < args.length; i++) {
     const word = args[i];
     if (QUERY_OPTIONS.includes(word.toLowerCase())) return { stdin: false };
-    if (POWERSHELL_PROGRAMS.has(program)) {
-      if (!word.startsWith("-")) return operand(word);
-      const parameter = powershellParameter(word);
-      if (parameter === "file") return operand(args[i + 1]);
-      if (parameter === "command") return { stdin: args[i + 1] === undefined || args[i + 1] === "-" };
-      if (parameter) i++;
-      continue;
+    if (!POWERSHELL_LAUNCH_OPTION.test(word)) {
+      const source = scriptOperand(word);
+      return program === "pwsh" || source.stdin ? source : { ...source, commandAt: i };
     }
-    if (word === "--") return operand(args[i + 1]);
+    const parameter = powershellParameter(word);
+    if (parameter === "file") return scriptOperand(args[i + 1]);
+    if (parameter === "command") return args[i + 1] === undefined || args[i + 1] === "-" ? { stdin: true } : { stdin: false, commandAt: i + 1 };
+    if (parameter) i++;
+  }
+  return { stdin: true };
+}
+
+const copyToolOption = (word: string): string | undefined => {
+  const match = /^(?:-(.*)|\/{1,2}([a-z]+(?:[+-]?:.*)?|256))$/is.exec(word);
+  return (match?.[1] ?? match?.[2])?.toLowerCase();
+};
+const ROBOCOPY_WRITTEN_FILE_OPTION = /^(?:-|\/{1,2})(?:(?:uni)?log\+?|save):(.+)$/is;
+const ROBOCOPY_PLAIN_NAME = /^(?!-)[\p{L}\p{N}_.\- ]*[\p{L}\p{N}_\-]$/u;
+const ROBOCOPY_PLAIN_PATH = /^[^$@%(!",;`*?[\]{}]*[^$@%(!",;`*?[\]{}\\]$/;
+const ROBOCOPY_FLAT_OPTION = /^(?:mov|np|nfl|ndl|njh|njs|ns|nc|fp|ts|bytes|v|x|tee|eta|z|b|zb|j|copyall|xo|xn|xc|is|it|im|(?:r|w|mt|copy|dcopy):[a-z0-9]+|mt|(?:uni)?log\+?:[^$@%(!",;]+)$/;
+
+// robocopy also copies file names given after an option, and treats an empty name as every file.
+function robocopyNamedFiles(args: readonly string[]): string[] | undefined {
+  if (!args.slice(0, 2).every(word => ROBOCOPY_PLAIN_PATH.test(word) && copyToolOption(word) === undefined)) return undefined;
+  const words = args.slice(2), names = words.filter(word => copyToolOption(word) === undefined);
+  const readable = names.every(name => ROBOCOPY_PLAIN_NAME.test(name)) && words.every(word => ROBOCOPY_FLAT_OPTION.test(copyToolOption(word) ?? "mov"));
+  return names.length && readable ? names : undefined;
+}
+const CMD_RUN_OPTION = /^\/{1,2}(?:[a-z](?::[a-z0-9]+)?\/)*[ckr]/i;
+
+function cmdScript(args: readonly string[]): { readonly from: number; readonly words: readonly string[] } | undefined {
+  const run = args.findIndex(word => CMD_RUN_OPTION.test(word));
+  if (run < 0) return undefined;
+  const attached = args[run].replace(CMD_RUN_OPTION, "");
+  return attached ? { from: run, words: [attached, ...args.slice(run + 1)] } : { from: run + 1, words: args.slice(run + 1) };
+}
+
+export function shellScriptSource(program: string, args: readonly string[]): ShellScriptSource {
+  if (POWERSHELL_PROGRAMS.has(program)) return powershellLaunch(program, args);
+  for (let i = 0; i < args.length; i++) {
+    const word = args[i];
+    if (QUERY_OPTIONS.includes(word.toLowerCase())) return { stdin: false };
+    if (word === "--") return scriptOperand(args[i + 1]);
     if (word !== "-" && (/^[-+]/.test(word) || program === "cmd" && word.startsWith("/"))) {
       if (SCRIPT_SHELLS.has(program) && /^-[a-zA-Z]*s[a-zA-Z]*$/.test(word)) return { stdin: true };
       if (SHELL_SCRIPT_VALUE_OPTIONS.has(word) || SHELL_CLUSTER_VALUE_OPTION.test(word)) i++;
       continue;
     }
-    return operand(word);
+    return scriptOperand(word);
   }
   return { stdin: true };
+}
+
+const positionalWords = (words: readonly string[], valueOptions: readonly string[]): string[] =>
+  words.filter((word, i) => !word.startsWith("-") && !(i > 0 && valueOptions.includes(words[i - 1])));
+
+const GIT_PATH_VALUE_OPTIONS: ReadonlyMap<string, readonly string[]> = new Map([["restore", ["--source", "-s"]], ["clean", ["-e", "--exclude"]]]);
+
+function gitPathArguments(sub: string, words: readonly string[]): string[] {
+  const dash = words.indexOf("--");
+  return [...positionalWords(dash < 0 ? words : words.slice(0, dash), GIT_PATH_VALUE_OPTIONS.get(sub) ?? []), ...dash < 0 ? [] : words.slice(dash + 1)];
 }
 
 interface GitInvocation {
@@ -1848,17 +1901,17 @@ function scriptWords(words: readonly string[], at: number, redirects: ReadonlySe
   const program = name(word);
   const first = (test: (word: string) => boolean) => { for (let i = at + 1; i < end; i++) if (!redirects.has(i) && test(words[i])) return i; return -1; };
   const rest = (from: number) => { for (let i = from; i < end; i++) if (!redirects.has(i)) raw.add(i); };
+  const argumentsAt = words.flatMap((_, i) => i > at && i < end && !redirects.has(i) ? [i] : []);
+  const restOfArguments = (from: number | undefined) => { if (from !== undefined && from < argumentsAt.length) rest(argumentsAt[from]); };
   if (SCRIPT_SHELLS.has(program)) {
     const run = first(option => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(option));
     if (run >= 0) raw.add(at + 1 + shellScriptArgument(words.slice(at + 1, end), run - at - 1));
   } else if (program === "cmd") {
-    const run = first(option => /^\/{1,2}[ck]$/i.test(option));
-    if (run >= 0) rest(run + 1);
+    restOfArguments(cmdScript(argumentsAt.map(i => words[i]))?.from);
   } else if (POWERSHELL_PROGRAMS.has(program)) {
-    const run = first(option => option.startsWith("-") && powershellParameter(option) === "command");
-    if (run >= 0) rest(run + 1);
-  } else if (INLINE_RUNNERS.has(program)) {
-    const run = first(option => INLINE_FLAGS.has(option.toLowerCase()));
+    restOfArguments(powershellLaunch(program, argumentsAt.map(i => words[i])).commandAt);
+  } else if (runsInlineCode(program)) {
+    const run = first(option => isInlineFlag(program, option));
     if (run >= 0) raw.add(run + 1);
   } else if (SCRIPT_RUNNERS.has(program) || program === "parallel" || program === "start-process") rest(at + 1);
   else if (program === "xargs") scriptWords(words, xargsInvocation(words.slice(0, end), at + 1).start, redirects, name, end, raw);
@@ -1919,7 +1972,9 @@ export function shellProtectedWrite(command: string, configDir: string, platform
   const { gitCache, written } = judgement;
   const scope = childScope(parentScope);
   let base = cwd, baseUnknown = cwdUnknown, recursed = false, commandScope = scope;
-  const pathOf = (word: string, from = base) => placementPath(word, from, false, dialect === "posix");
+  const literalPath = (word: string) => dialect === "powershell" ? joinPathWord(word, judgement.budget) ?? parenthesizedLiteral(word, judgement.budget) : undefined;
+  const pathText = (word: string) => literalPath(word) ?? word;
+  const pathOf = (word: string, from = base) => placementPath(pathText(word), from, false, dialect === "posix");
   const directoryExists = (directory: string) => {
     const path = pathOf(directory);
     try { return path !== undefined && statSync(path).isDirectory(); } catch { return false; }
@@ -1977,9 +2032,12 @@ export function shellProtectedWrite(command: string, configDir: string, platform
   };
   const unresolvedTarget = (word: string): "path-unresolved" | "directory-unresolved" | undefined => {
     if (!includeControl || dialect === "powershell" && /^\$null$/i.test(word)) return undefined;
-    if (hasShellVariable(word, dialect) || dialect === "powershell" && /^\s*\(/.test(word)
-      && parenthesizedLiteral(word, judgement.budget) === undefined && joinPathWord(word, judgement.budget) === undefined) return "path-unresolved";
+    if (hasShellVariable(word, dialect) || dialect === "powershell" && /^\s*\(/.test(word) && literalPath(word) === undefined) return "path-unresolved";
     return baseUnknown && !word.startsWith("-") && !isAbsolute(expandHomePath(word)) ? "directory-unresolved" : undefined;
+  };
+  const unresolvedPart = (parts: readonly string[]) => {
+    const part = dialect === "powershell" ? parts.find(word => /^\s*\(/.test(word) && unresolvedTarget(pathText(word)) === "path-unresolved") : undefined;
+    return part === undefined ? undefined : refuse(judgement, { kind: "path-unresolved", file: part });
   };
   const kindOf = (word: string | undefined): ProtectedKind | "control" | undefined => {
     const kind = wordKind(word);
@@ -1988,7 +2046,7 @@ export function shellProtectedWrite(command: string, configDir: string, platform
   };
   const wordKind = (word: string | undefined): ProtectedKind | "control" | undefined => {
     if (word === undefined) return undefined;
-    const joined = dialect === "powershell" ? joinPathWord(word, judgement.budget) ?? parenthesizedLiteral(word, judgement.budget) : undefined;
+    const joined = literalPath(word);
     if (joined !== undefined) return wordKind(joined);
     if (unresolvedTarget(word)) return "control";
     if (dialect === "powershell" && /^\s*\(/.test(word)) {
@@ -2056,6 +2114,9 @@ export function shellProtectedWrite(command: string, configDir: string, platform
     return undefined;
   };
   const copyKind = (destination: string | undefined, sources: readonly string[], directory = false, recursive = false, contents = false): ProtectedKind | "control" | undefined => {
+    const given = sources;
+    destination = destination === undefined ? undefined : pathText(destination);
+    sources = sources.map(pathText);
     if (destination !== undefined) for (const source of sources) record(join(destination, basename(source.replace(/[\\/]+$/, ""))));
     const direct = writeKind(destination);
     if (direct || destination === undefined) return direct;
@@ -2081,6 +2142,8 @@ export function shellProtectedWrite(command: string, configDir: string, platform
       }
     }
     if (!directory) return undefined;
+    const unresolved = unresolvedPart(given);
+    if (unresolved) return unresolved;
     for (const source of sources) {
       const name = basename(source.replace(/[\\/]+$/, "").replace(/\\/g, "/"));
       const kind = kindOf(`${destination.replace(/[\\/]+$/, "")}/${name}`);
@@ -2105,7 +2168,6 @@ export function shellProtectedWrite(command: string, configDir: string, platform
     return undefined;
   };
   const inlineKind = (program: string, script: string): ProtectedKind | "control" | undefined => {
-    if (POWERSHELL_PROGRAMS.has(program)) return runScript(script, "powershell");
     for (const pattern of program === "node" ? NODE_WRITE_PATTERNS : PYTHON_WRITE_PATTERNS) {
       const executable = executablePositions(script, program === "node" ? "node" : "python");
       for (const match of script.matchAll(pattern)) {
@@ -2276,14 +2338,14 @@ export function shellProtectedWrite(command: string, configDir: string, platform
     if (alias) defineAlias(scope, alias.name, alias.target);
     const pipedPaths = (): string[] => {
       if (dialect !== "powershell" || !segment.piped) return [];
-      const previous = pipeline[pipeline.length - 1];
+      const previous = pipeline.length ? expandedStage(pipeline[pipeline.length - 1]) : undefined;
       const at = previous ? segmentProgram(previous).index : 0;
       if (!previous || commandName(previous.words[at] ?? "", dialect, scope) !== "join-path") return [PIPED_INPUT];
-      const joined = powershellArguments("join-path", previous.words.slice(at + 1));
+      const joined = powershellArguments("join-path", joinPathArguments(previous.words.slice(at + 1), judgement.budget));
       if (joined.uncertain || joined.named.has("-path")) return [PIPED_INPUT];
       return [[PIPED_INPUT, joined.named.get("-childpath"), joined.named.get("-additionalchildpath"), ...joined.positional].filter((part): part is string => part !== undefined).join("/")];
     };
-    const movedSourceKind = (sources: readonly string[]) => includeControl && MOVE_COMMANDS.has(program) ? uncertainKind(segment, sources, true) : undefined;
+    const movedSourceKind = (sources: readonly string[], moves = MOVE_COMMANDS.has(program)) => includeControl && moves ? uncertainKind(segment, sources, true) : undefined;
     const called = scopeEntry(scope, current => current.functions, program);
     const rejudged = called && !judgement.calling.has(program) && (includeControl || depth < MAX_SCRIPT_NESTING) ? called : undefined;
     if (rejudged) judgement.callBudget.remaining -= rejudged.body.length + 1;
@@ -2332,7 +2394,7 @@ export function shellProtectedWrite(command: string, configDir: string, platform
       const source = named ?? parsed.positional[0] ?? pipedPaths()[0];
       const name = parsed.named.get("-newname") ?? parsed.positional[named === undefined ? 1 : 0];
       if (includeControl && source !== undefined) { const kind = uncertainKind(segment, [source], true); if (kind) return kind; }
-      if (source !== undefined && name !== undefined) { const kind = writeKind(join(dirname(source), name)); if (kind) return kind; }
+      if (source !== undefined && name !== undefined) { const kind = unresolvedPart([source, name]) ?? writeKind(join(dirname(pathText(source)), pathText(name))); if (kind) return kind; }
     }
     if (program === "tee") {
       for (const arg of positional) { const kind = writeKind(arg); if (kind) return kind; }
@@ -2346,7 +2408,7 @@ export function shellProtectedWrite(command: string, configDir: string, platform
       const linkType = itemType ? ["symboliclink", "junction", "hardlink"].find(type => type.startsWith(itemType)) : undefined;
       if (program === "new-item" && linkType) {
         const location = parsed.named.get("-path") ?? parsed.positional[0] ?? ".", name = parsed.named.get("-name"), target = parsed.named.get("-value");
-        const found = linkKind(name === undefined ? location : join(location, name), target === undefined ? [] : [target], linkType === "hardlink");
+        const found = (name === undefined ? undefined : unresolvedPart([location, name])) ?? linkKind(name === undefined ? location : join(pathText(location), pathText(name)), target === undefined ? [] : [target], linkType === "hardlink");
         if (found) return found;
       }
     }
@@ -2398,9 +2460,8 @@ export function shellProtectedWrite(command: string, configDir: string, platform
       if (kind) return kind;
     }
     if (program === "cmd") {
-      const run = args.findIndex(word => /^\/{1,2}[ck]$/i.test(word));
-      if (run >= 0) {
-        const rest = args.slice(run + 1);
+      const rest = cmdScript(args)?.words;
+      if (rest) {
         const kind = runScript(rest.length === 1 ? rest[0] : rest.map(word => /\s/.test(word) ? `"${word}"` : word).join(" "), "cmd");
         if (kind) return kind;
       }
@@ -2418,16 +2479,40 @@ export function shellProtectedWrite(command: string, configDir: string, platform
       if (kind) return kind;
     }
     if (includeControl && ["robocopy", "xcopy"].includes(program)) {
-      const paths = args.filter(word => !/^\/[a-z]+(?::.*)?$/i.test(word) && !word.startsWith("-"));
-      const kind = copyKind(paths[1], paths.slice(0, 1), true, true, true);
+      const isOption = (word: string) => copyToolOption(word) !== undefined;
+      const paths = args.filter(word => !isOption(word));
+      const has = (...names: string[]) => program === "robocopy" && args.some(word => names.includes(copyToolOption(word) ?? ""));
+      const [source, destination] = paths, after = args.slice(args.indexOf(destination, args.indexOf(source) + 1) + 1), stop = after.findIndex(isOption);
+      const files = program !== "robocopy" || has("s", "e", "mir") ? [] : after.slice(0, stop < 0 ? undefined : stop);
+      const listsOnly = has("l") && !args.some(word => copyToolOption(word)?.startsWith("job:"));
+      if (program === "robocopy") for (const word of args) {
+        const kind = kindOf(ROBOCOPY_WRITTEN_FILE_OPTION.exec(word)?.[1]);
+        if (kind) return kind;
+      }
+      if (!listsOnly && paths.length > 1) {
+        const moved = movedSourceKind(files.length ? files.map(file => `${source}/${file}`) : [source], has("mov", "move"));
+        if (moved) return moved;
+        const purged = has("mir", "purge") ? uncertainKind(segment, [destination], true) : undefined;
+        if (purged) return purged;
+      }
+      const named = program === "robocopy" && !segment.blocks.length ? robocopyNamedFiles(args) : undefined;
+      const kind = listsOnly ? undefined : named ? copyKind(destination, named.map(file => `${source}/${file}`), true) : copyKind(destination, paths.slice(0, 1), true, true, true);
       if (kind) return kind;
     }
-    if (INLINE_RUNNERS.has(program)) {
-      const flag = args.findIndex((word) => INLINE_FLAGS.has(word.toLowerCase()));
-      if (flag >= 0 && flag + 1 < args.length && args[flag + 1] !== "-") {
-        const kind = inlineKind(program, POWERSHELL_PROGRAMS.has(program) ? args.slice(flag + 1).join(" ") : args[flag + 1]);
+    if (POWERSHELL_PROGRAMS.has(program)) {
+      const launch = powershellLaunch(program, args);
+      if (launch.commandAt !== undefined) {
+        if (includeControl && launch.script !== undefined && writtenEarlier(launch.script)) return refuse(judgement, UNREADABLE_COMMAND);
+        const kind = runScript(args.slice(launch.commandAt).join(" "), "powershell");
         if (kind) return kind;
-      } else if (flag < 0 && !POWERSHELL_PROGRAMS.has(program)) {
+      }
+    }
+    if (runsInlineCode(program)) {
+      const flag = args.findIndex(word => isInlineFlag(program, word));
+      if (flag >= 0 && flag + 1 < args.length && args[flag + 1] !== "-") {
+        const kind = inlineKind(program, args[flag + 1]);
+        if (kind) return kind;
+      } else if (flag < 0) {
         const kind = inlineStdinKind(program, args, segment, pipeline);
         if (kind) return kind;
       }
@@ -2452,7 +2537,11 @@ export function shellProtectedWrite(command: string, configDir: string, platform
       if (script === "" && POWERSHELL_SCRIPT_RUNNERS.has(program)) { const kind = stdinScriptKind(segment, pipeline, scriptDialect); if (kind) return kind; }
       else if (script !== undefined) { const kind = runScript(script, scriptDialect); if (kind) return kind; }
     }
-    if (includeControl && (program === "source" || program === ".") && args[0] !== undefined && writtenEarlier(args[0])) return refuse(judgement, UNREADABLE_COMMAND);
+    if ((program === "source" || program === ".") && args.length) {
+      const source = dialect === "posix" ? shellScriptSource(program, args) : { stdin: false, script: args[0] };
+      if (includeControl && source.script !== undefined && writtenEarlier(source.script)) return refuse(judgement, UNREADABLE_COMMAND);
+      if (source.stdin) { const kind = stdinScriptKind(segment, pipeline, dialect); if (kind) return kind; }
+    }
     if (STDIN_SHELLS.has(program) && !recursed) {
       const source = shellScriptSource(program, args);
       if (includeControl && source.script !== undefined && writtenEarlier(source.script)) return refuse(judgement, UNREADABLE_COMMAND);
@@ -2534,8 +2623,8 @@ export function shellProtectedWrite(command: string, configDir: string, platform
           }
           return undefined;
         };
-        const positional = (valueOptions: string[]) => options.filter((word, i) => !word.startsWith("-") && !(i > 0 && valueOptions.includes(options[i - 1])));
-        const pathArgs = dash < 0 ? positional(["--source", "-s", "-e", "--exclude"]) : tail.slice(dash + 1);
+        const positional = (valueOptions: string[]) => positionalWords(options, valueOptions);
+        const pathArgs = gitPathArguments(sub, tail);
         const existingPath = (word: string) => {
           try { statSync(pathOf(word) ?? resolve(base, word)); return true; }
           catch (error) { return !isAbsentPathError(error); }
@@ -2611,8 +2700,7 @@ export function shellProtectedWrite(command: string, configDir: string, platform
         recordStashTrail(base, sub, tail, options, paths ?? [], gitCache);
       }
       if (!includeControl && sub === "restore") {
-        const paths = gitArgs.slice(gitArgs.indexOf("restore") + 1).filter((word, i, list) => !word.startsWith("-") && !(i > 0 && ["--source", "-s"].includes(list[i - 1])));
-        for (const arg of paths) { const kind = kindOf(arg); if (kind) return kind; }
+        for (const arg of gitPathArguments(sub, gitArgs.slice(gitArgs.indexOf("restore") + 1))) { const kind = kindOf(arg); if (kind) return kind; }
       }
       if (!includeControl && sub === "checkout") {
         const dash = args.indexOf("--");

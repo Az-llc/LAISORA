@@ -1,11 +1,12 @@
 import * as l10n from "@vscode/l10n";
 import { summarizeToolInput } from "../protocol";
 import { UNMEASURED_LABEL } from "../plan-steps";
+import { clipText } from "../text-clip";
 
 export function toolSummary(ev: { toolName: string; inputPreview: string; inputSummary?: string }): string {
   if (ev.inputSummary) return ev.inputSummary;
   const { toolName, inputPreview } = ev;
-  const fallback = () => (inputPreview.length > 60 ? `${inputPreview.slice(0, 60)}…` : inputPreview);
+  const fallback = () => clipText(inputPreview, 60);
   try {
     return summarizeToolInput(toolName, JSON.parse(inputPreview)) ?? fallback();
   } catch {

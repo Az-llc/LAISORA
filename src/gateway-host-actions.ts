@@ -262,7 +262,7 @@ let modelListSave: Promise<void> = Promise.resolve();
 function saveRememberedModelLists(): Promise<void> {
   const saved = structuredClone(rememberedModelLists), storage = modelListStorage;
   modelListSave = modelListSave.then(async () => { await storage?.update(MODEL_LIST_CACHE_KEY, saved); })
-    .catch(() => { output.appendLine("R-ORC-39: model-list cache could not be saved"); });
+    .catch(() => { output.appendLine("R-ORC-0039: model-list cache could not be saved"); });
   return modelListSave;
 }
 function loadRememberedModelLists(): void {
@@ -328,7 +328,7 @@ export function refreshExternalDetection(detect = detectorOverride ?? detectExte
       try { detected = await (executor === "claude" ? (claudeDetectorOverride ?? detectClaudeExecutor)(configuredPath, policy) : detect(executor, policy)); }
       catch { detected = { state: "failed", path: "", reason: `${PROBE_REASON.spawnErrorPrefix}UNKNOWN` }; }
       const reason = detected.state === "failed" ? detected.reason : detected.state === "found" ? detected.versionNote : undefined;
-      if (reason) output.appendLine(`R-ORC-20: ${externalExecutorName(executor)} detection ${reason} elapsed=${Date.now() - started}ms`);
+      if (reason) output.appendLine(`R-ORC-0020: ${externalExecutorName(executor)} detection ${reason} elapsed=${Date.now() - started}ms`);
       externalDetection[executor] = detected;
       if (detected.state === "found" && detected.version) knownVersions[executor] = detected.version;
       for (const listener of detectionListeners) listener();
@@ -344,7 +344,7 @@ export function refreshExternalDetection(detect = detectorOverride ?? detectExte
         externalModels[executor] = { state: "ok", ...remembered };
       } else {
         const reason = list.state === "failed" ? list.reason : MODEL_LIST_REASON.failed;
-        output.appendLine(`R-ORC-12: ${externalExecutorName(executor)} ${reason}`);
+        output.appendLine(`R-ORC-0012: ${externalExecutorName(executor)} ${reason}`);
         const remembered = rememberedModelLists[executor];
         externalModels[executor] = remembered ? { state: "ok", ...remembered, refresh: "failed", refreshReason: reason } : { state: "failed", reason };
       }
@@ -549,7 +549,7 @@ export async function writeOrchestrationSetting(setting: "enabled" | "agents" | 
   if (setting === "externalTimeoutMinutes" ? !isExternalTimeout(value)
     : setting === "agents" ? !isOrchestrationSettingRoster(value)
     : setting === "enabled" ? typeof value !== "boolean" : typeof value !== "string") {
-    output.appendLine("[drop] R-ORC-20: invalid orchestration setting");
+    output.appendLine("[drop] R-ORC-0020: invalid orchestration setting");
     return undefined;
   }
   return updateUserSetting(`orchestration.${setting}`, setting === "agents" ? orchestrationSettingRows(value as OrchestrationSettingRow[]) : value);
@@ -579,7 +579,7 @@ export function recommendedRosterMessage(): Extract<HostToSettingsPage, { type: 
 export async function applyRecommendedRoster(revision: string): Promise<{ stale: boolean; failure?: SettingWriteFailure }> {
   const plan = recommendedRosterPlan();
   if (plan.revision !== revision) {
-    output.appendLine("[drop] R-ORC-43: the roster changed after the recommendation was shown");
+    output.appendLine("[drop] R-ORC-0043: the roster changed after the recommendation was shown");
     return { stale: true };
   }
   if (plan.changes.every((change) => change.change === "same")) return { stale: false };

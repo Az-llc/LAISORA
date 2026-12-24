@@ -1552,15 +1552,27 @@ function addUnknownLauncher(d: Draft, launcher: UnknownLauncher, at: number, cal
   return placement;
 }
 
-function settleSegmentCall(d: Draft, placement: WorkTool, failed: boolean): void {
+function settleSegmentCall(d: Draft, placement: WorkTool): void {
   const segment = draftSegment(d, placement.segmentId);
-  if (segment && placement.counted) {
-    if (placement.stale) segment.staleCount--;
-    else segment.runningCount--;
-    if (failed) segment.failCount++;
-  } else if (segment && placement.ownerAgentId !== undefined && failed) {
-    segment.childFailCount++;
+  if (!segment || !placement.counted) return;
+  if (placement.stale) segment.staleCount--;
+  else segment.runningCount--;
+}
+
+function countCallFailure(d: Draft, placement: WorkTool): void {
+  const request = draftRequest(d, placement.requestIndex);
+  if (request) request.failCount++;
+  const segment = draftSegment(d, placement.segmentId);
+  const target = draftTotals(d, placement.phaseRef);
+  if (placement.counted) {
+    if (segment) segment.failCount++;
+    if (target) target.totals.failCount++;
+  } else if (placement.ownerAgentId !== undefined) {
+    if (segment) segment.childFailCount++;
+    if (target) countOwnedChildCall(d, target, placement.ownerAgentId, placement.parentToolUseId, true);
   }
+  const agent = target?.phase && placement.agentId !== undefined ? draftAgent(d, target.phase, placement.agentId) : undefined;
+  if (agent) agent.failCount++;
 }
 
 function countOwnedChildCall(d: Draft, target: TotalsTarget, ownerAgentId: string | undefined, launcherToolUseId: string | null, failed: boolean): void {
@@ -1756,20 +1768,12 @@ function finishBackground(
   status: "completed" | "failed" | "stale",
   stopped: boolean
 ): void {
-  if (status === "failed") {
-    const request = draftRequest(d, placement.requestIndex);
-    if (request) request.failCount++;
-  }
-  settleSegmentCall(d, placement, status === "failed");
+  if (status === "failed") countCallFailure(d, placement);
+  settleSegmentCall(d, placement);
   const target = draftTotals(d, placement.phaseRef);
   if (target) {
     if (target.phase) target.phase.endedAt = Math.max(target.phase.endedAt ?? 0, timestamp);
     if (target.rollup) target.rollup.endedAt = Math.max(target.rollup.endedAt, timestamp);
-    if (placement.counted) {
-      if (status === "failed") target.totals.failCount++;
-    } else if (placement.ownerAgentId !== undefined && status === "failed") {
-      countOwnedChildCall(d, target, placement.ownerAgentId, placement.parentToolUseId, true);
-    }
     if (placement.agentId !== undefined) {
       if (placement.stale) target.totals.staleCount--;
       else target.totals.runningCount--;
@@ -1781,7 +1785,6 @@ function finishBackground(
         agent.notifiedEndedAt = timestamp;
         agent.stopped = stopped ? true : undefined;
         agent.elapsedMs = agentStoppedMs(agent);
-        if (status === "failed") agent.failCount++;
       }
     } else if (!placement.stale) {
       target.totals.backgroundRunningCount = Math.max(0, (target.totals.backgroundRunningCount ?? 0) - 1);
@@ -1849,15 +1852,7 @@ function closeLateRun(d: Draft, taskId: string, toolUseId: string, status: strin
     target.totals.staleCount++;
     if (segment && tool.counted) segment.staleCount++;
   }
-  if (terminal === "failed") {
-    const request = draftRequest(d, tool.requestIndex);
-    if (request) request.failCount++;
-    if (tool.counted) {
-      target.totals.failCount++;
-      if (segment) segment.failCount++;
-    }
-    agent.failCount++;
-  }
+  if (terminal === "failed") countCallFailure(d, tool);
   agent.status = terminal;
   agent.endedAt = timestamp;
   agent.notifiedEndedAt = timestamp;
@@ -2190,21 +2185,13 @@ function handleToolFinish(d: Draft, e: ToolFinishedSignal): void {
   removeRunningTool(d, e.toolUseId);
   const failed = isFailedToolResult(e);
   const rejectedBeforeRun = isRejectedBeforeRun(e);
-  if (failed) {
-    const request = draftRequest(d, placement.requestIndex);
-    if (request) request.failCount++;
-  }
+  if (failed) countCallFailure(d, placement);
   addMainCallTime(d, placement, rejectedBeforeRun, e.timestamp);
-  settleSegmentCall(d, placement, failed);
+  settleSegmentCall(d, placement);
   const target = draftTotals(d, placement.phaseRef);
   if (!target) return;
   if (target.phase) target.phase.endedAt = e.timestamp;
   if (target.rollup) target.rollup.endedAt = Math.max(target.rollup.endedAt, e.timestamp);
-  if (placement.counted) {
-    if (failed) target.totals.failCount++;
-  } else if (placement.ownerAgentId !== undefined && failed) {
-    countOwnedChildCall(d, target, placement.ownerAgentId, placement.parentToolUseId, true);
-  }
   if (isCountedExternalRunCall({ toolName: placement.toolName }) && !isCountedExternalRunCall({ toolName: placement.toolName, rejectedBeforeRun })) {
     target.totals.externalRunCount = Math.max(0, (target.totals.externalRunCount ?? 0) - 1);
     const request = draftRequest(d, placement.requestIndex);
@@ -2230,7 +2217,6 @@ function handleToolFinish(d: Draft, e: ToolFinishedSignal): void {
   agent.status = failed ? "failed" : "completed";
   agent.endedAt = e.timestamp;
   agent.elapsedMs = agentStoppedMs(agent);
-  if (failed) agent.failCount++;
 }
 
 export interface RequestActivity {

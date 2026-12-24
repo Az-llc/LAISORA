@@ -1,11 +1,13 @@
 import * as vscode from "vscode";
+import { runBehind } from "./background-pace";
 import { stat } from "node:fs/promises";
 import { join } from "node:path";
 import { openFileLink } from "./composer-io";
 import { isInSessionStore, lookupSessionFile } from "./session-files";
+import { coalesced } from "./coalesced";
 import { sessionRecordId } from "./session-record";
 import { conversationWorking } from "./background-activity";
-import { RecordTailReader, TodoAskRecordReader, TodoDecisionRecorder, todoWorkTotal, todoWorkTurnReader, type TodoWorkTurns } from "./todo-ask-record";
+import { RecordTailReader, savedTodoAskRead, TodoAskRecordReader, TodoDecisionRecorder, todoWorkTotal, todoWorkTurnReader, type TodoWorkTurns } from "./todo-ask-record";
 import { getLaisoraConfiguration } from "./claude-settings";
 import { mapLimit } from "./map-limit";
 import { extensionContext, output, store } from "./host-context";
@@ -46,7 +48,7 @@ import { openSessionById } from "./resume-hydration";
 import { turnRunning, type Session } from "./session";
 import type { ClaudeConversation } from "./claudeHost";
 import { openNewConversationTab, type SessionStore } from "./store-surfaces";
-import { todoMarkChanges, todoRevertUnitBlock, isTodoGenerationChain, todoGenerationHead, todoDeletedWithParent, todoRestoredWith, isClaudeOwnChange, linkedTodoItem, parseTodoChangeId, memoStaleSince, newestConversation, todoChildBriefs, todoScopeIds, todoSessionLinks, todoStartOf, todoTabStart, runClaimedStart, singleFlight, TODO_CONVERSATION_SEEN_REFRESH_MS, todoConversationTarget, todoGroupsOf, todoTemplatesOf, todoTemplateSize, TODO_BRIEF_MAX, TODO_DELETED_RETENTION_MS, todoLinkDoc, conversationLiveElsewhere, todoAskDismissals, todoAsksTicked, todoAsksClosedInTodo, todoDecisionsToMigrate, type TodoAddNode, todoLinkedSessions, todoRecordAskSources, todoTabLinks, todoAskSourceKept, type TodoAskSourceShown, type TodoConversationLink, type TodoTabConversation, type TodoImageMediaType, WORK_MEMO_SECTIONS, type TodoChange, type TodoDocument, type TodoItem, type TodoOperation } from "./todo-model";
+import { todoMarkChanges, todoRevertUnitBlock, isTodoGenerationChain, todoGenerationHead, todoDeletedWithParent, todoFinishedIds, todoRestoredWith, isClaudeOwnChange, linkedTodoItem, parseTodoChangeId, memoStaleSince, newestConversation, todoChildBriefs, todoScopeIds, todoSessionLinks, todoStartOf, todoTabStart, runClaimedStart, singleFlight, TODO_CONVERSATION_SEEN_REFRESH_MS, todoConversationTarget, todoGroupsOf, todoTemplatesOf, todoTemplateSize, TODO_BRIEF_MAX, TODO_DELETED_RETENTION_MS, todoLinkDoc, conversationLiveElsewhere, todoAskDismissals, todoAsksTicked, todoAsksClosedInTodo, todoDecisionsToMigrate, type TodoAddNode, todoLinkedSessions, todoRecordAskSources, todoTabLinks, todoAskSourceKept, type TodoAskSourceShown, type TodoConversationLink, type TodoTabConversation, type TodoImageMediaType, WORK_MEMO_SECTIONS, type TodoChange, type TodoDocument, type TodoItem, type TodoOperation } from "./todo-model";
 import { setTodoWorkspaceRoots, todoParentDecisionsContext, type TodoDecisionsGiven, type TodoLinkedItem } from "./todo-mcp";
 import { changeGeneration, todoChangeView, todoClaudeChanges, todoClaudeRecent, todoRecentClaudeUnits, todoRevertView, todoRevisionChanges, todoRevisionUnitOf } from "./todo-change-view";
 import { describeTodoError, sharedTodoStore, TODO_ENABLED_SETTING, TodoStoreError, type TodoStore } from "./todo-store";
@@ -128,7 +130,30 @@ const askSourceCache = new Map<string, { key: string; size: number; endedAt: num
 const askSourceReads = new Map<string, Promise<{ endedAt: number; messages: TodoAskSourceMessage[] } | undefined>>();
 const askSourceReaders = new Map<string, TodoAskRecordReader>();
 const askSourceShown = new Map<string, TodoAskSourceShown>();
+let askSourceFirstReads: Promise<unknown> = Promise.resolve();
+const TODO_ASK_READ_PREFIX = "laisora.todo.askRead.";
 const TODO_DECISION_CURSOR_PREFIX = "laisora.todo.decisionCursor.";
+
+function askReadVersion(): string {
+  return String(extensionContext?.extension?.packageJSON?.version ?? "");
+}
+
+function saveAskRead(sessionId: string, value: { key: string; endedAt: number; messages: TodoAskSourceMessage[] }): void {
+  const state = extensionContext?.globalState;
+  if (!state) return;
+  const failed = (error: unknown): void => output.appendLine(`[todo] could not save the questions read from a conversation record: ${String(error)}`);
+  Promise.resolve(state.update(`${TODO_ASK_READ_PREFIX}${sessionId}`, { version: askReadVersion(), key: value.key, endedAt: value.endedAt, messages: value.messages })).catch(failed);
+  for (const key of state.keys()) {
+    if (key.startsWith(TODO_ASK_READ_PREFIX) && !askSourceSessions.has(key.slice(TODO_ASK_READ_PREFIX.length))) Promise.resolve(state.update(key, undefined)).catch(failed);
+  }
+}
+
+// A record this process has not read yet is read whole, so these wait for the restored tabs and take turns.
+function firstAskRead<T>(read: () => Promise<T>): Promise<T> {
+  const turn = askSourceFirstReads.then(() => store?.whenTabsRestored()).then(() => runBehind(() => true, read));
+  askSourceFirstReads = turn.catch(() => undefined);
+  return turn;
+}
 
 const decisionRecorder = new TodoDecisionRecorder({
   enabled: () => todoFeatureEnabled() && hostTodoStore() !== undefined,
@@ -234,10 +259,14 @@ function readAskSource(sessionId: string, file: { path: string; key: string; siz
   let pending = askSourceReads.get(id);
   if (pending === undefined) {
     if (!isInSessionStore(file.path)) return Promise.resolve(undefined);
-    let reader = askSourceReaders.get(sessionId);
-    if (reader === undefined) askSourceReaders.set(sessionId, reader = new TodoAskRecordReader(sessionId));
-    pending = reader.read(file.path, file.size).then(value => {
-      if (askSourceSessions.has(sessionId)) askSourceCache.set(sessionId, { key: file.key, size: file.size, ...value });
+    const reader = askSourceReaders.get(sessionId) ?? new TodoAskRecordReader(sessionId);
+    askSourceReaders.set(sessionId, reader);
+    const read = () => reader.read(file.path, file.size);
+    pending = (reader.position === 0 ? firstAskRead(read) : read()).then(value => {
+      if (askSourceSessions.has(sessionId)) {
+        askSourceCache.set(sessionId, { key: file.key, size: file.size, ...value });
+        saveAskRead(sessionId, { key: file.key, ...value });
+      }
       return value;
     }, error => {
       output.appendLine(`[todo] could not read the conversation record for its decisions: ${String(error)}`);
@@ -284,7 +313,8 @@ async function askSourceMessage(sessionId: string, requestId: number): Promise<T
   const file = await askSourceFile(sessionId);
   if (!file) return { type: "todoAskSource", sessionId, requestId, key: null };
   const cached = askSourceCache.get(sessionId);
-  const read = cached?.key === file.key ? cached : await readAskSource(sessionId, file);
+  const read = cached?.key === file.key ? cached
+    : savedTodoAskRead(extensionContext?.globalState.get<unknown>(`${TODO_ASK_READ_PREFIX}${sessionId}`), askReadVersion(), file.key) ?? await readAskSource(sessionId, file);
   return read ? { type: "todoAskSource", sessionId, requestId, key: file.key, endedAt: read.endedAt, messages: read.messages }
     : { type: "todoAskSource", sessionId, requestId, key: null };
 }
@@ -338,12 +368,17 @@ async function todoSnapshotMessage(seq: number): Promise<TodoSnapshotMessage> {
 }
 
 export function postTodoSnapshot(target?: vscode.Webview): void {
-  void todoSnapshotMessage(++snapshotSeq).then(message => {
-    if (!store) return;
-    if (target) void store.postTo(target, message);
-    else store.post(message);
-  });
+  if (target) {
+    void todoSnapshotMessage(++snapshotSeq).then(message => { void store?.postTo(target, message); });
+    return;
+  }
+  broadcastSnapshot();
 }
+
+const broadcastSnapshot = coalesced(async () => {
+  const message = await todoSnapshotMessage(++snapshotSeq);
+  store?.post(message);
+});
 
 let todoWatch: { dispose(): void } | undefined;
 
@@ -380,18 +415,34 @@ export function disposeTodoSurface(): void {
 
 let ownerTimer: ReturnType<typeof setInterval> | undefined;
 
+const touchPending = new Set<string>();
+
+const touchConversationsNow = coalesced(async () => {
+  const todoStore = todoFeatureEnabled() ? hostTodoStore() : undefined;
+  const sessionIds = [...touchPending].filter(sessionId => sessionItems.get(sessionId));
+  touchPending.clear();
+  if (todoStore && sessionIds.length > 0) await applyHostTodoOperation(todoStore, { kind: "touchConversations", sessionIds, owner: TODO_WINDOW_ID }, "human");
+});
+
+function touchConversation(sessionId: string): void {
+  touchPending.add(sessionId);
+  touchConversationsNow();
+}
+
 function refreshOwnedConversations(): void {
   const todoStore = todoFeatureEnabled() ? hostTodoStore() : undefined;
   if (!todoStore) return;
-  for (const s of store?.sessions.values() ?? []) {
-    const sessionId = sessionRecordId(s);
-    if (!s.closed && sessionId && sessionItems.get(sessionId)) void applyHostTodoOperation(todoStore, { kind: "touchConversation", sessionId, owner: TODO_WINDOW_ID }, "human");
-  }
+  const sessionIds = [...(store?.sessions.values() ?? [])].filter(s => !s.closed).map(sessionRecordId).filter((id): id is string => id !== undefined && Boolean(sessionItems.get(id)));
+  if (sessionIds.length > 0) void todoStore.keepWindow(TODO_WINDOW_ID, sessionIds).then(() => sessionIds.forEach(touchConversation));
+  // Other windows' records and closed windows change what is shown without writing a revision.
+  postTodoSnapshot();
 }
 
 export async function releaseOwnedTodoConversations(): Promise<void> {
   const todoStore = todoFeatureEnabled() ? hostTodoStore() : undefined;
-  if (todoStore) await applyHostTodoOperation(todoStore, { kind: "releaseOwner", owner: TODO_WINDOW_ID }, "human");
+  if (!todoStore) return;
+  await todoStore.releaseWindow(TODO_WINDOW_ID);
+  await applyHostTodoOperation(todoStore, { kind: "releaseOwner", owner: TODO_WINDOW_ID }, "human");
 }
 
 function detailItem(document: TodoDocument, id: string): TodoDetailItem | null {
@@ -438,10 +489,11 @@ function descendantTotals(document: TodoDocument, id: string): { kids: number; d
   }
   if (below.length === 0) return undefined;
   const started = below.flatMap(entry => entry.startedAt !== undefined ? [entry.startedAt] : []);
-  const done = below.filter(entry => entry.state === "done");
-  const doneTimes = done.flatMap(entry => entry.doneAt !== undefined ? [entry.doneAt] : []);
-  return { kids: below.length, done: done.length, ...(started.length ? { firstStartedAt: Math.min(...started) } : {}),
-    ...(doneTimes.length && done.length === below.length ? { lastDoneAt: Math.max(...doneTimes) } : {}) };
+  const finished = todoFinishedIds(live);
+  const done = below.filter(entry => finished.has(entry.id)).length;
+  const doneTimes = below.flatMap(entry => entry.state === "done" && entry.doneAt !== undefined ? [entry.doneAt] : []);
+  return { kids: below.length, done, ...(started.length ? { firstStartedAt: Math.min(...started) } : {}),
+    ...(doneTimes.length && below.every(entry => entry.state === "done") ? { lastDoneAt: Math.max(...doneTimes) } : {}) };
 }
 
 async function sessionWorkTurns(sessionId: string): Promise<TodoWorkTurns | undefined> {
@@ -756,7 +808,7 @@ export async function todoLinkedItemAtStart(s: Session): Promise<TodoLinkedItem 
     const sessionId = sessionRecordId(s);
     const linked = linkedTodoItem(read.document.items, sessionId);
     if (sessionId) sessionItems.set(sessionId, linked?.id ?? null);
-    if (sessionId && linked) void applyHostTodoOperation(read.todoStore, { kind: "touchConversation", sessionId, owner: TODO_WINDOW_ID }, "human");
+    if (sessionId && linked) touchConversation(sessionId);
     const item = liveItem(read.document, s.todoItemId) ?? linked;
     if (!item) return undefined;
     const parent = liveItem(read.document, item.parentId);

@@ -82,7 +82,7 @@ export function orchestrationSettingRows(raw: unknown, log?: (message: string) =
     }
     result.push({ role: entry.role, enabled: entry.enabled, description: entry.description, ...(entry.cacheTtl === undefined ? {} : { cacheTtl: entry.cacheTtl }), rows });
   }
-  if (normalized) log?.("R-ORC-03 R-ORC-20 R-ORC-12: normalized legacy, duplicate or invalid roster rows");
+  if (normalized) log?.("R-ORC-0003 R-ORC-0020 R-ORC-0012: normalized legacy, duplicate or invalid roster rows");
   return result;
 }
 export type RecommendedRosterChangeKind = "same" | "add" | "remove" | "change";
@@ -153,17 +153,17 @@ function freezeOrchestrationRole(entry: OrchestrationRow): OrchestrationRow {
 export function resolveOrchestrationRoster(raw: unknown): { roster: readonly OrchestrationRow[]; droppedRows: readonly string[] } {
   const roster: OrchestrationRow[] = [], droppedRows: string[] = [];
   if (raw === undefined) raw = DEFAULT_ORCHESTRATION_ROSTER;
-  if (!Array.isArray(raw)) return { roster: Object.freeze(roster), droppedRows: ["R-ORC-02: agents must be an array"] };
+  if (!Array.isArray(raw)) return { roster: Object.freeze(roster), droppedRows: ["R-ORC-0002: agents must be an array"] };
   const roles = new Set<string>();
   for (const [index, value] of raw.entries()) {
-    if (!roleHeader(value) || roles.has(value.role)) droppedRows.push(`R-ORC-02: invalid or duplicate role group ${index}`);
+    if (!roleHeader(value) || roles.has(value.role)) droppedRows.push(`R-ORC-0002: invalid or duplicate role group ${index}`);
     else roles.add(value.role);
   }
   for (const value of orchestrationSettingRows(raw, (message) => droppedRows.push(message))) {
     if (value.enabled !== true) continue;
     const entry = freezeOrchestrationRole(value);
     roster.push(entry);
-    if (!orchestrationVariants([entry]).length && !orchestrationExternalTargets([entry]).length) droppedRows.push(`R-ORC-02: role ${entry.role} has no combination selected; nothing injected`);
+    if (!orchestrationVariants([entry]).length && !orchestrationExternalTargets([entry]).length) droppedRows.push(`R-ORC-0002: role ${entry.role} has no combination selected; nothing injected`);
   }
   return { roster: Object.freeze(roster), droppedRows: Object.freeze(droppedRows) };
 }
@@ -230,7 +230,7 @@ export function orchestrationExternalTargets(roster: readonly OrchestrationRow[]
       return [Object.freeze({ target, role: entry.role, enabled: true, executor, model: row.model, description: entry.description, ...(effort ? { effort } : {}) })];
     });
   }));
-  if (excluded.length) log?.(`R-ORC-12: ${excluded.join(", ")} excluded: effort not supported by model`);
+  if (excluded.length) log?.(`R-ORC-0012: ${excluded.join(", ")} excluded: effort not supported by model`);
   return Object.freeze(targets);
 }
 export function externalTargetKey(role: string, executor: ExternalExecutorId, model: string, effort?: string): string {

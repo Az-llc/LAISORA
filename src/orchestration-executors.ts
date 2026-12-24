@@ -3,6 +3,8 @@ import { configurationBound, configurationDefault, configurationSchema } from ".
 import { claudeModelParts, withoutExtendedContext } from "./model-display-name";
 import { isNonNegativeNumber } from "./number-guards";
 import { MODEL_LIST_REASON, PROBE_REASON } from "./probe-reasons";
+import { SECRET_FIELD_IN_TEXT, SECRET_TOKENS } from "./secret-patterns";
+import { clipText } from "./text-clip";
 export { MODEL_LIST_REASON, PROBE_REASON } from "./probe-reasons";
 
 export const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
@@ -158,14 +160,14 @@ export const EXTERNAL_TIMEOUT_MIN_MINUTES = configurationBound(EXTERNAL_TIMEOUT_
 export const EXTERNAL_TIMEOUT_MAX_MINUTES = configurationBound(EXTERNAL_TIMEOUT_SETTING_KEY, "maximum");
 export const EXTERNAL_MODEL_LIST_MAX = 100;
 export const EXTERNAL_FAILURE_DETAIL_MAX = 300;
-export const EXTERNAL_OUTSIDE_UNKNOWN = "R-ORC-26: the folders outside the run directory could not be listed, so writing there cannot be refused";
-export const EXTERNAL_OUTSIDE_TOO_LONG = "R-ORC-26: the list of files and folders outside the run directory that the worker is refused leaves no room for the task prompt on the command line; shorten the prompt or choose a cwd whose parent folders hold fewer entries";
+export const EXTERNAL_OUTSIDE_UNKNOWN = "R-ORC-0026: the folders outside the run directory could not be listed, so writing there cannot be refused";
+export const EXTERNAL_OUTSIDE_TOO_LONG = "R-ORC-0026: the list of files and folders outside the run directory that the worker is refused leaves no room for the task prompt on the command line; shorten the prompt or choose a cwd whose parent folders hold fewer entries";
 export const EXTERNAL_STDERR_TAIL_MAX = 8192;
 export const CODEX_SANDBOX_SETUP_ERROR = "helper_unknown_error";
 export const CODEX_SANDBOX_EXEC_FAILED = "exec_command failed:";
 export const CODEX_SANDBOX_PROCESS_REJECTED = "Failed to create unified exec process";
 const REDACTED = "[redacted]";
-const SECRET_KEY = String.raw`(?:[A-Za-z0-9]+[_-])*(?:api[_-]?key|apikey|secret|password|passwd|token|authorization|cookie|credentials?|private[_-]?key|access[_-]?key)(?![A-Za-z0-9_-])`;
+const SECRET_KEY = String.raw`(?:[A-Za-z0-9]+[_-])*${SECRET_FIELD_IN_TEXT}(?![A-Za-z0-9_-])`;
 const SECRET_SCHEME = String.raw`(?:(?:Bearer|Basic|Token|Digest)\s+)?`;
 const SECRET_ANY_VALUE = String.raw`(?:"[^"]*"|'[^']*'|[^\s"',;]+)`;
 const CREDENTIAL_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
@@ -174,7 +176,7 @@ const CREDENTIAL_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
   [new RegExp(String.raw`(--?${SECRET_KEY}(?:\s+|=)${SECRET_SCHEME})${SECRET_ANY_VALUE}`, "gi"), `$1${REDACTED}`],
   [new RegExp(String.raw`((?<![A-Za-z0-9_-])${SECRET_KEY}["']?\s*[=:]\s*${SECRET_SCHEME})${SECRET_ANY_VALUE}`, "gi"), `$1${REDACTED}`],
   [/\b(Bearer|Basic|Token)\s+[A-Za-z0-9._~+/=-]{16,}/g, `$1 ${REDACTED}`],
-  [/\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{8,}|sk_(?:live|test)_[A-Za-z0-9]{10,}|xox[bpas]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*)/g, REDACTED],
+  [SECRET_TOKENS, REDACTED],
 ];
 export function withoutCredentials(text: string): string {
   return CREDENTIAL_PATTERNS.reduce((value, [pattern, replacement]) => value.replace(pattern, replacement), text);
@@ -183,13 +185,12 @@ export function externalFailureDetail(text: string | undefined, pick: "first" | 
   const lines = (text ?? "").split(/\r?\n/).map((entry) => entry.trim()).filter(Boolean);
   const line = pick === "first" ? lines[0] : lines.at(-1);
   if (!line) return undefined;
-  const masked = redactAbsolutePaths(withoutCredentials(line));
-  return masked.length > EXTERNAL_FAILURE_DETAIL_MAX ? `${masked.slice(0, EXTERNAL_FAILURE_DETAIL_MAX)}…` : masked;
+  return clipText(redactAbsolutePaths(withoutCredentials(line)), EXTERNAL_FAILURE_DETAIL_MAX);
 }
 export function externalFailureRecordReason(code: number | null): string {
-  return `R-ORC-13: external executor failed (exit code ${code ?? "none"}).`;
+  return `R-ORC-0013: external executor failed (exit code ${code ?? "none"}).`;
 }
-export const EXTERNAL_REFUSED_REASON = "R-ORC-13: external executor refused the run.";
+export const EXTERNAL_REFUSED_REASON = "R-ORC-0013: external executor refused the run.";
 function withDetails(reason: string, reported: readonly (string | undefined)[], stderr: string | undefined): string {
   const details = [...reported.map((text) => externalFailureDetail(text, "first")),
     ...[externalFailureDetail(stderr, "last")].filter(Boolean).map((line) => `stderr: ${line}`)].filter(Boolean);
@@ -202,7 +203,7 @@ export function externalTimeoutHint(minutes: number): string {
   return `The limit is ${EXTERNAL_TIMEOUT_SETTING} = ${minutes} minutes.`;
 }
 export function externalUnknownTargetReason(targets: readonly string[]): string {
-  return `R-ORC-10: target is not in the conversation snapshot. Accepted targets: ${targets.length ? targets.join(", ") : "none"}.`;
+  return `R-ORC-0010: target is not in the conversation snapshot. Accepted targets: ${targets.length ? targets.join(", ") : "none"}.`;
 }
 type ExecutorRead = { answer: string; completed: boolean; failed: boolean; refused?: boolean; errors?: readonly (string | undefined)[]; usage?: TokenUsage };
 function executorResult(output: string, code: number | null, stderr: string | undefined, read: (value: string) => ExecutorRead) {

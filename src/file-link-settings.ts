@@ -28,8 +28,8 @@ export function configuredSystemAppExtensions(): string[] {
     value = getLaisoraConfiguration().get<unknown>(FILE_LINK_OPEN_SETTING_KEYS.openWithSystemApp);
   } catch (error) {
     return systemAppExtensions(undefined, () => output.appendLine(
-      `R-CNV-20: Could not read ${FILE_LINK_OPEN_SETTING_KEYS.openWithSystemApp}; using defaults: ${String(error)}`));
+      `R-CNV-0020: Could not read ${FILE_LINK_OPEN_SETTING_KEYS.openWithSystemApp}; using defaults: ${String(error)}`));
   }
   return systemAppExtensions(value,
-    () => output.appendLine(l10n.t("R-CNV-20: Invalid or blocked extensions in the default app setting were ignored.")));
+    () => output.appendLine(l10n.t("R-CNV-0020: Invalid or blocked extensions in the default app setting were ignored.")));
 }

@@ -65,8 +65,9 @@ import { PUSH_NOTIFICATION_TOOL, foldWakeVisibility, waitNotifyLine, wakeLineAft
 import { aggregateTurnEdits, buildEditSummaryCard, type TurnFileEdit } from "./edit-summary-card";
 import { askStateLookup, createYouItems, encodeAskDismissal, encodeAskResolution, youAnchor, type AskIdentity, type AskResolutionRecord, type AskStateKey, type YouItemsReader } from "./you-items";
 import { findCommitBoundary, joinRecordTexts, prependRecordParts, recordSeparator, withoutRetracted, type RecordTextPart } from "../commit-boundary";
-import { SEG_CHUNK_CLASS, SEG_COMMITTED_CLASS, SEG_TAIL_CLASS, breaksParagraph, cardHome, compareTurnOrder, editSummaryPlace, labelPendingParts, legacyAskKeys, locateInParts, mergedParagraph, paragraphKey, paragraphText, prependTurnLayout, turnLabelModel, type ModelMark, type TurnItem, type TurnOrder, type TurnParagraph } from "./turn-layout";
-import { isConvMessageEvent, isConvRenderableEvent, permissionDeniedTarget } from "../conv-renderable";
+import { SEG_CHUNK_CLASS, SEG_COMMITTED_CLASS, SEG_TAIL_CLASS, breaksParagraph, cardHome, compareTurnOrder, editSummaryPlace, firstDrawnRecord, labelPendingParts, legacyAskKeys, locateInParts, mergedParagraph, paragraphKey, paragraphText, prependTurnLayout, turnLabelModel, type ModelMark, type TurnItem, type TurnOrder, type TurnParagraph } from "./turn-layout";
+import { drawsConvStatusLine, isConvMessageEvent, isConvRenderableEvent, isConvStatusEvent, permissionDeniedTarget, type ConvStatusEvent } from "../conv-renderable";
+import { autoResumeLine } from "../laisora-input";
 import { writesLostNotices, type WritesLostNotice } from "../session-writes-lost";
 import { CONFIG_FILE_INVALID, type InvalidConfigOpenTarget, type InvalidConfigShown } from "../invalid-config-file";
 import { accountErrorText, claudeAiSignInExpired, type AccountAuthSource } from "../account-error";
@@ -137,13 +138,17 @@ function writeModelText(span: HTMLElement, text: string): boolean {
 }
 
 type HandoffDetailKind = "messages" | "summary";
+type TurnEndEvent = Extract<NormalizedEvent, { kind: "turn_completed" | "turn_interrupted" | "turn_failed" }>;
+type ModelSpot = { key: string; turnId: string | null; at: Comment };
+type PastModels = { first: ModelSpot | null; last: string | null; dividers: number };
+
+type PastRun = { readonly items: TurnItem[]; frame: HTMLElement | null; open: boolean; restored?: true };
 type PastTurns = {
+  models: PastModels;
   readonly frag: DocumentFragment;
-  readonly items: Map<string, TurnItem[]>;
+  readonly runs: Map<string, PastRun[]>;
   readonly touched: Set<string>;
-  readonly slots: Map<string, HTMLElement>;
-  readonly frames: Map<string, HTMLElement>;
-  readonly recordIds: Map<string, string>;
+  rows: number;
 };
 type PastParagraph = { parts: RecordTextPart[]; base: number; readonly live: boolean; at?: number; order?: TurnOrder };
 
@@ -628,6 +633,51 @@ function pastBlock(className: string): HTMLDivElement {
   return div;
 }
 
+function autoResumeOutput(ev: Extract<NormalizedEvent, { kind: "auto_resume" }>): { text: string; uuid?: string } {
+  return ev.state === "fired" ? { text: autoResumeLine(ev.state), uuid: ev.uuid } : { text: autoResumeLine("exhausted") };
+}
+
+const SHOWN_RECORD_SELECTOR = "[data-msg-uuid], .block.user[data-user-uuid], .block.assistant-turn";
+const INTERRUPT_LINE_CLASS = "turn-interrupted";
+
+function interruptLine(): { cls: string; text: string } {
+  return { cls: `system warn ${INTERRUPT_LINE_CLASS}`, text: l10n.t("Turn interrupted") };
+}
+
+function pastLine(line: { cls: string; text: string }): HTMLDivElement {
+  const div = pastBlock(`block ${line.cls}`);
+  div.textContent = line.text;
+  return div;
+}
+
+function convStatusLine(ev: ConvStatusEvent): { cls: string; text: string } | undefined {
+  if (!drawsConvStatusLine(ev)) return undefined;
+  switch (ev.kind) {
+    case "conversation_closed":
+      return { cls: "system", text: l10n.t("Conversation ended: {0}", ev.reason) };
+    case "turn_interrupted":
+    case "turn_completed":
+      return interruptLine();
+    case "error":
+      return { cls: "error", text: ev.message };
+    case "turn_failed": {
+      if (ev.errorKind === "conversation_ended") {
+        return { cls: "system warn", text: l10n.t("Claude has ended this conversation, so it cannot continue. Start a new conversation to go on.") };
+      }
+      if (ev.errorKind !== "usage_limit") return { cls: "error", text: l10n.t("Turn failed: {0}", ev.reason) };
+      const head = ev.detail ? l10n.t("Limit reached: {0}", ev.detail) : l10n.t("Usage limit reached");
+      if (typeof ev.resetsAt !== "number") return { cls: "error", text: head };
+      const when = new Date(ev.resetsAt).toLocaleString(uiLocale(), {
+        month: "numeric",
+        day: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+      });
+      return { cls: "error", text: l10n.t("{0} (resets at {1})", head, when) };
+    }
+  }
+}
+
 function workStatsText(
   totals: { failCount: number; childFailCount: number; elapsedMs: number },
   head = ""
@@ -734,7 +784,7 @@ function paintToolRow(row: HTMLElement, data: WorkRowData): void {
 
 function scrollFlashBelowSticky(target: HTMLElement, stickyHeight: number): void {
   target.style.scrollMarginTop = `${Math.ceil(stickyHeight) + 8}px`;
-  target.scrollIntoView({ block: "start" });
+  target.scrollIntoView({ block: "start", behavior: "instant" });
   flashClass(target, "flash", TARGET_FLASH_MS);
 }
 
@@ -1048,9 +1098,6 @@ export function savedMessageAskState(): SavedMessageAskState {
 
 type InsertedTurn = boolean | "laisora";
 
-type EditTurnEnd = { kind: "live" } | { kind: "after"; el: HTMLElement };
-const EDIT_TURN_ENDS_MAX = 512;
-
 function* hitsInVisibleLogs(port: DOMRect, headEl: HTMLElement): Generator<Element> {
   const top = Math.max(port.top, headEl.getBoundingClientRect().bottom);
   const bottom = Math.min(port.bottom, window.innerHeight);
@@ -1343,7 +1390,6 @@ export class Tab {
   private readonly handoffDetailRequested = new Set<string>();
   private handoffClearTimer: ReturnType<typeof setTimeout> | null = null;
   private handoffCancelledNotice = false;
-  private convCursorEl: HTMLElement | null = null;
   viewMode: ViewMode = "conv";
   private scrollPos: Record<ViewMode, number> = { conv: 0, work: 0 };
   private workViewScrollPos: Record<WorkViewMode, number> = { summary: 0, graph: 0, analysis: 0, log: 0 };
@@ -1631,12 +1677,20 @@ export class Tab {
     return frame.matches(".block.assistant-turn") && frame.querySelector(`:scope > :not(.turn-label)${alsoIgnored}`) === null;
   }
 
+  private holdsOnlyEditSlot(frame: HTMLElement): boolean {
+    return !this.frameEmpty(frame) && this.frameEmpty(frame, ":not(.edit-summary-slot)");
+  }
+
   private dropFrame(frame: HTMLElement): void {
     frame.remove();
     for (const [toolUseId, anchor] of this.cardAnchors) if (anchor.parentNode === frame) this.cardAnchors.delete(toolUseId);
     frame.querySelectorAll<HTMLElement>(":scope > .assistant-seg").forEach((seg) => this.pastParagraphs.delete(seg.dataset.askSource ?? ""));
     const turnId = frame.dataset.turnId;
-    if (turnId !== undefined && this.turnFrames.get(turnId) === frame) this.turnFrames.delete(turnId);
+    if (turnId !== undefined && this.turnFrames.get(turnId) === frame) {
+      const earlier = this.shownFrames(turnId).at(-1);
+      if (earlier === undefined) this.turnFrames.delete(turnId);
+      else this.turnFrames.set(turnId, earlier);
+    }
     if (turnId !== undefined && this.frameOf(turnId) === undefined && turnId !== this.currentTurnId && !this.suspendedReplies.has(turnId)) {
       this.turnFirstBreaks.delete(turnId);
       this.pastTextTurns.delete(turnId);
@@ -1652,6 +1706,10 @@ export class Tab {
     const created = this.createAssistantTurnBlock(turnId);
     this.convEl.appendChild(created);
     return created;
+  }
+
+  private shownFrames(turnId: string): HTMLElement[] {
+    return Array.from(this.convEl.querySelectorAll<HTMLElement>(`.block.assistant-turn[data-turn-id="${CSS.escape(turnId)}"]`));
   }
 
   private frameOf(turnId: string | null): HTMLElement | undefined {
@@ -1717,7 +1775,8 @@ export class Tab {
     }
     if (turnId !== null) {
       turn.dataset.turnId = turnId;
-      this.turnFrames.set(turnId, turn);
+      const latest = this.pastTurns === null ? undefined : this.frameOf(turnId);
+      if (latest === undefined || latest.getRootNode() === this.pastTurns?.frag || this.holdsOnlyEditSlot(latest)) this.turnFrames.set(turnId, turn);
     }
     this.frameOrders.set(turn, this.eventOrder);
     const model = this.frameModel(turn);
@@ -2009,6 +2068,21 @@ export class Tab {
     if (source.detailRunId !== undefined) this.handoffCardEls.set(source.detailRunId, card);
   }
 
+  fillHandoffSourceTitle(sourceSessionId: string, title: string): void {
+    if (this.handoffSource?.sessionId !== sourceSessionId) return;
+    this.handoffSource = { ...this.handoffSource, title };
+    const card = this.restoredHandoffCard;
+    if (card === undefined || card.querySelector(".handoff-head") !== null) return;
+    card.querySelector(".handoff-source-link")?.remove();
+    card.querySelector(".handoff-label")?.after(this.buildHandoffHead({ sessionId: sourceSessionId, title }));
+    if (this.atBottom.conv) this.scrollToBottom("conv");
+  }
+
+  private buildHandoffHead(source: { sessionId: string; title: string }): HTMLElement {
+    const link = source.sessionId ? this.buildHandoffSourceLink(source) : null;
+    return handoffNode("div", "handoff-head", handoffNode("h3", "handoff-title", source.title), link);
+  }
+
   private buildHandoffSourceLink(source: { sessionId: string; title?: string }): HTMLElement {
     const linkBtn = buttonElement("handoff-source-link", `${l10n.t("Open previous conversation")} ${MARKS.go}`);
     linkBtn.setAttribute("aria-label", source.title ? l10n.t("Open previous conversation: {0}", source.title) : l10n.t("Open previous conversation"));
@@ -2034,9 +2108,9 @@ export class Tab {
     card.setAttribute("aria-label", l10n.t("Handoff"));
     const label = handoffNode("div", "handoff-label", handoffNode("b", "", "HANDOFF"), handoffNode("span", "", l10n.t("Previous conversation")));
     card.appendChild(label);
-    const link = msg.source.sessionId ? this.buildHandoffSourceLink(msg.source) : null;
-    if (msg.source.title) card.appendChild(handoffNode("div", "handoff-head", handoffNode("h3", "handoff-title", msg.source.title), link));
-    else if (link !== null) label.appendChild(link);
+    const { sessionId, title } = msg.source;
+    if (title) card.appendChild(this.buildHandoffHead({ sessionId, title }));
+    else if (sessionId) label.appendChild(this.buildHandoffSourceLink(msg.source));
     card.appendChild(handoffNode("p", "handoff-lede", l10n.t("Your first message starts from this context")));
     const rows = handoffNode("div", "handoff-rows");
     card.appendChild(rows);
@@ -2217,12 +2291,12 @@ export class Tab {
   private readonly pendingTodoFinishes = new Map<string, Extract<NormalizedEvent, { kind: "tool_call_finished" }>>();
   private pastTurns: PastTurns | null = null;
   private pastConvFooters = new Map<string, HTMLElement>();
-  private pastTurnCompletedAt = new Map<string, number>();
+  private pastTurnEndedAt = new Map<string, number>();
   private readonly turnFileEdits = new Map<string, (TurnFileEdit & { order: readonly [number, number] })[]>();
   private readonly editSummarySlots = new Map<string, HTMLElement>();
   private readonly replyTodoIds = new WeakMap<HTMLButtonElement, { find: () => string | undefined; id?: string }>();
   private readonly priorGenerationTurns = new Set<string>();
-  private readonly editTurnEnds = new Map<string, EditTurnEnd>();
+  private readonly editTurnEnds = new Map<string, Comment>();
   private readonly turnFrames = new Map<string, HTMLElement>();
   private readonly modelMarks: ModelMark[] = [];
   private readonly turnStarts = new Map<string, TurnOrder>();
@@ -2238,7 +2312,8 @@ export class Tab {
     this.reportYouWaiting(this.openYou);
   });
   private welcome: WelcomeView | null = null;
-  private lastPastModel: string | null = null;
+  private topModel: ModelSpot | null = null;
+  private windowTopEl: Element | null | undefined;
   private todoCardEl: HTMLDetailsElement | null = null;
   private todoSummaryEl: HTMLElement | null = null;
   private todoListEl: HTMLElement | null = null;
@@ -2434,7 +2509,7 @@ export class Tab {
     this.tabBtn.remove();
     this.modelMarks.length = 0;
     this.turnStarts.clear();
-    for (const turnState of [this.turnFrames, this.turnFirstBreaks, this.turnLeadUuids, this.pastParagraphs, this.todoCardCalls,
+    for (const turnState of [this.turnFrames, this.editTurnEnds, this.turnFirstBreaks, this.turnLeadUuids, this.pastParagraphs, this.todoCardCalls,
       this.cardAnchors, this.pendingTodoFinishes]) turnState.clear();
     for (const turnSet of [this.endedTurns, this.historyTurnIds, this.pastTextTurns, this.todoCallsFailed]) turnSet.clear();
   }
@@ -2827,9 +2902,13 @@ export class Tab {
       details.open = true;
       details = details.parentElement?.closest("details") ?? null;
     }
-    scrollFlashBelowSticky(target, this.headEl.getBoundingClientRect().height);
+    this.jumpToConvBlock(target);
     target.tabIndex = -1;
     target.focus({ preventScroll: true });
+  }
+
+  private jumpToConvBlock(target: HTMLElement): void {
+    scrollFlashBelowSticky(target, this.headEl.getBoundingClientRect().height);
     this.leaveConvBottom();
   }
 
@@ -2841,8 +2920,7 @@ export class Tab {
     const target = this.convEl.querySelector<HTMLElement>(`[data-turn-id="${CSS.escape(turnId)}"]`);
     if (target === null) return;
     if (this.viewMode !== "conv") this.setViewMode("conv");
-    scrollFlashBelowSticky(target, this.headEl.getBoundingClientRect().height);
-    this.leaveConvBottom();
+    this.jumpToConvBlock(target);
   }
 
   switchWorkViewScroll(prev: WorkViewMode, next: WorkViewMode): () => void {
@@ -2908,29 +2986,12 @@ export class Tab {
   scrollToPreviousUserBlock(): void {
     if (this.viewMode !== "conv") this.setViewMode("conv");
     const blocks = Array.from(this.convEl.querySelectorAll<HTMLElement>(".block.user"));
-    if (blocks.length === 0) return;
-    let index: number;
-    if (this.convCursorEl !== null && this.convCursorEl.isConnected) {
-      index = blocks.indexOf(this.convCursorEl) - 1;
-    } else {
-      const top = logsEl.getBoundingClientRect().top;
-      index = -1;
-      for (let i = blocks.length - 1; i >= 0; i--) {
-        if (blocks[i].getBoundingClientRect().top < top) {
-          index = i;
-          break;
-        }
-      }
-    }
-    if (index < 0) return;
-    const target = blocks[index];
-    this.convCursorEl = target;
-    scrollFlashBelowSticky(target, this.headEl.getBoundingClientRect().height);
-    this.leaveConvBottom();
+    const line = this.readingLine();
+    const target = blocks.reverse().find((block) => block.getClientRects().length > 0 && block.getBoundingClientRect().top < line);
+    if (target !== undefined) this.jumpToConvBlock(target);
   }
 
   scrollToLatest(): void {
-    this.convCursorEl = null;
     this.atBottom[this.viewMode] = true;
     this.scrollToBottom(this.viewMode, true);
   }
@@ -3089,7 +3150,6 @@ export class Tab {
     }
     if (target === "work") this.registerLogMember(div);
     (target === "work" ? this.workEl : this.convEl).appendChild(div);
-    if (target === "conv" && cls.startsWith("user")) this.convCursorEl = null;
     this.scrollToBottom(target);
     if (target === "conv" && this.tabId === activeTabId) refreshFind();
     return div;
@@ -3247,6 +3307,8 @@ export class Tab {
     this.atBottom.conv = false;
     delete this.bottomTop.conv;
     this.scrollPos.conv = logsEl.scrollTop;
+    this.preservedScroll = { mode: "conv", top: logsEl.scrollTop };
+    this.measureReadingRow();
   }
 
   private convViewAnchor(around?: Element): Element | null {
@@ -3430,10 +3492,6 @@ export class Tab {
     this.userScrollGesture = undefined;
     if (gesture.frame !== undefined) cancelAnimationFrame(gesture.frame);
     clearTimeout(gesture.timer);
-  }
-
-  resetReplayArtifacts(): void {
-    this.convCursorEl = null;
   }
 
   resetScrollPosition(): void {
@@ -3829,7 +3887,7 @@ export class Tab {
     this.flushDelta();
     if (this.assistantRuns.length === 0 && !this.turnLeadUuids.has(ev.turnId)) this.turnLeadUuids.set(ev.turnId, ev.uuid);
     labelPendingParts(this.assistantRuns, ev.uuid);
-    if (isHistoryEvent(ev)) this.noteRestoredRecord(this.frameOf(ev.turnId), ev.uuid);
+    if (isHistoryEvent(ev) && this.assistantRuns.some((run) => run.uuid === ev.uuid)) this.noteRestoredRecord(this.frameOf(ev.turnId), ev.uuid);
     this.recordAskDismissals(this.youStore.relabel());
     if (this.ticksWithoutRecord) this.carryTabChecksToMessages();
     this.syncTodoClosedAsks();
@@ -3879,7 +3937,6 @@ export class Tab {
       forgetCodeBlockStates(this.tabId, askSource);
     }
     const open = this.currentAssistantBlock === seg;
-    if (this.convCursorEl === seg) this.convCursorEl = null;
     if (!text.trim() && this.pastParagraphs.get(askSource ?? "")?.live !== true) {
       const turn = seg.parentElement;
       seg.remove();
@@ -4602,6 +4659,7 @@ export class Tab {
 
   handleEvent(ev: NormalizedEvent): void {
     if (isConvMessageEvent(ev)) this.endWelcome();
+    if (!this.replayDone && this.windowTopEl === undefined) this.windowTopEl = this.convEl.lastElementChild;
     this.eventOrder = [ev.generation, ev.seq];
     if (ev.generation > this.liveEventOrder.generation || ev.generation === this.liveEventOrder.generation && ev.seq > this.liveEventOrder.seq) {
       this.liveEventOrder = { generation: ev.generation, seq: ev.seq };
@@ -4762,9 +4820,14 @@ export class Tab {
     this.autoResumeBlock = null;
     this.finishTurnWork(ev.work);
     this.stripStartedAt = null;
-    if (ev.stopped !== true && ev.reason !== CONFIG_FILE_INVALID) this.addBlock("system", l10n.t("Conversation ended: {0}", ev.reason));
+    this.addConvStatusLine(ev);
     this.setTurnState("idle");
     this.updateStrip();
+  }
+
+  private addConvStatusLine(ev: ConvStatusEvent): void {
+    const line = convStatusLine(ev);
+    if (line !== undefined) this.addBlock(line.cls, line.text);
   }
 
   private placeAccountError(block: HTMLElement, ev: Extract<NormalizedEvent, { kind: "account_error" }>): void {
@@ -4817,16 +4880,14 @@ export class Tab {
     return true;
   }
 
-  private finishSuspendedReply(ev: Extract<NormalizedEvent, { kind: "turn_completed" | "turn_interrupted" | "turn_failed" }>): boolean {
+  private finishSuspendedReply(ev: TurnEndEvent): boolean {
     const finished = this.withSuspendedReply(ev.turnId, () => {
       if (this.replyFinished) return;
       this.replyFinished = true;
       if (this.liveRecordOpen && ev.kind === "turn_completed") this.endAssistantBlock(true);
       else this.endAssistantTurn();
-      if (ev.kind === "turn_completed") {
-        this.appendLiveReplyFooter(ev);
-        this.refreshLatestReplyFooter();
-      }
+      this.appendLiveReplyFooter(ev);
+      this.refreshLatestReplyFooter();
     });
     if (finished) {
       this.applyWork(ev.work);
@@ -4911,7 +4972,6 @@ export class Tab {
   private onTurnStarted(ev: Extract<NormalizedEvent, { kind: "turn_started" }>): void {
     this.noteWakeTurn(ev);
     if (isHistoryEvent(ev)) this.historyTurnIds.add(ev.turnId);
-    this.dropLiveEditTurnEnds();
     this.clearCancelledHandoffNotice();
     if (this.adoptedTurnIds.has(ev.turnId)) {
       this.applyWork(ev.work);
@@ -4928,13 +4988,14 @@ export class Tab {
     this.stripStartedAt = null;
     this.setTurnState("idle");
     this.appendLiveReplyFooter(ev);
+    if (isConvStatusEvent(ev)) this.addConvStatusLine(ev);
     if (ev.usage) {
       this.usage = ev.usage;
       if (activeTabId === this.tabId) refreshChrome();
     }
   }
 
-  private appendLiveReplyFooter(ev: Extract<NormalizedEvent, { kind: "turn_completed" }>): void {
+  private appendLiveReplyFooter(ev: TurnEndEvent): void {
     if (this.hiddenWakeTurn(ev.turnId) || this.turnCopyText(ev.turnId).trim().length === 0) return;
     const turnId = ev.turnId;
     const frame = this.frameOf(turnId);
@@ -5017,9 +5078,9 @@ export class Tab {
   private settleTurnTail(turnId: string): void {
     if (this.pastTurns !== null) return;
     const frame = this.frameOf(turnId);
-    if (frame !== undefined && !this.hiddenWakeTurn(turnId) && this.pastTextTurns.has(turnId) && turnId !== this.currentTurnId && !this.suspendedReplies.has(turnId) &&
-      this.turnFooter(frame) === null && frame.querySelector(":scope > .assistant-seg") !== null && !this.turnMayBeRunning(turnId, frame)) {
-      const footer = this.buildReplyFooter(this.pastTurnCompletedAt.get(turnId), () => this.turnCopyText(turnId), () => this.turnReplyId(turnId));
+    if (frame !== undefined && !this.hiddenWakeTurn(turnId) && this.pastTextTurns.has(turnId) && (turnId !== this.currentTurnId || this.endedTurns.has(turnId)) && !this.suspendedReplies.has(turnId) &&
+      this.turnFooter(frame) === null && this.convEl.querySelector(turnSegSelector(turnId)) !== null && !this.turnMayBeRunning(turnId, frame)) {
+      const footer = this.buildReplyFooter(this.pastTurnEndedAt.get(turnId), () => this.turnCopyText(turnId), () => this.turnReplyId(turnId));
       this.pastConvFooters.set(turnId, footer);
       frame.after(footer);
     }
@@ -5053,70 +5114,49 @@ export class Tab {
     return slot;
   }
 
-  private adoptEditSummarySlot(turnId: string, slot: HTMLElement): void {
-    this.editSummarySlots.set(turnId, slot);
-    this.editTurnEnds.delete(turnId);
-    this.renderEditSummarySlot(turnId, slot);
-  }
-
-  private insertEditSummarySlot(turnId: string, end: EditTurnEnd, slot: HTMLElement): boolean {
-    if (end.kind === "after") {
-      if (end.el.parentNode === null) return false;
-      end.el.after(slot);
-      return true;
-    }
-    const frame = this.frameOf(turnId);
-    const after = frame === undefined ? null : this.turnFooter(frame) ?? frame;
-    if (after === null) this.convEl.appendChild(slot);
-    else after.after(slot);
-    return true;
-  }
-
   private settleEditSummary(turnId: string): void {
-    const placed = this.editSummarySlots.get(turnId);
-    if (placed !== undefined) {
-      this.renderEditSummarySlot(turnId, placed);
-      return;
-    }
     const end = this.editTurnEnds.get(turnId);
-    if (end === undefined || !this.turnFileEdits.has(turnId)) return;
-    const slot = this.createEditSummarySlot(turnId);
-    if (this.insertEditSummarySlot(turnId, end, slot)) this.adoptEditSummarySlot(turnId, slot);
+    if (end !== undefined && this.placed(end) && this.turnFileEdits.has(turnId)) {
+      const created = this.createEditSummarySlot(turnId);
+      end.replaceWith(created);
+      this.editTurnEnds.delete(turnId);
+      this.editSummarySlots.set(turnId, created);
+    }
+    const slot = this.editSummarySlots.get(turnId);
+    if (slot !== undefined) this.renderEditSummarySlot(turnId, slot);
   }
 
-  private endEditTurn(turnId: string, end: EditTurnEnd): void {
-    if (!this.editSummarySlots.has(turnId)) {
-      setNewest(this.editTurnEnds, turnId, end, EDIT_TURN_ENDS_MAX);
+  private endEditTurn(turnId: string, place: (end: Comment) => void): void {
+    this.endedTurns.add(turnId);
+    if (!this.editSummarySlots.has(turnId) && !this.placed(this.editTurnEnds.get(turnId))) {
+      const end = document.createComment("edits");
+      place(end);
+      this.editTurnEnds.set(turnId, end);
     }
     this.settleEditSummary(turnId);
   }
 
-  private dropLiveEditTurnEnds(): void {
-    for (const [turnId, end] of this.editTurnEnds) if (end.kind === "live") this.editTurnEnds.delete(turnId);
-  }
-
-  private finishTurnEnd(ev: Extract<NormalizedEvent, { kind: "turn_completed" | "turn_interrupted" | "turn_failed" }>): void {
+  private finishTurnEnd(ev: TurnEndEvent): void {
     this.settleAskChecks(ev.turnId);
     this.showEditSummary(ev);
   }
 
-  private showEditSummary(ev: Extract<NormalizedEvent, { kind: "turn_completed" | "turn_interrupted" | "turn_failed" }>): void {
-    this.endedTurns.add(ev.turnId);
-    this.endEditTurn(ev.turnId, { kind: "live" });
+  private showEditSummary(ev: TurnEndEvent): void {
+    if (ev.timestamp > 0) this.pastTurnEndedAt.set(ev.turnId, ev.timestamp);
+    this.endEditTurn(ev.turnId, (end) => {
+      const frame = this.frameOf(ev.turnId);
+      if (frame === undefined) this.convEl.appendChild(end);
+      else (this.turnFooter(frame) ?? frame).after(end);
+    });
     if (this.editSummarySlots.get(ev.turnId)?.hidden === false) this.scrollToBottom("conv");
   }
 
-  private showPastEditSummary(ev: Extract<NormalizedEvent, { kind: "turn_completed" | "turn_interrupted" | "turn_failed" }>, turns: PastTurns): void {
-    this.endedTurns.add(ev.turnId);
-    const footer = this.pastConvFooters.get(ev.turnId);
-    if (footer !== undefined) {
-      this.endEditTurn(ev.turnId, { kind: "after", el: footer });
-      return;
-    }
-    if (this.editSummarySlots.has(ev.turnId) || turns.slots.has(ev.turnId)) return;
-    const slot = this.createEditSummarySlot(ev.turnId);
-    turns.frag.appendChild(slot);
-    turns.slots.set(ev.turnId, slot);
+  private showPastEditSummary(ev: TurnEndEvent, turns: PastTurns): void {
+    this.endEditTurn(ev.turnId, (end) => {
+      const footer = this.pastConvFooters.get(ev.turnId);
+      if (footer === undefined) turns.frag.appendChild(end);
+      else footer.after(end);
+    });
     turns.touched.add(ev.turnId);
   }
 
@@ -5133,7 +5173,8 @@ export class Tab {
     this.finishTurnWork(ev.work);
     this.clearRetryBlock();
     this.stripStartedAt = null;
-    this.addBlock("system warn", l10n.t("Turn interrupted"));
+    this.appendLiveReplyFooter(ev);
+    this.addConvStatusLine(ev);
     this.setTurnState("idle");
   }
 
@@ -5158,10 +5199,8 @@ export class Tab {
       cancel.addEventListener("click", () => vscode.postMessage({ type: "cancelAutoResume", tabId: this.tabId }));
       line.appendChild(cancel);
       this.autoResumeBlock = line;
-    } else if (ev.state === "fired") {
-      this.addBlock("system", l10n.t("Resumed automatically because the usage limit reset."));
-    } else if (ev.state === "exhausted") {
-      this.addBlock("system", l10n.t("Automatic resume stopped after three consecutive usage-limit retries."));
+    } else if (isConvRenderableEvent(ev)) {
+      this.onLocalCommandOutput(autoResumeOutput(ev));
     }
   }
 
@@ -5172,21 +5211,8 @@ export class Tab {
     this.finishTurnWork(ev.work);
     this.clearRetryBlock();
     this.stripStartedAt = null;
-    if (ev.errorKind === "usage_limit") {
-      const when =
-        typeof ev.resetsAt === "number"
-          ? new Date(ev.resetsAt).toLocaleString(uiLocale(), {
-              month: "numeric",
-              day: "numeric",
-              hour: "2-digit",
-              minute: "2-digit",
-            })
-          : null;
-      const head = ev.detail ? l10n.t("Limit reached: {0}", ev.detail) : l10n.t("Usage limit reached");
-      this.addBlock("error", when ? l10n.t("{0} (resets at {1})", head, when) : head);
-    } else if (ev.errorKind !== "account" && ev.errorKind !== CONFIG_FILE_INVALID) {
-      this.addBlock("error", l10n.t("Turn failed: {0}", ev.reason));
-    }
+    this.appendLiveReplyFooter(ev);
+    this.addConvStatusLine(ev);
     this.setTurnState("idle");
   }
 
@@ -5291,7 +5317,7 @@ export class Tab {
     this.persistAskResolutions(before.filter((record) => !after.has(askResolutionKey(record))));
   }
 
-  private onLocalCommandOutput(ev: Extract<NormalizedEvent, { kind: "local_command_output" }>): void {
+  private onLocalCommandOutput(ev: { readonly text: string; readonly uuid?: string }): void {
     if (ev.uuid && this.convMessageUuids.has(ev.uuid)) return;
     const block = this.addBlock("system", ev.text);
     if (ev.uuid) {
@@ -5319,11 +5345,12 @@ export class Tab {
       if (ev.uuid && this.convMessageUuids.has(ev.uuid)) return;
       const card = buildRestoredApprovalCard(ev.restoredApproval, this.tabId);
       this.registerConvMessageUuid(card, ev.uuid);
+      this.endAssistantTurnBeforeConvBlock();
       this.convEl.append(card);
       return;
     }
     if (ev.role === "assistant" && ev.model) {
-      this.lastObservedModel = this.observeModelSwitch(ev.model, this.lastObservedModel, (key) => this.addModelDivider(key));
+      this.observeReplayedModel(ev.model);
     }
     const block =
       ev.role === "user"
@@ -5820,8 +5847,67 @@ export class Tab {
     return key;
   }
 
-  private addModelDivider(model: string): HTMLElement {
-    const el = this.modelDivider(this.addBlock("system", ""), model);
+  private observeReplayedModel(model: string): void {
+    this.lastObservedModel = this.observeModelSwitch(model, this.lastObservedModel, (key) => this.addModelDivider(key, null));
+    this.markTopModel(null, null);
+  }
+
+  private modelSpot(key: string, turnId: string | null): ModelSpot {
+    return { key, turnId, at: document.createComment("model") };
+  }
+
+  private markTopModel(before: HTMLElement | null, turnId: string | null): void {
+    if (this.topModel !== null || this.lastObservedModel === null) return;
+    this.topModel = this.modelSpot(this.lastObservedModel, turnId);
+    if (before !== null) before.before(this.topModel.at);
+    else this.convEl.append(this.topModel.at);
+  }
+
+  private observePastModel(model: string | null | undefined, models: PastModels, frag: DocumentFragment, turnId: string | null = null, openFrame?: HTMLElement): void {
+    const place = (node: Node): void => { frag.insertBefore(node, openFrame ?? null); };
+    models.last = this.observeModelSwitch(model, models.last, (key) => {
+      place(this.modelDivider(pastBlock("block system"), key, turnId));
+      models.dividers++;
+    });
+    if (models.first === null && models.last !== null) {
+      models.first = this.modelSpot(models.last, turnId);
+      place(models.first.at);
+    }
+  }
+
+  private settleModelSeam(page: PastModels): void {
+    if (page.first === null) return;
+    const below = this.topModel;
+    this.topModel = page.first;
+    if (below === null) {
+      this.lastObservedModel ??= page.last;
+      return;
+    }
+    if (below.key === page.last || !this.convEl.contains(below.at)) return;
+    below.at.replaceWith(this.modelDivider(pastBlock("block system"), below.key, below.turnId));
+    page.dividers++;
+  }
+
+  private modelMarksBelow(frame: HTMLElement, turnId: string | null): { marks: ChildNode[]; next: HTMLElement | null } {
+    const marks: ChildNode[] = [];
+    let node: ChildNode | null = frame;
+    while (node !== null) {
+      while (node !== null && node.nextSibling === null) node = node.parentElement === this.convEl ? null : node.parentElement;
+      node = node?.nextSibling ?? null;
+      if (node === null) break;
+      const spot = node === this.topModel?.at && this.topModel.turnId === turnId;
+      if (spot || (node instanceof HTMLElement && turnId !== null && node.dataset.modelTurn === turnId)) marks.push(node);
+      else if (node instanceof HTMLElement && node !== this.windowTopEl && node.matches(".block")) return { marks, next: node };
+    }
+    return { marks, next: null };
+  }
+
+  private liftModelMarks(turnId: string, frame: HTMLElement): void {
+    for (const mark of this.modelMarksBelow(frame, turnId).marks) frame.before(mark);
+  }
+
+  private addModelDivider(model: string, turnId: string | null): HTMLElement {
+    const el = this.modelDivider(this.addBlock("system", ""), model, turnId);
     if (this.tabId === activeTabId) refreshFind();
     return el;
   }
@@ -5834,8 +5920,9 @@ export class Tab {
     return l10n.t("── {0} from here ──", this.modelDisplayName(model) ?? "");
   }
 
-  private modelDivider(el: HTMLElement, model: string): HTMLElement {
+  private modelDivider(el: HTMLElement, model: string, turnId: string | null): HTMLElement {
     el.dataset.modelDivider = model;
+    if (turnId !== null) el.dataset.modelTurn = turnId;
     return this.bindModelText(el, () => this.modelDividerText(model));
   }
 
@@ -5846,26 +5933,25 @@ export class Tab {
   }
 
   private onModelObserved(ev: Extract<NormalizedEvent, { kind: "model_observed" }>): void {
-    const key = this.modelKey(ev.model);
-    if (key === undefined) return;
-    if (this.lastObservedModel !== null && this.lastObservedModel !== key) {
-      const anchor =
-        this.currentAssistantTurn !== null &&
-        this.currentAssistantTurn.isConnected &&
-        ev.turnId !== null &&
-        this.currentAssistantTurn.dataset.turnId === ev.turnId
-          ? this.currentAssistantTurn
-          : null;
-      if (anchor) {
-        const row = document.createElement("div");
-        row.className = "block system";
-        anchor.before(this.modelDivider(row, key));
-        if (this.tabId === activeTabId) refreshFind();
-      } else {
-        this.addModelDivider(key);
+    this.flushDelta();
+    const anchor =
+      this.currentAssistantTurn !== null &&
+      this.currentAssistantTurn.isConnected &&
+      ev.turnId !== null &&
+      this.currentAssistantTurn.dataset.turnId === ev.turnId
+        ? this.currentAssistantTurn
+        : null;
+    this.lastObservedModel = this.observeModelSwitch(ev.model, this.lastObservedModel, (key) => {
+      if (anchor === null) {
+        this.addModelDivider(key, ev.turnId);
+        return;
       }
-    }
-    this.lastObservedModel = key;
+      const row = document.createElement("div");
+      row.className = "block system";
+      anchor.before(this.modelDivider(row, key, ev.turnId));
+      if (this.tabId === activeTabId) refreshFind();
+    });
+    this.markTopModel(anchor, ev.turnId);
   }
 
   private onCompactBoundary(ev: Extract<NormalizedEvent, { kind: "compact_boundary" }>): void {
@@ -5992,7 +6078,7 @@ export class Tab {
   }
 
   private onError(ev: Extract<NormalizedEvent, { kind: "error" }>): void {
-    this.addBlock("error", ev.message);
+    this.addConvStatusLine(ev);
     this.flagConvAttention();
     if (activeTabId === this.tabId) refreshChrome();
     if (this.pendingSend && !ev.message.includes("ANTHROPIC_API_KEY")) {
@@ -6227,17 +6313,19 @@ export class Tab {
   }
 
   *shownConversationRecords(): Generator<ShownConversationRecord> {
-    for (const el of Array.from(this.convEl.querySelectorAll<HTMLElement>("[data-msg-uuid], .block.user[data-user-uuid], .block.assistant-turn"))) {
-      const recorded = el.dataset.msgUuid;
-      const restored = recorded !== undefined;
-      if (restored) yield { uuid: recorded, restored };
-      if (el.classList.contains("assistant-turn")) {
-        for (const record of this.labelledRecords(":scope > .assistant-seg", el)) {
-          yield { uuid: record.uuid, restored, reply: { text: record.text, leadsSegment: record.leadsSegment } };
-        }
-      } else if (!restored && el.dataset.userUuid) {
-        yield { uuid: el.dataset.userUuid, restored };
+    for (const el of Array.from(this.convEl.querySelectorAll<HTMLElement>(SHOWN_RECORD_SELECTOR))) yield* this.recordsShownIn(el);
+  }
+
+  private *recordsShownIn(el: HTMLElement): Generator<ShownConversationRecord> {
+    const recorded = el.dataset.msgUuid;
+    const restored = recorded !== undefined;
+    if (restored) yield { uuid: recorded, restored };
+    if (el.classList.contains("assistant-turn")) {
+      for (const record of this.labelledRecords(":scope > .assistant-seg", el)) {
+        yield { uuid: record.uuid, restored, reply: { text: record.text, leadsSegment: record.leadsSegment } };
       }
+    } else if (!restored && el.dataset.userUuid) {
+      yield { uuid: el.dataset.userUuid, restored };
     }
   }
 
@@ -6270,12 +6358,13 @@ export class Tab {
     let continued = 0;
     let failed = 0;
     const failures: string[] = [];
-    const turns: PastTurns = { frag, items: new Map(), touched: new Set(), slots: new Map(), frames: new Map(), recordIds: new Map() };
+    const turns: PastTurns = { frag, models: { first: null, last: null, dividers: 0 }, runs: new Map(), touched: new Set(), rows: 0 };
     this.flushDelta();
     this.pastTurns = turns;
     try {
       for (const ev of events) {
-        if (ev.kind === "turn_completed" && ev.timestamp > 0) this.pastTurnCompletedAt.set(ev.turnId, ev.timestamp);
+        const ended = ev.kind === "turn_completed" || ev.kind === "turn_interrupted" || ev.kind === "turn_failed";
+        if (ended && ev.timestamp > 0) this.pastTurnEndedAt.set(ev.turnId, ev.timestamp);
         const key = `${ev.generation}:${ev.seq}`;
         if (this.renderedConvEventKeys.has(key)) {
           duplicates++;
@@ -6285,7 +6374,6 @@ export class Tab {
           this.noteFileEdit(ev);
           turns.touched.add(ev.turnId);
         } else if (ev.kind === "turn_started") this.noteTurnStart(ev);
-        else if (ev.kind === "turn_completed" || ev.kind === "turn_interrupted" || ev.kind === "turn_failed") this.showPastEditSummary(ev, turns);
         try {
           this.eventOrder = [ev.generation, ev.seq];
         const outcome = this.renderPastConvEvent(ev, frag, turns);
@@ -6298,20 +6386,34 @@ export class Tab {
           failed++;
           notePastFailure(failures, `${ev.kind}: ${String(error)}`);
         }
+        if (ended) {
+          const run = turns.runs.get(ev.turnId)?.at(-1);
+          if (run !== undefined) run.open = false;
+          this.showPastEditSummary(ev, turns);
+        }
       }
-      for (const [turnId, items] of turns.items) this.settlePastTurn(turnId, items, turns);
+      const shown = new Map([...turns.runs.keys()].map((turnId) => [turnId, this.shownFrames(turnId).find((frame) => !this.holdsOnlyEditSlot(frame))]));
+      this.prependConvHistory(frag);
+      for (const [turnId, runs] of turns.runs) {
+        const opened = this.settlePastRuns(turnId, runs, shown.get(turnId));
+        turns.rows += opened;
+        rendered += opened;
+        continued -= opened;
+      }
     } finally {
       this.pastTurns = null;
     }
-    this.prependConvHistory(frag);
+    this.settleModelSeam(turns.models);
+    for (const [turnId, runs] of turns.runs) {
+      for (const { frame } of runs) if (frame?.isConnected) this.liftModelMarks(turnId, frame);
+    }
     this.relabelFrames();
     for (const turnId of turns.touched) this.settleTurnTail(turnId);
-    for (const [turnId, slot] of turns.slots) this.adoptEditSummarySlot(turnId, slot);
     for (const [turnId, footer] of this.pastConvFooters) {
-      Tab.applyFooterTime(footer, this.pastTurnCompletedAt.get(turnId));
+      Tab.applyFooterTime(footer, this.pastTurnEndedAt.get(turnId));
     }
     this.refreshLatestReplyFooter();
-    const connection = this.noteConvPrepended(rendered);
+    const connection = this.noteConvPrepended(turns.rows + turns.models.dividers);
     scheduleImageLoads(this);
     return {
       total: events.length,
@@ -6331,37 +6433,81 @@ export class Tab {
     return { connected: this.convEl.querySelectorAll("[data-conv-past]").length, expectedConnected: this.convPrependedTotal };
   }
 
-  private firstFrameOf(turnId: string, turns: PastTurns): HTMLElement | undefined {
-    const cached = turns.frames.get(turnId);
-    if (cached !== undefined && this.placed(cached)) return cached;
-    const known = this.frameOf(turnId);
-    const frame = known === undefined || known.parentNode === turns.frag ? known
-      : this.convEl.querySelector<HTMLElement>(`.block.assistant-turn[data-turn-id="${CSS.escape(turnId)}"]`) ?? known;
-    if (frame !== undefined) turns.frames.set(turnId, frame);
-    return frame;
+  private addPastRow(turns: PastTurns, row: HTMLElement): void {
+    turns.frag.append(row);
+    turns.rows++;
   }
 
-  private pastTurnItem(turns: PastTurns, turnId: string, item: TurnItem): boolean {
-    const list = turns.items.get(turnId);
-    if (list === undefined) turns.items.set(turnId, [item]);
-    else list.push(item);
+  private continuingFrame(run: PastRun | undefined): HTMLElement | undefined {
+    if (run === undefined || run.frame === null) return undefined;
+    let below = run.frame.nextElementSibling;
+    while (below instanceof HTMLElement && below.hidden) below = below.nextElementSibling;
+    return run.open || below === null ? run.frame : undefined;
+  }
+
+  private pastTurnItem(turns: PastTurns, turnId: string, item: TurnItem): void {
+    const runs = turns.runs.get(turnId) ?? [];
+    turns.runs.set(turnId, runs);
     turns.touched.add(turnId);
-    if (item.kind === "uuid") return false;
-    let frame = this.firstFrameOf(turnId, turns);
-    if (frame === undefined) {
-      frame = this.createAssistantTurnBlock(turnId);
-      turns.frag.appendChild(frame);
-      turns.frames.set(turnId, frame);
+    let run = runs.at(-1);
+    const drawn = item.kind === "card" || (item.kind === "text" && item.text.length > 0);
+    if (run === undefined || (drawn && run.frame !== null && this.continuingFrame(run) === undefined)) {
+      run = { items: [], frame: null, open: false };
+      runs.push(run);
     }
-    if (item.kind !== "text" || item.text.length === 0 || frame.dataset.convPast === "1") return false;
-    frame.dataset.convPast = "1";
-    return true;
+    run.items.push(item);
+    if (item.kind === "uuid") run.open = false;
+    if (!drawn) return;
+    if (item.kind === "text" && item.recordUuid === undefined) run.open = true;
+    if (run.frame !== null) return;
+    run.frame = this.createAssistantTurnBlock(turnId);
+    turns.frag.appendChild(run.frame);
   }
 
-  private settlePastTurn(turnId: string, items: readonly TurnItem[], turns: PastTurns): void {
-    const frame = this.firstFrameOf(turnId, turns);
-    const head = frame?.querySelector<HTMLElement>(":scope > .assistant-seg") ?? undefined;
-    const join = prependTurnLayout(turnId, items, head !== undefined && this.turnFirstBreaks.get(turnId) === false, this.turnLeadUuids.get(turnId));
+  private noteRestoredRun(turns: PastTurns, ev: NormalizedEvent & { turnId: string }): void {
+    const run = turns.runs.get(ev.turnId)?.at(-1);
+    if (isHistoryEvent(ev) && run !== undefined) run.restored = true;
+  }
+
+  private settlePastRuns(turnId: string, runs: readonly PastRun[], shown: HTMLElement | undefined): number {
+    let opened = 0;
+    const frames = new Set<HTMLElement>();
+    for (const run of [...runs].reverse()) {
+      const joined = run === runs.at(-1) ? this.joinShownFrame(turnId, run, shown) : undefined;
+      const frame = joined ?? run.frame ?? undefined;
+      this.settlePastRun(turnId, run, frame, joined !== undefined);
+      if (frame === undefined) continue;
+      frames.add(frame);
+      if (frame.dataset.convPast === "1" || !run.items.some((item) => item.kind === "text" && item.text.length > 0)) continue;
+      frame.dataset.convPast = "1";
+      opened++;
+    }
+    const card = this.todoTurnCards.get(turnId);
+    if (card !== undefined) this.placeTodoCard(card, turnId);
+    for (const frame of frames) if (this.frameEmpty(frame)) this.dropFrame(frame);
+    return opened;
+  }
+
+  private joinShownFrame(turnId: string, run: PastRun, shown: HTMLElement | undefined): HTMLElement | undefined {
+    if (shown === undefined || run.frame === null) return shown;
+    const adjacent = this.modelMarksBelow(run.frame, turnId).next === shown;
+    const recordContinues = run.open && this.turnFirstBreaks.get(turnId) === false && !this.turnLeadUuids.has(turnId);
+    if (!adjacent && !recordContinues) return undefined;
+    if (adjacent) run.frame.remove();
+    else {
+      const footer = this.turnFooter(shown);
+      run.frame.replaceWith(shown);
+      if (footer !== null) shown.after(footer);
+    }
+    run.frame = null;
+    return shown;
+  }
+
+  private settlePastRun(turnId: string, run: PastRun, frame: HTMLElement | undefined, joined: boolean): void {
+    const { items } = run;
+    const head = joined ? frame?.querySelector<HTMLElement>(":scope > .assistant-seg") ?? undefined : undefined;
+    const leadUuid = this.turnLeadUuids.get(turnId);
+    const join = prependTurnLayout(turnId, items, head !== undefined && this.turnFirstBreaks.get(turnId) === false, leadUuid);
     if (join.leadUuid === undefined) this.turnLeadUuids.delete(turnId);
     else this.turnLeadUuids.set(turnId, join.leadUuid);
     const first = items.filter((item) => item.kind === "card" || (item.kind === "text" && item.text.length > 0))
@@ -6387,14 +6533,11 @@ export class Tab {
       this.mergeIntoHead(head, join.prefix.parts, join.prefix);
       this.pastTextTurns.add(turnId);
     }
-    const card = this.todoTurnCards.get(turnId);
-    if (card !== undefined) this.placeTodoCard(card, turnId);
-    const record = turns.recordIds.get(turnId);
-    if (record !== undefined) {
+    const recordId = run.restored ? firstDrawnRecord(items, leadUuid) : undefined;
+    if (recordId !== undefined) {
       delete frame.dataset.msgUuid;
-      this.noteRestoredRecord(frame, record);
+      this.noteRestoredRecord(frame, recordId);
     }
-    if (this.frameEmpty(frame)) this.dropFrame(frame);
   }
 
   private mergeIntoHead(seg: HTMLElement, parts: RecordTextPart[], opened?: Pick<TurnParagraph, "at" | "opener">): void {
@@ -6439,48 +6582,55 @@ export class Tab {
     if (ev.kind === "model_observed") this.noteModelMark(ev);
     if (ev.kind === "assistant_message_uuid") {
       this.pastTurnItem(turns, ev.turnId, { kind: "uuid", order: [ev.generation, ev.seq], uuid: ev.uuid });
-      if (isHistoryEvent(ev) && !turns.recordIds.has(ev.turnId)) turns.recordIds.set(ev.turnId, ev.uuid);
+      this.noteRestoredRun(turns, ev);
     }
     const wakeText = this.wakeLineOf(ev);
     if (wakeText !== undefined) {
       const div = pastBlock("block system");
       div.textContent = wakeText;
-      frag.append(div);
+      this.addPastRow(turns, div);
     }
     if (!isConvRenderableEvent(ev)) return "skipped";
     if (ev.kind === "permission_denied") {
       if (this.permissionDeniedTargetOf(ev) !== "conv") return "skipped";
       const div = pastBlock(`block ${permissionDeniedStyle(ev)}`);
       div.textContent = permissionDeniedText(ev);
-      frag.append(div);
+      this.addPastRow(turns, div);
       this.noteDenialRow(ev.toolUseId, div);
       return "created";
     }
-    if (ev.kind === "local_command_output") {
-      if (ev.uuid && this.convMessageUuids.has(ev.uuid)) return "duplicate";
+    if (isConvStatusEvent(ev)) {
+      const line = convStatusLine(ev);
+      if (line === undefined) return "skipped";
+      this.addPastRow(turns, pastLine(line));
+      return "created";
+    }
+    if (ev.kind === "local_command_output" || ev.kind === "auto_resume") {
+      const output = ev.kind === "auto_resume" ? autoResumeOutput(ev) : ev;
+      if (output.uuid && this.convMessageUuids.has(output.uuid)) return "duplicate";
       const div = pastBlock("block system");
-      div.textContent = ev.text;
-      this.registerConvMessageUuid(div, ev.uuid);
-      frag.append(div);
+      div.textContent = output.text;
+      this.registerConvMessageUuid(div, output.uuid);
+      this.addPastRow(turns, div);
       return "created";
     }
     if (ev.kind === "account_error") {
       const div = pastBlock("block error");
       this.placeAccountError(div, ev);
-      frag.append(div);
+      this.addPastRow(turns, div);
       return "created";
     }
     if (ev.kind === CONFIG_FILE_INVALID) {
       const div = pastBlock("block error");
       fillInvalidConfigBlock(div, ev, this.tabId);
-      frag.append(div);
+      this.addPastRow(turns, div);
       return "created";
     }
     if (ev.kind === "session_writes_lost") {
       for (const notice of writesLostNotices(ev)) {
         const div = pastBlock("block system");
         div.textContent = writesLostText(notice);
-        frag.append(div);
+        this.addPastRow(turns, div);
       }
       return "created";
     }
@@ -6491,7 +6641,7 @@ export class Tab {
       } else {
         this.bindModelText(div, () => this.fallbackRevertText(ev));
       }
-      frag.append(div);
+      this.addPastRow(turns, div);
       return "created";
     }
     if (ev.kind === "replayed_message") {
@@ -6500,7 +6650,7 @@ export class Tab {
       if (ev.restoredApproval) {
         const card = pastApprovalCard(ev.restoredApproval, this.tabId);
         this.registerConvMessageUuid(card, uuid);
-        frag.append(card);
+        this.addPastRow(turns, card);
         return "created";
       }
       const div = pastMessageBlock(ev.role);
@@ -6508,6 +6658,7 @@ export class Tab {
       if (ev.role === "assistant") this.renderReplayedReply(div, ev);
       else div.textContent = ev.text;
       this.placePastMessage(frag, div, ev, replayedMessageAt(ev));
+      turns.rows++;
       this.appendPastMessageFoot(frag, div, ev.role, replayedFootAt(ev), ev.text, () => ev.text, () => uuid || undefined);
       return "created";
     }
@@ -6516,31 +6667,25 @@ export class Tab {
       div.textContent = ev.text;
       this.prependTurnLabel(div, "user");
       this.fillUserMessageBlock(div, ev);
-      frag.appendChild(div);
+      this.addPastRow(turns, div);
       this.observeSessionTime(ev.sentAt);
       this.appendUserFoot(div, ev.sentAt ?? (ev.timestamp > 0 ? ev.timestamp : undefined), ev.text);
       return "created";
     }
     if (ev.kind === "assistant_text_delta") {
-      return this.pastTurnItem(turns, ev.turnId, { kind: "text", order: [ev.generation, ev.seq], at: ev.timestamp, text: ev.text, recordUuid: ev.recordUuid }) ? "created" : "continued";
+      this.pastTurnItem(turns, ev.turnId, { kind: "text", order: [ev.generation, ev.seq], at: ev.timestamp, text: ev.text, recordUuid: ev.recordUuid });
+      this.noteRestoredRun(turns, ev);
+      return "continued";
     }
     if (ev.kind === "model_observed") {
-      const key = this.modelKey(ev.model);
-      if (key === undefined) return "skipped";
-      let created = false;
-      if (this.lastPastModel !== null && this.lastPastModel !== key) {
-        const div = pastBlock("block system");
-        frag.appendChild(this.modelDivider(div, key));
-        created = true;
-      }
-      this.lastPastModel = key;
-      return created ? "created" : "skipped";
+      this.observePastModel(ev.model, turns.models, frag, ev.turnId, ev.turnId === null ? undefined : this.continuingFrame(turns.runs.get(ev.turnId)?.at(-1)));
+      return "skipped";
     }
     if (ev.kind === "compact_boundary") {
       const div = pastBlock("block system");
       div.dataset.compactBoundary = ev.trigger;
       div.textContent = compactBoundaryText(ev);
-      frag.appendChild(div);
+      this.addPastRow(turns, div);
       return "created";
     }
     return "skipped";
@@ -6558,16 +6703,17 @@ export class Tab {
       clipped?: true;
       asksPastCut?: true;
       remote?: true;
+      interrupted?: true;
     }>
   ): ConvPrependResult {
     return this.withAskResolutionBatch(() => {
+    this.identifyShownInterruptLine(items);
     const frag = document.createDocumentFragment();
     let rendered = 0;
     let duplicates = 0;
     let failed = 0;
     const failures: string[] = [];
-    let pastModel: string | null = null;
-    let dividersCreated = 0;
+    const models: PastModels = { first: null, last: null, dividers: 0 };
     const shown = new Map<string, ShownConversationRecord>();
     for (const record of this.shownConversationRecords()) {
       if (!shown.has(record.uuid) || record.reply !== undefined) shown.set(record.uuid, record);
@@ -6591,13 +6737,14 @@ export class Tab {
           rendered++;
           continue;
         }
-        if (m.role === "assistant" && m.model) {
-          pastModel = this.observeModelSwitch(m.model, pastModel, (key) => {
-            const div = pastBlock("block system");
-            frag.appendChild(this.modelDivider(div, key));
-            dividersCreated++;
-          });
+        if (m.interrupted) {
+          const div = pastLine(interruptLine());
+          this.registerConvMessageUuid(div, m.uuid);
+          this.placePastMessage(frag, div, m, m.timestamp);
+          rendered++;
+          continue;
         }
+        if (m.role === "assistant") this.observePastModel(m.model, models, frag);
         const div = pastMessageBlock(m.role);
         div.dataset.msgUuid = m.uuid;
         if (m.role === "assistant") this.recordReplyIds.add(m.uuid);
@@ -6619,8 +6766,9 @@ export class Tab {
       rendered++;
     }
     this.prependConvHistory(frag);
+    this.settleModelSeam(models);
     this.refreshLatestReplyFooter();
-    const connection = this.noteConvPrepended(rendered + dividersCreated);
+    const connection = this.noteConvPrepended(rendered + models.dividers);
     scheduleImageLoads(this);
     return {
       total: items.length,
@@ -6631,6 +6779,26 @@ export class Tab {
       ...connection,
     };
     });
+  }
+
+  private unmatchedInterruptLine: HTMLElement | undefined;
+
+  private identifyShownInterruptLine(items: ReadonlyArray<{ uuid: string; role: string; interrupted?: true }>): void {
+    const line = this.interruptLineAboveRecords() ?? this.unmatchedInterruptLine;
+    this.unmatchedInterruptLine = undefined;
+    if (line === undefined) return;
+    const shown = new Set(Array.from(this.shownConversationRecords(), (record) => record.uuid));
+    const last = items.filter((m) => (m.role !== "system" || m.interrupted) && !shown.has(m.uuid)).at(-1);
+    if (last === undefined) this.unmatchedInterruptLine = line;
+    else if (last.interrupted) this.registerConvMessageUuid(line, last.uuid);
+  }
+
+  private interruptLineAboveRecords(): HTMLElement | undefined {
+    for (const el of Array.from(this.convEl.querySelectorAll<HTMLElement>(`.${INTERRUPT_LINE_CLASS}, ${SHOWN_RECORD_SELECTOR}`))) {
+      if (this.recordsShownIn(el).next().done !== true) return undefined;
+      if (el.classList.contains(INTERRUPT_LINE_CLASS)) return el;
+    }
+    return undefined;
   }
 
   private placePastMessage(
@@ -6844,7 +7012,6 @@ export class Tab {
     this.pastRender = ctx;
     this.pastChunkSerial++;
     this.pastChunkTurnSeen = false;
-    this.lastPastModel = null;
     try {
       for (const ev of events) {
         const key = `${ev.generation}:${ev.seq}`;
@@ -7047,7 +7214,7 @@ export class Tab {
         appendImageSlots(this.addBlock("user replayed", msg.text), this.tabId, msg.imageRefs);
       } else {
         if (msg.model) {
-          this.lastObservedModel = this.observeModelSwitch(msg.model, this.lastObservedModel, (key) => this.addModelDivider(key));
+          this.observeReplayedModel(msg.model);
         }
         this.addBlock("assistant replayed", msg.text, true, "conv", msg.model ?? null);
       }

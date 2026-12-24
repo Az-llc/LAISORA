@@ -17,6 +17,7 @@ import { setImprovementMenuShown, setSessionMenuExtras, type SessionMenuExtra } 
 import type { Tab } from "./tab";
 import { REMOTE_CONTROL_CARD_HIDDEN_CLASS } from "./remote-control-view";
 import { MARKS } from "./marks";
+import { shownModelRow } from "./shown-model";
 import { listenerSet } from "../listener-set";
 import { element, labelledElement, menuTrigger } from "./element";
 import { clampToViewport } from "./clamp";
@@ -429,10 +430,7 @@ function stepEffort(dir: 1 | -1): void {
 let authPickerMode: "all" | "effort" = "all";
 
 function isSelectedRow(t: Tab | null, model: ModelInfo): boolean {
-  const override = t?.modelOverride;
-  if (override === undefined) return (t?.auth?.model ?? t?.configModel) === model.id;
-  if (override === null) return model.id === "default";
-  return override === model.id;
+  return t !== null && shownModelRow(t)?.id === model.id;
 }
 
 function menuItem(menuKey: string, extraClass?: string): HTMLDivElement {

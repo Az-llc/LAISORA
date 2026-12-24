@@ -1,9 +1,8 @@
 import * as l10n from "@vscode/l10n";
-import { CLOSE_GLYPH } from "./close-button";
 import { isComposingKey } from "./composing";
-import { element, buttonElement, liveStatus, setTitleAndAriaLabel, textInput } from "./element";
+import { element, buttonElement, liveStatus, textInput } from "./element";
 import { handleSegmentedArrow, setRovingState } from "./segmented-keys";
-import { capNameInput, settingsButton } from "./settings-rows";
+import { capNameInput, chipButton, chipRemoveButton, focusAfterRemove, focusIfUnheld, settingsButton, type ChipFocus } from "./settings-rows";
 import { normalizeDisplayName } from "../display-name";
 import type { WorkStageSettings } from "../protocol";
 import { WORK_STAGE_CAST_RESTS, type WorkStageCast, type WorkStageCastRest, type WorkStageCastSetting, type WorkStageChoice } from "../work-stage-cast";
@@ -20,8 +19,6 @@ export interface WorkStageCastSettings {
   sameSettingRows(anchor: HTMLElement): HTMLElement[];
 }
 
-type FocusWanted = { id: string; control: "earlier" | "remove" } | "choice" | null;
-
 export function characterLabel(cast: WorkStageCast, character: WorkStageChoice): string {
   const name = cast.names[character.id];
   return name === undefined || name === character.name ? character.name : l10n.t("{0} ({1})", name, character.name);
@@ -32,11 +29,6 @@ export function movedEarlier(list: readonly string[], index: number): string[] {
   const next = [...list];
   [next[index - 1], next[index]] = [next[index], next[index - 1]];
   return next;
-}
-
-export function focusAfterRemove(list: readonly string[], index: number): FocusWanted {
-  const next = list[index + 1] ?? list[index - 1];
-  return next === undefined ? "choice" : { id: next, control: "remove" };
 }
 
 export function namesWith(names: Readonly<Record<string, string>>, character: WorkStageChoice, typed: string): Record<string, string> {
@@ -56,7 +48,7 @@ export function createWorkStageCastSettings(category: HTMLElement, card: HTMLEle
   let builtFor = "";
   let drawnFor = "";
   let shownFor: boolean | undefined;
-  let focusWanted: FocusWanted = null;
+  let focusWanted: ChipFocus = null;
   let restoreFocus: HTMLElement | undefined;
 
   const selectRow = (setting: "room" | "conductor", label: string, description: string): [HTMLSelectElement, HTMLElement] => {
@@ -88,7 +80,7 @@ export function createWorkStageCastSettings(category: HTMLElement, card: HTMLEle
   const favouritesText = row(card, l10n.t("Favourite workers"),
     l10n.t("New workers get these characters first, in this order, then the other characters. The conductor's character never becomes a worker, even when it is listed here."),
     favouriteControl, () => favouriteChoice);
-  const writeFavourites = (next: string[], focus: FocusWanted): void => {
+  const writeFavourites = (next: string[], focus: ChipFocus): void => {
     if (state === undefined || pending !== null) return;
     focusWanted = focus;
     pending = write("favourites", next);
@@ -213,7 +205,7 @@ export function createWorkStageCastSettings(category: HTMLElement, card: HTMLEle
         chip.appendChild(earlier);
         if (focusWanted !== null && focusWanted !== "choice" && focusWanted.id === id && focusWanted.control === "earlier") focusTarget = earlier;
       }
-      const remove = chipButton(CLOSE_GLYPH, l10n.t("Remove {0}", label), busy);
+      const remove = chipRemoveButton(label, busy);
       remove.addEventListener("click", () => writeFavourites(favourites.filter((item) => item !== id), focusAfterRemove(favourites, index)));
       chip.appendChild(remove);
       if (focusWanted !== null && focusWanted !== "choice" && focusWanted.id === id && focusWanted.control === "remove") focusTarget = remove;
@@ -242,8 +234,7 @@ export function createWorkStageCastSettings(category: HTMLElement, card: HTMLEle
     const target = focusWanted !== null ? focusTarget ?? favouriteChoice : restoreFocus;
     focusWanted = null;
     restoreFocus = undefined;
-    const focusFree = document.activeElement === null || document.activeElement === document.body;
-    if (target && focusFree && !(target as HTMLButtonElement).disabled && !target.closest("[hidden]")) target.focus();
+    focusIfUnheld(target);
   }
 
   function drawNames(replied: HTMLInputElement | null): void {
@@ -293,10 +284,4 @@ export function createWorkStageCastSettings(category: HTMLElement, card: HTMLEle
       return rows.includes(anchor) ? rows.filter((text) => text !== anchor) : [];
     },
   };
-}
-
-function chipButton(glyph: string, label: string, disabled: boolean): HTMLButtonElement {
-  const button = setTitleAndAriaLabel(buttonElement("settings-segment", glyph), label);
-  button.disabled = disabled;
-  return button;
 }

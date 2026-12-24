@@ -70,6 +70,31 @@ export function markDropSide(target: Element, after?: boolean): void {
   target.classList.toggle("drop-after", after === true);
 }
 
+export function dragOverMark(target: HTMLElement): (over: boolean) => void {
+  const mark = (over: boolean): void => void target.classList.toggle("drag-over", over);
+  target.addEventListener("dragleave", (e) => {
+    if (!(e.relatedTarget instanceof Node && target.contains(e.relatedTarget))) mark(false);
+  });
+  target.addEventListener("drop", () => mark(false));
+  return mark;
+}
+
+export function closeOnBackdropClick(host: HTMLElement, panel: HTMLElement, close: () => void): void {
+  const onBackdrop = (e: MouseEvent): boolean => {
+    const box = panel.getBoundingClientRect();
+    return e.target === host && (e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom);
+  };
+  let pressedInside = false;
+  host.addEventListener("pointerdown", (e) => {
+    pressedInside = !onBackdrop(e);
+  });
+  host.addEventListener("click", (e) => {
+    const dragged = pressedInside;
+    pressedInside = false;
+    if (!dragged && onBackdrop(e)) close();
+  });
+}
+
 export const SVG_NS = "http://www.w3.org/2000/svg";
 
 export function svgElement<K extends keyof SVGElementTagNameMap>(name: K): SVGElementTagNameMap[K] {

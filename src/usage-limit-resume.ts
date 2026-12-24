@@ -26,7 +26,7 @@ interface ResumeRuntime {
   connected(): boolean;
   live(): boolean;
   held?(): boolean;
-  send(compose: () => string | undefined): Promise<boolean>;
+  send(compose: (uuid?: string) => string | undefined): Promise<boolean>;
   notify(event: ResumeNotice): void;
 }
 
@@ -170,7 +170,7 @@ export class UsageLimitResume {
         return;
       }
       if (this.runtime.now() < at) { this.arm(); return; }
-      void this.runtime.send(() => {
+      void this.runtime.send((uuid) => {
         if (this.pendingAt !== at) return undefined;
         const text = usageLimitResumeText(this.pendingMain, [...this.stoppedDelegates]);
         this.pendingAt = undefined;
@@ -178,7 +178,7 @@ export class UsageLimitResume {
         this.stoppedDelegates.clear();
         this.attempts += 1;
         this.automaticTurn = true;
-        this.runtime.notify({ kind: "auto_resume", state: "fired" });
+        this.runtime.notify({ kind: "auto_resume", state: "fired", ...(uuid === undefined ? {} : { uuid }) });
         return text;
       }).then((handedOff) => {
         if (!handedOff && this.pendingAt === at) this.cancel();

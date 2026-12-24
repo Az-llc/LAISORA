@@ -88,17 +88,15 @@ function affectsReplyFormat(e: vscode.ConfigurationChangeEvent): boolean {
   return Object.entries(REPLY_FORMAT_SETTING_KEYS).some(([setting, key]) => setting !== "shape" && affectsProductConfiguration(e, key)) || e.affectsConfiguration(VSCODE_CHAT_FONT_SIZE_SETTING);
 }
 
-const restoringStores = new WeakSet<SessionStore>();
-
 function ensureInitialTabs(st: SessionStore): void {
-  if (st.sessions.size > 0 || restoringStores.has(st)) return;
+  if (st.sessions.size > 0 || st.restoringTabs) return;
   const entries = restoreTabsOnStartupEnabled() ? readPersistedOpenTabs() : [];
   if (entries.length === 0) {
     st.createSession().welcome = openWelcome();
     return;
   }
-  restoringStores.add(st);
-  void restorePersistedTabs(st, entries).finally(() => restoringStores.delete(st));
+  st.beginTabRestore();
+  void restorePersistedTabs(st, entries).finally(() => st.finishTabRestore());
 }
 
 export function restoreTabLimitReached(openTabs: number, reservedTabs: number, limit: number): boolean {
@@ -110,7 +108,7 @@ async function restorePersistedTabs(st: SessionStore, entries: PersistedOpenTab[
   const restoreT0 = Date.now();
   const restoreCpu0 = hostCpuMs();
   const notices: string[] = [];
-  const started: Array<{ label: string; sessionId: string; outcome: ReturnType<typeof resumePersistedTab> }> = [];
+  const ready: Array<{ label: string; entry: PersistedOpenTab; filePath: string }> = [];
   let skippedByLimit = 0;
   const forkStateOf = await handoffRegistries();
   let reservedTabs = 0;
@@ -135,18 +133,21 @@ async function restorePersistedTabs(st: SessionStore, entries: PersistedOpenTab[
       continue;
     }
     if (forkStateOf(entry.sessionId) === undefined) reservedTabs++;
-    started.push({
-      label,
-      sessionId: entry.sessionId,
-      outcome: resumePersistedTab(st, {
-        sessionId: entry.sessionId,
-        filePath: lookup.path,
-        activate: started.length === 0,
-        knownCwd: entry.cwd,
-        restoreEntry: entry,
-      }),
-    });
+    ready.push({ label, entry, filePath: lookup.path });
   }
+  const openable = ready.filter(({ entry }) => forkStateOf(entry.sessionId) === undefined);
+  const front = openable.find(({ entry }) => entry.lastShown === true) ?? openable[0];
+  const started = ready.map((item) => ({
+    label: item.label,
+    sessionId: item.entry.sessionId,
+    outcome: resumePersistedTab(st, {
+      sessionId: item.entry.sessionId,
+      filePath: item.filePath,
+      activate: item === front,
+      knownCwd: item.entry.cwd,
+      restoreEntry: item.entry,
+    }),
+  }));
   const firstTab = (): Session | undefined => st.sessions.values().next().value;
   let flushed = false;
   void settleHeldForkTabsAfterSweep((message) => {

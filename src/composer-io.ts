@@ -46,6 +46,7 @@ import type { SessionStore } from "./store-surfaces";
 import { appendRecordPart, joinRecordTexts, withoutRetracted, type RecordTextPart } from "./commit-boundary";
 import { accountErrorText, type AccountAuthSource } from "./account-error";
 import { fileRowMatchesQuery } from "./file-query";
+import { droppedItemsSkippedText } from "./dropped-files";
 import { composerFileReference, insideCwdReference } from "./composer-file-reference";
 import { HOST_FILE_LINK_PLATFORM } from "./host-platform";
 
@@ -270,9 +271,13 @@ async function pickComposerFiles(st: SessionStore, tabId: string, cwd: string | 
     canSelectMany: true,
     defaultUri: cwd ? vscode.Uri.file(cwd) : undefined,
   });
+  return addComposerFiles(st, tabId, uris ?? []);
+}
+
+async function addComposerFiles(st: SessionStore, tabId: string, uris: readonly vscode.Uri[]): Promise<string[]> {
   const paths: string[] = [];
   const rejections = new Set<ImageAttachRejection>();
-  for (const uri of uris ?? []) {
+  for (const uri of new Map(uris.map((each) => [each.fsPath, each])).values()) {
     const mediaType = PICK_IMAGE_MEDIA_TYPES[extname(uri.fsPath).toLowerCase()];
     if (mediaType !== undefined) {
       try {
@@ -283,8 +288,11 @@ async function pickComposerFiles(st: SessionStore, tabId: string, cwd: string | 
         rejections.add(reason);
       } catch {}
     }
-    if (paths.length >= PICKED_FILE_MAX_COUNT) continue;
     paths.push(uri.fsPath);
+  }
+  if (paths.length > PICKED_FILE_MAX_COUNT) {
+    paths.length = PICKED_FILE_MAX_COUNT;
+    st.post({ type: "tabNotice", tabId, text: l10n.t("Only {0} files can be added at a time; the rest were not added.", PICKED_FILE_MAX_COUNT) });
   }
   for (const reason of rejections) noticeImageRejection(st, tabId, reason);
   return paths;
@@ -535,7 +543,7 @@ async function openResolvedFile(
       if (mode === "reveal-folder") await vscode.commands.executeCommand("revealFileInOS", uri);
       else if (!await vscode.env.openExternal(uri)) throw new Error("openExternal returned false");
     } catch (error) {
-      output.appendLine(`[file-link] R-CNV-20: ${String(error)}`);
+      output.appendLine(`[file-link] R-CNV-0020: ${String(error)}`);
       void vscode.window.showWarningMessage(fileLinkRefusedText());
     }
     return;
@@ -585,7 +593,7 @@ export async function handleComposerMessage(
   st: SessionStore,
   msg: Extract<
     WebviewToHost,
-    | { type: "queryFiles" | "pickFiles" | "openFile" | "copyFilePath" | "exportTab" | "artifact/preview" | "openThemePicker" }
+    | { type: "queryFiles" | "pickFiles" | "dropFiles" | "openFile" | "copyFilePath" | "exportTab" | "artifact/preview" | "openThemePicker" }
     | { type: "attachImage" | "removeAttachment" }
   >,
   target: Session | undefined,
@@ -609,7 +617,20 @@ export async function handleComposerMessage(
     }
     case "pickFiles": {
       const paths = await pickComposerFiles(st, msg.tabId, target!.cwd);
-      void st.postTo(sender, { type: "pickedFiles", reqId: msg.reqId, paths });
+      void st.postTo(sender, { type: "pickedFiles", tabId: msg.tabId, paths });
+      break;
+    }
+    case "dropFiles": {
+      const uris = msg.uris.flatMap((uri) => {
+        try {
+          return [vscode.Uri.parse(uri, true)];
+        } catch {
+          return [];
+        }
+      });
+      if (uris.length < msg.uris.length) st.post({ type: "tabNotice", tabId: msg.tabId, text: droppedItemsSkippedText() });
+      const paths = await addComposerFiles(st, msg.tabId, uris);
+      void st.postTo(sender, { type: "pickedFiles", tabId: msg.tabId, paths });
       break;
     }
     case "openFile": {

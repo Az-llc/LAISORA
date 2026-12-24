@@ -158,7 +158,7 @@ export const PLAN_INSTRUCTION = [
   "Put an action that waits for the user's approval (such as merging or publishing) in its own step, separate from work you can finish yourself, and do not mark it in_progress until the user answers.",
   `While TaskCreate steps exist, start the description of every Agent call and external run with the number of the step it serves exactly as the PLAN panel shows it (the task id, zero-padded to at least two digits) followed by a space, ${PLAN_NUMBERED_DESCRIPTION_EXAMPLE}. A delegation without a valid step number, or for a step that is not in progress, is rejected before it runs: before the delegation, ${PLAN_IN_PROGRESS_FIRST}.`,
   `When you resume a finished agent with SendMessage, ${PLAN_RESUME_NUMBER}. That step must be a step of the current PLAN in progress, as for a delegation. ${PLAN_RESUMED_AGENT_PLACE}: resuming without a number an agent placed on a completed step is rejected before it runs unless you first ${PLAN_IN_PROGRESS_FIRST}.`,
-  "When you need the user's decision or a real-machine check, do not bury it in prose. Write a ```laisora-ask block (format below) at the point you ask; the fence name is laisora-ask for both kinds. Where the reply text asks for that decision or check, name only the card's title; the card takes the place of any options section, and its options, steps and why are not repeated elsewhere in the reply.",
+  "When you need the user's decision or a real-machine check, do not bury it in prose. Write a ```laisora-ask block (format below) at the point you ask; the fence name is laisora-ask for both kinds. A decision always has both a short comparison table and the card: the table comes first, in the reply's options section when the reply has one, and the card directly after it. The table's columns are the options under the card's labels, its rows are criteria, and each cell is a few words; it never stands in for the card. The full effect, pros and cons go only in the card. A comparison that asks for no decision is a table without a card. Where the reply text asks for that decision or check, name only the card's title, and do not repeat the card's why or steps elsewhere in the reply.",
   "Before asking, check earlier decisions (ledger, contracts, earlier answers here) instead of re-asking, and investigate first if the current state is unknown.",
   "When the user's answer to a decision asks a question or requests an explanation instead of choosing, answer it and present the decision again in the same form.",
   "In every decision (laisora-ask or AskUserQuestion): why = what you observed (facts, numbers, sources) + the exact question + why the user, not you, must decide; never restate the title. effect = the concrete change to the user's screen, operation or work; never restate the label. pros/cons = compared with the other options, including effects on other features and operations. Give technical reasons, not history; explain terms the user may not share. For LAISORA's own behaviour, state the current behaviour and its technical reason from contracts or facts, or 理由の記録なし.",
@@ -429,7 +429,7 @@ export class ClaudeConversation {
     if (this.opts.orchestrationRunsDirectory) {
       try { await appendRunRecord(this.opts.orchestrationRunsDirectory, record); }
       catch (error) {
-        const reason = [record.reason, runFailureReason("R-ORC-14: could not append orchestration run record", error)].filter(Boolean).join("; ");
+        const reason = [record.reason, runFailureReason("R-ORC-0014: could not append orchestration run record", error)].filter(Boolean).join("; ");
         record = record.kind === "external" ? Object.freeze({ ...record, outcome: "failed", reason }) : Object.freeze({ ...record, reason });
         this.runs[index] = record;
       }
@@ -1217,11 +1217,12 @@ ${ctxJson}`
     return [...this.pendingApprovals.values()].flatMap(p => p.toolUseId === undefined ? [] : [p.toolUseId]);
   }
 
-  sendAutomatic(input: LaisoraInput, compose: () => string | undefined): Promise<boolean> {
+  sendAutomatic(input: LaisoraInput, compose: (uuid: string) => string | undefined): Promise<boolean> {
     return this.inSendOrder(() => {
       if (this.normalizer.turnState === "interrupting") return false;
-      const text = compose();
-      return text !== undefined && this.send(text, undefined, Date.now(), input);
+      const uuid = randomUUID();
+      const text = compose(uuid);
+      return text !== undefined && this.send(text, undefined, Date.now(), input, uuid);
     });
   }
 
@@ -1276,9 +1277,7 @@ ${ctxJson}`
     this.interruptTimer = setTimeout(() => {
       if (this.normalizer.turnState === "interrupting" && this.normalizer.currentTurnId === turnId) {
         this.opts.log(`interrupt timeout (${timeoutMs}ms) → abort (force-kill fallback)`);
-        this.killForStop();
-        this.endTurn("turn_interrupted");
-        this.closed = true;
+        this.killInterruptedTurn(turnId);
       }
     }, timeoutMs);
     if (this.opts.testInterruptHang) {
@@ -1295,20 +1294,18 @@ ${ctxJson}`
           `interrupt: queued input may survive (${CAP_INTERRUPT_CANCEL_QUEUED}=${honorsCancelQueued}, still_queued=${survivors}) → abort (force-kill)`
         );
         this.retractCancelledInputs(receipt?.still_queued ?? []);
-        this.killForStop();
-        if (this.normalizer.turnState === "interrupting" && this.normalizer.currentTurnId === turnId) {
-          this.endTurn("turn_interrupted");
-        }
-        this.closed = true;
+        this.killInterruptedTurn(turnId);
       }
     } catch (e) {
       this.opts.log(`interrupt() error: ${String(e)} → abort fallback`);
-      this.killForStop();
-      if (this.normalizer.turnState === "interrupting" && this.normalizer.currentTurnId === turnId) {
-        this.endTurn("turn_interrupted");
-        this.closed = true;
-      }
+      this.killInterruptedTurn(turnId);
     }
+  }
+
+  private killInterruptedTurn(turnId: string | null): void {
+    this.killForStop();
+    if (this.normalizer.turnState === "interrupting" && this.normalizer.currentTurnId === turnId) this.endTurn("turn_interrupted");
+    this.closed = true;
   }
 
   private retractCancelledInputs(uuids: readonly string[]): void {

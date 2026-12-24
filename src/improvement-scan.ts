@@ -6,13 +6,14 @@ import path from "node:path";
 import readline from "node:readline";
 import { claudeSettingsFiles } from "./claude-env";
 import {
-  IMPROVEMENT_CANDIDATE_RETRY_WINDOW as CANDIDATE_RETRY_WINDOW, IMPROVEMENT_CAUSE_DEFINITION, IMPROVEMENT_INDEX_LOCATIONS as INDEX_LOCATIONS, IMPROVEMENT_INDEX_SECTIONS as INDEX_SECTIONS, IMPROVEMENT_MIN_CONVERSATIONS, IMPROVEMENT_OWNER_TAIL_MIN_CONVERSATIONS, IMPROVEMENT_RETRY_WINDOW as RETRY_WINDOW, IMPROVEMENT_TOOL_FILE,
+  IMPROVEMENT_CANDIDATE_RETRY_WINDOW as CANDIDATE_RETRY_WINDOW, IMPROVEMENT_CAUSE_DEFINITION, IMPROVEMENT_INDEX_LOCATIONS as INDEX_LOCATIONS, IMPROVEMENT_INDEX_SECTIONS as INDEX_SECTIONS, IMPROVEMENT_MIN_CONVERSATIONS, IMPROVEMENT_OWNER_TAIL_MIN_CONVERSATIONS, IMPROVEMENT_RETRY_WINDOW as RETRY_WINDOW, IMPROVEMENT_TOOL_FILE, IMPROVEMENT_UNSETTLED_VERDICTS,
   VERDICT_KINDS, isImprovementFirstMessage, lastVerdictsBlock, startsWithImprovementFirstMessage, parseVerdicts, type ImprovementVerdict,
 } from "./improvement-brief";
 import { parseLaisoraInput } from "./laisora-input";
 import { EXIT_CODE_RE, HOOK_DENIAL_EVENT, classifyToolFailure, toolResultText, type ToolFailureKind, type ToolFailureRecord } from "./tool-result-signals";
-import { ASSIGNMENT_RE, FIND_EXEC_ACTIONS, isShellTool, SHELL_CONDITION_WORD_LIST, toolDialect } from "./shell-tools";
+import { ASSIGNMENT_RE, FIND_EXEC_ACTIONS, isPythonProgram, isShellTool, isTransparentWrapper, PYTHON_PROGRAM_SOURCE, segmentProgram, SHELL_CONDITION_WORD_LIST, toolDialect } from "./shell-tools";
 import { escapeRegExp } from "./regexp-escape";
+import { clipText } from "./text-clip";
 import { FILE_TARGET_TOOL_SET, isFileChangingTool } from "./file-writing-tools";
 import { agentIdOfTranscriptName, forkCopiedLineCount, forkLaunchOf, readSubagentMetaSync, subagentMetaPathOf, SUBAGENTS_DIR_NAME, withoutForkLaunchAnswer, type ForkLaunch } from "./subagent-files";
 import { ASK_UNANSWERED_KINDS, askUnansweredQuestions, type AskUnansweredKind } from "./ask-unanswered";
@@ -283,7 +284,7 @@ function splitUncached(cmd: string, tool: string): CommandSegment[] {
   return out;
 }
 
-const KEYWORD_PREFIX_RE = new RegExp(`^(?:(?:${SHELL_CONDITION_WORD_LIST.map(escapeRegExp).join("|")}|time|exec|nohup|function\\s+[\\w-]+(?:\\s*\\(\\))?)\\s+|timeout\\s+(?:-\\S+\\s+)*\\S+\\s+|[A-Za-z_][\\w-]*\\s*\\(\\)\\s*|[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\\$\\([^)]*\\)|(?!\\$\\()[^\\s"']*)\\s+|&\\s*|[({]\\s*)+`);
+const KEYWORD_PREFIX_RE = new RegExp(`^(?:(?:${SHELL_CONDITION_WORD_LIST.map(escapeRegExp).join("|")}|function\\s+[\\w-]+(?:\\s*\\(\\))?)\\s+|[A-Za-z_][\\w-]*\\s*\\(\\)\\s*|[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\\$\\([^)]*\\)|(?!\\$\\()[^\\s"']*)\\s+|&\\s*|[({]\\s*)+`);
 const ASSIGN_SUBST_RE = /^[A-Za-z_]\w*=["']?\$\(([\s\S]*)\)["']?$/;
 const PS_ASSIGN_RE = /^\$[\w:]+\s*=\s*([\s\S]+)$/;
 const FIND_EXEC_RE = /^find\b[^]*?\s-exec(?:dir)?\s+(.+?)\s+(?:\{\}\s*)?(?:\\;|';'|"\;"|\+)\s*$/;
@@ -308,8 +309,21 @@ function braceEnd(text: string, from: number, end: number): number {
 
 function closerCount(s: string, ch: string): number { let n = 0; for (const c of s) if (c === ch) n++; return n; }
 
+function withoutLeadingWords(seg: string): string {
+  for (let text = seg.trim(); ;) {
+    const body = text.replace(KEYWORD_PREFIX_RE, "").trim();
+    const words = [...body.matchAll(SHELL_WORD_RE)];
+    if (!words.length || !isTransparentWrapper(words[0][0])) return body;
+    const quoted = words.flatMap((w, i) => (/^["']/.test(w[0]) ? [i] : []));
+    const program = segmentProgram({ words: words.map((w) => w[0]), quoted });
+    const start = words[program.probableIndex ?? program.index]?.index;
+    if (!start) return body;
+    text = body.slice(start);
+  }
+}
+
 function stripPrefix(seg: string): string {
-  let body = seg.trim().replace(KEYWORD_PREFIX_RE, "").trim();
+  let body = withoutLeadingWords(seg);
   for (const [close, open] of [[")", "("], ["}", "{"]] as const) while (body.endsWith(close) && closerCount(body, close) > closerCount(body, open)) body = body.slice(0, -1).trimEnd();
   return body;
 }
@@ -488,7 +502,9 @@ function parsedCommand(cmd: string, tool: string): { segs: CommandSegment[]; pro
   return { segs, progs: programIndexes(segs, tool), keyAt: (i) => programKey(segmentBody(segs[i].text), true), loop: segs.some((s) => LOOP_SEGMENT_RE.test(s.text)) };
 }
 
-const SCRIPT_TOKEN_RE = /(?:^|[\s(;&|])((?:node|python3?|py|bash|sh|pwsh|powershell|deno|tsx|bun)(?:\.exe)?)(?:\s+-\S+)*\s+["']?([^\s"'<>|;&]*?([\w.-]+)\.(py|mjs|cjs|js|ts|sh|ps1))\b/g;
+const SCRIPT_RUNNER_SOURCE = `node|${PYTHON_PROGRAM_SOURCE}|bash|sh|pwsh|powershell`;
+const SCRIPT_RUNNERS = new RegExp(`^(?:${SCRIPT_RUNNER_SOURCE})$`, "i");
+const SCRIPT_TOKEN_RE = new RegExp(String.raw`(?:^|[\s(;&|])((?:${SCRIPT_RUNNER_SOURCE}|deno|tsx|bun)(?:\.exe)?)(?:\s+-\S+)*\s+["']?([^\s"'<>|;&]*?([\w.-]+)\.(py|mjs|cjs|js|ts|sh|ps1))\b`, "g");
 const SCRIPT_EXT_RE = /\.(?:py|mjs|cjs|js|ts|sh|ps1|exe)$/i;
 const DIAGNOSTIC_LINE_RE = /^(?:[\w.-]+:\s+)?([\w.-]{2,60}):\s+\S/;
 const PASS_WORD_RE = /\b(?:pass(?:ed|es)?|ok|success(?:ful)?|all passed|up to date)\b/i;
@@ -575,19 +591,28 @@ export function pythonFailureAt(text: string): number | undefined {
   return frame ? frame.index : undefined;
 }
 
-const INTERPRETERS = /^(node|python|python3|py|bash|sh|pwsh|powershell|deno|tsx|ts-node|bun)$/i;
+const INTERPRETERS = new RegExp(`^(?:${SCRIPT_RUNNER_SOURCE}|deno|tsx|ts-node|bun)$`, "i");
 const OUTPUT_FILTERS = new Set(["grep", "rg", "egrep", "fgrep", "sed", "awk", "cut", "findstr", "jq"]);
 const SHELL_PARSE_RE = /^(?:\S*\/)?(?:bash|sh|zsh)(?:\.exe)?: (?:-c: )?line \d+: (?:unexpected EOF|syntax error near unexpected token)/m;
+
+function segmentOwner(segs: readonly CommandSegment[], i: number): { owner: string; script?: string } {
+  const script = scriptRef(segs, i);
+  return { owner: `cmd:${programKey(segmentBody(segs[i].text), true)}`, ...(script ? { script } : {}) };
+}
+
+function printedStatusOwner(segs: readonly CommandSegment[], printed: PrintedStatus): { owner: string; script?: string } {
+  return segmentOwner(segs.map((seg, k) => (k === printed.segment ? { ...seg, text: substituteLoopValues(seg.text, printed.loopValues) } : seg)), printed.segment);
+}
 
 export function attributeFailure(cmd: unknown, tool: string, text: string, fromOutput = false): Attribution {
   if (typeof cmd !== "string") return UNKNOWN_COMMAND;
   const { segs, progs, keyAt, loop } = parsedCommand(cmd, tool);
   const heads = progs.map(keyAt);
-  const at = (i: number): Attribution => { const script = scriptRef(segs, i); return { owner: `cmd:${keyAt(i)}`, attributed: true, heads, ...(script ? { script } : {}) }; };
+  const at = (i: number): Attribution => ({ ...segmentOwner(segs, i), attributed: true, heads });
   if (SHELL_PARSE_RE.test(text)) return { owner: "cmd:shell parse", attributed: true, heads };
   if (!progs.length) return { owner: `cmd:${programKey(cmd)}`, attributed: true, heads };
   const printed = printedStatuses(text, statusEchoes(cmd, tool, segs)).failures[0];
-  if (printed) return at(printed.segment);
+  if (printed) return { ...printedStatusOwner(segs, printed), attributed: true, heads };
   const diag = diagnosticProgram(text, cmd, tool, segs);
   if (diag) return at(diag.segment);
   const transparent = (i: number): boolean => {
@@ -597,10 +622,10 @@ export function attributeFailure(cmd: unknown, tool: string, text: string, fromO
   };
   const working = progs.filter((i) => !transparent(i));
   if (working.length <= 1) return at(working[0] ?? progs[progs.length - 1]);
-  const only = (re: RegExp): number | undefined => { const hits = working.filter((i) => re.test(segmentWord(segs[i].text))); return hits.length === 1 ? hits[0] : undefined; };
+  const only = (runs: (program: string) => boolean): number | undefined => { const hits = working.filter((i) => runs(segmentWord(segs[i].text))); return hits.length === 1 ? hits[0] : undefined; };
   const pick = (k: number | undefined): Attribution | undefined => (k === undefined ? undefined : at(k));
-  const found = (pythonFailureAt(text) !== undefined ? pick(only(/^(python|python3|py)$/i)) : undefined)
-    ?? (NODE_FAILURE_RE.test(text) ? pick(only(/^node$/i)) : undefined);
+  const found = (pythonFailureAt(text) !== undefined ? pick(only(isPythonProgram)) : undefined)
+    ?? (NODE_FAILURE_RE.test(text) ? pick(only((w) => /^node$/i.test(w))) : undefined);
   if (found) return found;
   return { owner: `chain:${loop ? "loop>" : ""}${keyAt(working[working.length - 1])}`, attributed: false, heads };
 }
@@ -687,10 +712,10 @@ export function programKey(cmd: unknown, isSegment = false, tool = "Bash"): stri
   if (!toks.length) return "?";
   const p = programBaseName(toks[0] ?? "");
   const rest = toks.slice(1).filter((t) => !t.startsWith("-") && !/^[<>|]/.test(t) && !/^\d?>/.test(t));
-  if (toks.some((t) => t.startsWith("<<")) && /^(node|python|python3|py|bash|sh|cat)$/i.test(p)) return `${p} -heredoc`;
+  if (toks.some((t) => t.startsWith("<<")) && (SCRIPT_RUNNERS.test(p) || /^cat$/i.test(p))) return `${p} -heredoc`;
   if (/^(npm|pnpm|yarn)$/.test(p) && /^run(-script)?$/.test(rest[0] ?? "") && rest[1]) return `${p} run ${rest[1]}`;
   if (["git", "npm", "npx", "gh", "pnpm", "yarn", "docker", "code", "vsce", "codex", "claude"].includes(p) && rest[0]) return `${p} ${programBaseName(rest[0])}`;
-  if (/^(node|python|python3|py|bash|sh|pwsh|powershell)$/i.test(p)) {
+  if (SCRIPT_RUNNERS.test(p)) {
     const script = rest.find((t) => !/^["']?-/.test(t));
     if (toks.includes("-e") || toks.includes("-c") || toks.includes("-Command")) return `${p} -inline`;
     return script ? `${p} ${programBaseName(script)}` : p;
@@ -866,6 +891,11 @@ export function retryKeys(input: unknown, tool: string): Set<string> {
   return out;
 }
 
+function jsonFailureDetail(j: Record<string, unknown>): string | undefined {
+  const code = j.error || j.code || (j.ok === false ? "ok:false" : undefined);
+  return code ? norm(`json ${String(code)}${j.requirement ? ` ${String(j.requirement)}` : ""}`) : undefined;
+}
+
 export function classify(rawText: string, rec: Record<string, unknown>, use: ToolUse | undefined): Classified {
   const text = toolResultText(rawText);
   const tool = use?.name || "?";
@@ -896,9 +926,8 @@ export function classify(rawText: string, rec: Record<string, unknown>, use: Too
   const kind = failure.kind;
   if (/^\s*\{/.test(text)) {
     try {
-      const j = JSON.parse(text) as Record<string, unknown>;
-      const code = j.error || j.code || (j.ok === false ? "ok:false" : null);
-      if (code) return { kind, owner: `tool:${tool}`, detail: norm(`json ${String(code)}${j.requirement ? " " + String(j.requirement) : ""}`), sample: firstLine(text) };
+      const detail = jsonFailureDetail(JSON.parse(text) as Record<string, unknown>);
+      if (detail) return { kind, owner: `tool:${tool}`, detail, sample: firstLine(text) };
     } catch { /* not JSON */ }
   }
   return { kind, owner: `tool:${tool}`, detail: norm(firstLine(text)), sample: firstLine(text) };
@@ -967,20 +996,14 @@ function shellOrMcpSignals(t: string, tool: string, input: unknown): MaskedSigna
     if (failures.length) {
       const names = programNames(segs, tool);
       return failures.map((f) => {
-        const resolved = segs.map((seg, k) => (k === f.segment ? { ...seg, text: substituteLoopValues(seg.text, f.loopValues) } : seg));
-        const ownerKey = programKey(segmentBody(resolved[f.segment].text), true);
         const otherDiagnostic = (l: string): boolean => { const n = DIAGNOSTIC_LINE_RE.exec(l)?.[1]?.replace(SCRIPT_EXT_RE, ""); return n !== undefined && names.has(n) && names.get(n) !== f.segment; };
         const reason = printedReason(lines, echoLines, f.line, (l) => !otherDiagnostic(l));
-        const script = scriptRef(resolved, f.segment);
         const statusLine = Object.values(f.loopValues).filter(Boolean).reduce((l, v) => l.replace(new RegExp(`(?<![\\w.-])${escapeRegExp(v)}(?![\\w.-])`, "g"), "<item>"), lines[f.line].trim());
-        return { marker: "printed-status", owner: `cmd:${ownerKey}`, reason: norm(reason ?? statusLine).slice(0, MASKED_REASON_CHARS), ...(script ? { script } : {}) };
+        return { marker: "printed-status", reason: norm(reason ?? statusLine).slice(0, MASKED_REASON_CHARS), ...printedStatusOwner(segs, f) };
       });
     }
     const diag = diagnosticProgram(t, cmd, tool, segs);
-    const diagSignal = (d: { segment: number; line: string }): MaskedSignal[] => {
-      const script = scriptRef(segs, d.segment);
-      return [{ marker: "program-diagnostic", owner: `cmd:${programKey(segmentBody(segs[d.segment].text), true)}`, reason: norm(d.line).slice(0, MASKED_REASON_CHARS), ...(script ? { script } : {}) }];
-    };
+    const diagSignal = (d: { segment: number; line: string }): MaskedSignal[] => [{ marker: "program-diagnostic", reason: norm(d.line).slice(0, MASKED_REASON_CHARS), ...segmentOwner(segs, d.segment) }];
     if (RECORD_COMMAND_RE.test(cmd)) return [];
     if (isContentDump(cmd, tool, false)) return diag ? diagSignal(diag) : [];
     const owned = (marker: string, reason: string, evidence = t): MaskedSignal[] => {
@@ -1026,7 +1049,8 @@ function shellOrMcpSignals(t: string, tool: string, input: unknown): MaskedSigna
   if (json) {
     try {
       const j = JSON.parse(t) as Record<string, unknown>;
-      if (j.ok === false || (typeof j.error === "string" && j.error)) return [{ marker: "mcp-json-failure", owner, reason: norm(`json ${String(j.error ?? j.code ?? "ok:false")}`) }];
+      const reason = j.ok === false || (typeof j.error === "string" && j.error) ? jsonFailureDetail(j) : undefined;
+      if (reason) return [{ marker: "mcp-json-failure", owner, reason }];
     } catch { /* not JSON */ }
   }
   return [];
@@ -1592,8 +1616,11 @@ export function sourceContainsHead(source: HookSource, head: string): boolean {
 
 export function hookCommandScript(refusal: string, cwd: string | undefined, home: string = os.homedir()): string | undefined {
   const command = /^\[([^\]\n]{1,300})\]:/.exec(refusal)?.[1];
-  if (command === undefined) return undefined;
-  const script = projectHookScript(command, cwd, home) ?? command.match(/"[^"]+"|'[^']+'|\S+/g)?.map((t) => t.replace(/^["']|["']$/g, "")).find((t) => HOOK_SCRIPT_RE.test(t));
+  return command === undefined ? undefined : hookScriptOf(command, cwd, home);
+}
+
+function hookScriptOf(command: string, cwd: string | undefined, home: string = os.homedir()): string | undefined {
+  const script = projectHookScript(command, cwd, home) ?? command.match(/"[^"]+"|'[^']+'|\S+/g)?.map((t) => t.replace(/^["']|["']$/g, "")).find((t) => HOOK_SCRIPT_RE.test(t) && !/\s/.test(t));
   return script === undefined ? undefined : path.normalize(script);
 }
 
@@ -1914,8 +1941,7 @@ export async function scanTranscripts(opts: ScanOptions): Promise<ScanResult> {
         const hookEvent = hookAttachment(rec);
         if (hookEvent && !seenHookEvents.has(hookEvent.key)) {
           seenHookEvents.add(hookEvent.key);
-          const script = projectHookScript(hookEvent.command, typeof rec.cwd === "string" ? rec.cwd : undefined);
-          const c: Classified = { kind: hookEvent.kind, owner: script ?? (hookEvent.command || "hook"), detail: hookEvent.detail, sample: hookEvent.sample };
+          const c: Classified = { kind: hookEvent.kind, owner: hookScriptOf(hookEvent.command, typeof rec.cwd === "string" ? rec.cwd : undefined) ?? (hookEvent.command || "hook"), detail: hookEvent.detail, sample: hookEvent.sample };
           const key = `${c.kind} | ${c.owner} | ${c.detail}`;
           let p = patterns.get(key);
           if (!p) patterns.set(key, (p = { ...newPattern(c, key), ownerFixed: true }));
@@ -2301,7 +2327,7 @@ function slowLine(p: ScanPattern): string {
 const REFUSAL_REASON_RE = /\b(?:refused|refusing|rejected|denied|not allowed|blocked|precondition|aborted)\b|拒否|中止|停止/i;
 
 export function markCut(text: string, max = Infinity): string {
-  const cut = text.length > max ? `${text.slice(0, max)}…` : text;
+  const cut = clipText(text, max);
   return /[（(「\[]\s*…?$/.test(cut) ? `${cut} [text cut off here]` : cut;
 }
 
@@ -2680,7 +2706,7 @@ function previousSection(prev: PreviousVerdicts, notShown: ReturnType<typeof pre
   if (!used) return [...lines, `- no earlier analysis conversation has a readable verdicts block, so no id carries a previous verdict.`, ""];
   const count = (k: ImprovementVerdict["verdict"]): number => prev.entries.filter((e) => e.verdict === k).length;
   lines.push(`- ${when(used)}: verdicts used: ${VERDICT_KINDS.map((k) => `${count(k)} ${k}`).join(", ")}. "prev:" beside an id carries that verdict.${prev.invalid.length ? ` ${prev.invalid.length} entries could not be read: ${prev.invalid.map(md).join(", ")}.` : ""}`, "");
-  lines.push(`Previous findings and not-investigated entries whose id is not shown in this index: ${notShown.open.length}`);
+  lines.push(`Previous ${IMPROVEMENT_UNSETTLED_VERDICTS} whose id is not shown in this index: ${notShown.open.length}`);
   lines.push(...notShown.open.map((e) => `- ${md(e.id)} prev: ${prevOf(e.id)}`));
   if (notShown.closed.length) lines.push(`- previous exclusions whose id is not shown in this index: ${notShown.closed.map((e) => `${md(e.id)}${inScan(e.id) ? "" : " (not in this scan)"}`).join(", ")}`);
   return [...lines, ""];

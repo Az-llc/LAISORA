@@ -700,10 +700,10 @@ export interface TodoDateLine {
   readonly text: string;
 }
 
-export function todoDateLine(item: { readonly start?: string; readonly due?: string; readonly state: TodoState }, today: string): TodoDateLine | null {
+export function todoDateLine(item: { readonly start?: string; readonly due?: string }, finished: boolean, today: string): TodoDateLine | null {
   if (item.start === undefined && item.due === undefined) return null;
   const tomorrow = addDaysKey(today, 1);
-  const open = item.state !== "done";
+  const open = !finished;
   const soonText = open && item.start === today ? l10n.t("Starts today") : open && item.start === tomorrow ? l10n.t("Starts tomorrow") : null;
   let due: TodoDateLine["due"];
   if (item.due !== undefined) {
@@ -719,9 +719,9 @@ export function todoDateLine(item: { readonly start?: string; readonly due?: str
   return { ...(start ? { start } : {}), ...(due ? { due } : {}), text: [start?.text, due?.text].filter(Boolean).join(" ") };
 }
 
-export function todoDateEl(item: { readonly start?: string; readonly due?: string; readonly state: TodoState }, today: string, className: string): HTMLElement {
+export function todoDateEl(item: { readonly start?: string; readonly due?: string }, finished: boolean, today: string, className: string): HTMLElement {
   const node = todoEl("span", className);
-  const line = todoDateLine(item, today);
+  const line = todoDateLine(item, finished, today);
   if (line?.start) node.append(todoEl("span", line.start.soon ? "todo-date-soon" : "todo-date-start", line.start.text));
   if (line?.start && line.due) node.append(document.createTextNode(" "));
   if (line?.due) node.append(todoEl("span", `todo-date-due${line.due.tone ? ` ${line.due.tone}` : ""}`, line.due.text));
@@ -986,7 +986,9 @@ export function describeTodoChange(change: Pick<TodoChangeView, "field" | "befor
       return change.before !== change.after ? l10n.t("Renamed the group: {0}", pair()) : l10n.t("Changed the group “{0}”", change.after);
     case "templates": return change.after !== null ? l10n.t("Saved the template “{0}”", change.after) : l10n.t("Removed the template “{0}”", change.before ?? "");
     case "groupBindings": return change.cascade ? l10n.t("Learned from your move: {0}", changeValueText(change.field, change.after)) : l10n.t("Bound folders and words: {0}", pair());
-    case "unboundFolders": return l10n.t("Folders no longer learned: {0}", changeValueText(change.field, change.after));
+    case "unboundFolders": return change.after === null && change.before !== null
+      ? l10n.t("Folders learned again: {0}", change.before)
+      : l10n.t("Folders no longer learned: {0}", changeValueText(change.field, change.after));
     case "state": return change.cascade ? l10n.t("State (automatic): {0}", pair()) : l10n.t("State: {0}", pair());
     case "position": return change.before === null || change.after === null ? l10n.t("Moved") : l10n.t("Moved: {0}", pair());
     case "deletedAt": return change.after !== null ? l10n.t("Deleted") : l10n.t("Restored");
@@ -1021,7 +1023,7 @@ export function todoChangeRow(change: TodoChangeView, actions: TodoChangeRowActi
   const { row, what } = todoHistoryRow(change.author === "claude" ? "by-claude" : "", change.at,
     change.author === "claude" ? "Claude" : change.by === TODO_LAISORA ? TODO_LAISORA_NAME : l10n.t("By you"));
   const ids = unit.map(entry => entry.id);
-  if (showItem) {
+  if (showItem && change.itemId !== "") {
     const open = actions.open;
     what.append(open
       ? todoButton("todo-link", change.itemTitle || l10n.t("(deleted item)"), () => open(change.itemId))

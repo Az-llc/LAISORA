@@ -1,6 +1,7 @@
 import { posix, win32 } from "node:path";
 import { claudeProjectDirName, normalizeDriveLetter, windowsSystem32 } from "./claude-env";
 import { escapeRegExp } from "./regexp-escape";
+import { SECRET_FIELD_NAME, SECRET_TOKEN_PREFIX } from "./secret-patterns";
 import { isWindowsDriveAbsolutePath } from "./file-link-target";
 import { isMigrationCategory, isProjectDirName, type MigrationCategory } from "./migration-categories";
 import { todoBindableFolderPath, type TodoDocument, type TodoGroup, type TodoGroupAlias, type TodoGroupFolder } from "./todo-model";
@@ -404,13 +405,12 @@ export function userMcpServers(globalConfigText: string | undefined): Record<str
   return mcpServersOf(parseGlobalConfig(globalConfigText) ?? {});
 }
 
-const SECRET_NAME = /(key|token|secret|pass|pwd|credential|auth|bearer|cookie|session|header|webhook|dsn|private)/i;
-const TOKEN_PREFIX = /(^|[^A-Za-z0-9])(sk-|sk_live_|sk_test_|ghp_|gho_|ghs_|ghu_|github_pat_|glpat-|xox[abpr]-|xapp-|AKIA|AIza|hf_|npm_|ya29\.)/;
+const SECRET_NAME = new RegExp(`${SECRET_FIELD_NAME.source}|pass|pwd|bearer|header|webhook|dsn|private`, "i");
 const SECRET_IN_VALUE = /\b(bearer|basic)\s+\S|[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s/:@]+:[^\s/@]+@|hooks\.slack\.com\/services\//i;
 
 export function secretLikeValue(text: string): boolean {
   const compact = text.trim();
-  return TOKEN_PREFIX.test(compact) || SECRET_IN_VALUE.test(compact)
+  return SECRET_TOKEN_PREFIX.test(compact) || SECRET_IN_VALUE.test(compact)
     || /^[A-Za-z0-9_\-+=.]{32,}$/.test(compact) && /[0-9]/.test(compact) && /[A-Za-z]/.test(compact);
 }
 

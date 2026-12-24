@@ -21,6 +21,7 @@ import { pendingAttachments } from "./pending-attachments";
 import { clearDuringTurnText, PROTOCOL_VERSION, type HostToWebview, type TabSnapshot, type WebviewToHost } from "./protocol";
 import { historyScopeKey, historyTranscriptScopeKey, launchingOrTurnRunning, Session } from "./session";
 import { noteHandoffForkTab, persistOpenTabs } from "./session-list-wiring";
+import { bringResumeForward } from "./resume-hydration";
 import { sessionRecordId } from "./session-record";
 import { postSettingsState } from "./settings-panel";
 import { savedAskMarks } from "./ask-marks";
@@ -31,6 +32,7 @@ export const RESTORE_TAIL_EVENT_MAX = 150;
 
 const WEBVIEW_BOOTSTRAP_TIMEOUT_MS = 5000;
 const INIT_COALESCE_WINDOW_MS = 300;
+const RESTORED_FRONT_WAIT_MS = 1_000;
 const RESTORE_INIT_SUPPRESS_MS = 800;
 
 export type ActivationRequest = vscode.Webview | null | undefined | (() => readonly vscode.Webview[]);
@@ -60,6 +62,12 @@ export class SessionStore {
   readonly orchestrationRunsDirectory: string | undefined;
   activeWebview: vscode.Webview | null = null;
   panel: vscode.WebviewPanel | null = null;
+  lastShownTabId: string | undefined;
+  restoringTabs = false;
+  private restoredFrontSettled = Promise.resolve();
+  private settleRestoredFront: () => void = () => undefined;
+  private tabsRestored = Promise.resolve();
+  private settleTabsRestored: () => void = () => undefined;
   private tabCounter = 0;
 
   constructor() {
@@ -149,6 +157,7 @@ export class SessionStore {
     surface.initInFlight = true;
     this.cancelRestoreFill(webview);
     try {
+      if (this.restoringTabs) await this.restoredFrontWithin(RESTORED_FRONT_WAIT_MS);
       const hostChosen = this.hostChosenTab(surface);
       const plan = surface.restoredInitPosted === true || hostChosen !== undefined ? this.restoreInitPlan(surface) : undefined;
       const delivered = await this.postTo(webview, this.initMessage(plan?.tabs ?? this.snapshotAll(), hostChosen));
@@ -174,6 +183,7 @@ export class SessionStore {
       askMarks: savedAskMarks(),
       tabs,
       ...(activeTabId !== undefined ? { activeTabId } : {}),
+      ...(this.restoringTabs && this.lastShownTabId !== undefined ? { restoredFrontTabId: this.lastShownTabId } : {}),
     };
   }
 
@@ -253,12 +263,55 @@ export class SessionStore {
     surface.activeTabId = tabId;
     surface.conversationHidden = undefined;
     if (user || surface.hostActiveTabId === tabId) surface.hostActiveTabId = undefined;
+    // While tabs are restored, a surface that has not received the front tab yet reports the one it fell back to.
+    if (user || !this.restoringTabs && this.activeWebview === webview) this.noteLastShownTab(tabId);
+  }
+
+  beginTabRestore(): void {
+    this.restoringTabs = true;
+    this.restoredFrontSettled = new Promise(resolve => { this.settleRestoredFront = resolve; });
+    this.tabsRestored = new Promise(resolve => { this.settleTabsRestored = resolve; });
+  }
+
+  whenTabsRestored(): Promise<void> {
+    return this.tabsRestored;
+  }
+
+  private async restoredFrontWithin(ms: number): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([this.restoredFrontSettled, new Promise<void>(resolve => { timer = setTimeout(resolve, ms); })]);
+    clearTimeout(timer);
+  }
+
+  seedRestoredFront(tabId: string): boolean {
+    this.lastShownTabId ??= tabId;
+    this.settleRestoredFront();
+    return this.lastShownTabId === tabId;
+  }
+
+  finishTabRestore(): void {
+    this.restoringTabs = false;
+    this.settleRestoredFront();
+    this.settleTabsRestored();
+    if (this.lastShownTabId === undefined || !this.sessions.has(this.lastShownTabId)) this.noteShownTabOf(this.activeWebview);
+  }
+
+  private noteShownTabOf(webview: vscode.Webview | null): void {
+    const shown = webview === null || this.restoringTabs ? undefined : this.shownTabIdOf(webview);
+    if (shown !== undefined) this.noteLastShownTab(shown);
+  }
+
+  private noteLastShownTab(tabId: string): void {
+    if (this.lastShownTabId === tabId) return;
+    this.lastShownTabId = tabId;
+    if (!this.restoringTabs) void persistOpenTabs();
   }
 
   noteInteraction(webview: vscode.Webview): void {
     if (!this.surfaces.has(webview) || this.activeWebview === webview) return;
     this.previousWebview = this.activeWebview;
     this.activeWebview = webview;
+    this.noteShownTabOf(webview);
   }
 
   settingsOpener: vscode.Webview | null = null;
@@ -287,6 +340,7 @@ export class SessionStore {
       ? requested().filter((webview) => this.surfaces.has(webview))
       : [this.activationTarget(requested)].filter((webview): webview is vscode.Webview => webview !== null);
     if (targets.length === 0) { this.post(message(false)); return; }
+    if (typeof requested !== "function" || this.activeWebview !== null && targets.includes(this.activeWebview)) this.noteLastShownTab(tabId);
     for (const target of targets) this.deliverActivation(target, tabId, message(true));
     for (const webview of this.surfaces.keys()) if (!targets.includes(webview)) void this.postTo(webview, message(false));
   }
@@ -298,7 +352,10 @@ export class SessionStore {
   activateExisting(requested: vscode.Webview | null | undefined, tabId: string): void {
     const target = this.activationTarget(requested);
     if (!target) return;
+    this.noteLastShownTab(tabId);
     this.deliverActivation(target, tabId, { type: "activateTab", tabId });
+    const session = this.sessions.get(tabId);
+    if (session) bringResumeForward(session);
   }
 
   private deliverActivation(target: vscode.Webview, tabId: string, message: HostToWebview): void {
@@ -317,6 +374,10 @@ export class SessionStore {
   noteConversationHidden(webview: vscode.Webview): void {
     const surface = this.surfaces.get(webview);
     if (surface) surface.conversationHidden = true;
+  }
+
+  isTabShown(tabId: string): boolean {
+    return this.lastShownTabId === tabId || !this.restoringTabs && [...this.surfaces.keys()].some((webview) => this.shownTabIdOf(webview) === tabId);
   }
 
   shownTabIdOf(webview: vscode.Webview): string | undefined {
@@ -514,6 +575,7 @@ export async function handleSurfaceMessage(
       break;
     case "activeTab":
       st.noteActiveTab(sender, msg.tabId, msg.user === true);
+      if (target && msg.user === true) bringResumeForward(target);
       if (target) rejudgeTranscriptWriteLock(target);
       break;
     case "newTab": {

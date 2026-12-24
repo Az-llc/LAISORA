@@ -29,14 +29,15 @@ import type {
   UsageSnapshot,
   WorkModelPayload,
 } from "../protocol";
-import { ACCOUNT_USAGE_REPLY_WAIT_MS, ALLOWED_IMAGE_MEDIA_TYPES, clearDuringTurnText, fallbackUnresolved, handoffSendLockedText, renameUsageText, isCurrentAccountUsageRow, isHistoryEvent, PROTOCOL_VERSION, RENAME_TITLE_MAX, isHostToWebview, transcriptWriteLockedText, withLocalEventDrop } from "../protocol";
+import { ACCOUNT_USAGE_REPLY_WAIT_MS, ALLOWED_IMAGE_MEDIA_TYPES, DROPPED_FILE_MAX_COUNT, clearDuringTurnText, fallbackUnresolved, handoffSendLockedText, renameUsageText, isCurrentAccountUsageRow, isHistoryEvent, PROTOCOL_VERSION, RENAME_TITLE_MAX, isHostToWebview, type HostToWebview, transcriptWriteLockedText, withLocalEventDrop } from "../protocol";
 import { composerActionState, composerLockOf, type ComposerLockReason } from "./composer-action";
 import { paintComposerAction } from "./chrome-buttons";
 import { hasSessionRecord } from "../session-record";
 import { contextUsageTitle } from "../context-breakdown";
 import { planTokens } from "./plan-panel";
 import { followsDirectly, historyAnchorIndex, transcriptAnchorUuids, windowEvents } from "../event-window";
-import { findModelRow, modelsLoadingText, resolveModelDisplayName } from "../model-display-name";
+import { modelsLoadingText, resolveModelDisplayName } from "../model-display-name";
+import { shownModelId } from "./shown-model";
 import { CLAUDE_EFFORTS, isOrchestrationEffort } from "../orchestration-executors";
 import {
   actionBtn,
@@ -64,7 +65,7 @@ import {
   CONTEXT_CHIP_EMPTY,
   type WebviewState,
 } from "./dom";
-import { decorativeIcon, markDropSide, menuTrigger, setTitleAndAriaLabel } from "./element";
+import { decorativeIcon, dragOverMark, markDropSide, menuTrigger, setTitleAndAriaLabel } from "./element";
 import { applySessionChunk, applySessionHiddenChanged, applySessionListActionFailed, applySessionRenamed, historyTitleCell, initHistory, openHistPanel, refreshHistList, reloadHistList, setHistoryTodoOpened } from "./history";
 import {
   applyUserSettings,
@@ -80,7 +81,8 @@ import {
   sourcedEffortLabel,
   syncMenuCursor,
 } from "./menu";
-import { closeSuggest, composerReferenceText, handleFilesResponse, initSuggest, insertFilePaths } from "./suggest";
+import { VSCODE_URI_LIST_TYPE, droppedItemsSkippedText, droppedUris } from "../dropped-files";
+import { closeSuggest, composerReferenceText, filePathsText, handleFilesResponse, initSuggest, insertFilePaths } from "./suggest";
 import { dropApprovalDrafts } from "./approval-drafts";
 import { composerDraftsAfterInit } from "./composer-drafts";
 import { REMOTE_CONTROL_COMMAND, parseRemoteControlCommand } from "./remote-control-view";
@@ -120,6 +122,8 @@ import { TODO_TAB_LABEL, TodoTab } from "./todo-view";
 import { receiveTodoChanges, refreshTodoSplitCards, refreshTodoToolCards, todoSplitCard } from "./todo-chat";
 import { initTodoLinks, todoTabHistoryLink } from "./todo-links";
 import { setTodoSplitRenderer } from "./markdown";
+import { createStagedWork, finishBeforeUserActs } from "./staged-work";
+import { noteHostMessage, watchStartupInputLag } from "./startup-input-lag";
 import { applyWelcomeState, welcomeApplies } from "./welcome";
 
 export const MODE_LABELS: Record<PermissionModeId, string> = {
@@ -145,6 +149,9 @@ const localEventDrops = new Map<string, number>();
 const hostDroppedAtInstall = new Map<string, number>();
 export let activeTabId: string | null = vscode.getState()?.activeTabId ?? null;
 let activeTabAfterInit: string | null = null;
+let tabOpened = false;
+let typedBeforeTab = false;
+const imagesBeforeTab: File[] = [];
 const drafts = new Map<string, string>(Object.entries(vscode.getState()?.drafts ?? {}));
 type EditorReference = { path: string; startLine: number; endLine: number };
 const unconfirmedSends = new Map<string, {
@@ -172,7 +179,7 @@ const todoTab = new TodoTab(vscode.getState()?.todo, {
   changed: () => persistState(),
   post: (message) => vscode.postMessage(message),
   asks: {
-    tabs: () => [...tabs.values()].map((t) => ({ tabId: t.tabId, title: t.title, reader: t.youItems, messageOf: (item: Parameters<Tab["youMessageOf"]>[0]) => t.youMessageOf(item) })),
+    tabs: () => [...tabs.values()].map((t) => ({ tabId: t.tabId, sessionId: t.auth?.sessionId ?? t.resumeSessionId, title: t.title, reader: t.youItems, messageOf: (item: Parameters<Tab["youMessageOf"]>[0]) => t.youMessageOf(item) })),
     open: (tabId, item) => {
       const t = tabs.get(tabId);
       if (!t) return;
@@ -350,12 +357,16 @@ export function persistState(): void {
 
 let reportedComposerDrafts: string | null = null;
 
-function reportComposerDrafts(): void {
+const COMPOSER_TYPING_REPORT_MS = 1_000;
+let composerDraftsReportedAt = 0;
+
+function reportComposerDrafts(typing = false): void {
   if (activeTabId) drafts.set(activeTabId, inputEl.value);
   const tabIds = [...tabs.keys()].filter((tabId) => (drafts.get(tabId) ?? "").trim().length > 0
     || attachmentsOf(tabId).length > 0);
   const key = tabIds.join("\n");
-  if (key === reportedComposerDrafts) return;
+  if (key === reportedComposerDrafts && !(typing && Date.now() - composerDraftsReportedAt >= COMPOSER_TYPING_REPORT_MS)) return;
+  composerDraftsReportedAt = Date.now();
   reportedComposerDrafts = key;
   vscode.postMessage({ type: "composerDrafts", tabIds });
 }
@@ -423,11 +434,17 @@ function saveLeavingTabState(tabId: string): void {
   leaving.noteLeavingScroll();
 }
 
-function closeSurfacePopups(): void {
-  closeSuggest();
+function refreshUsagePanel(): void {
+  if (!usagePanelEl.classList.contains("hidden")) renderUsagePanel();
+}
+
+function closeSurfacePopups(nextTabId: string | null, keepSuggest = false): void {
+  if (!keepSuggest) closeSuggest();
   closeModeMenu();
   closeAuthPicker();
   closeLightbox();
+  if (nextTabId === null || nextTabId !== activeTabId) closeUsagePanel();
+  else refreshUsagePanel();
   closeFindBar(false);
 }
 
@@ -441,15 +458,18 @@ function markActiveTabButtons(activeId: string | null): void {
   }
 }
 
-export function setActiveTab(tabId: string, user = true): void {
+export function setActiveTab(tabId: string, user = true, rebuilt = false): void {
   if (!tabs.has(tabId)) return;
   todoTab.setShown(false);
-  closeSurfacePopups();
+  closeSurfacePopups(tabId, rebuilt);
   if (activeTabId && activeTabId !== tabId && tabs.has(activeTabId)) {
     saveLeavingTabState(activeTabId);
   }
-  if (activeTabId !== tabId) inputEl.value = drafts.get(tabId) ?? "";
+  if (activeTabId !== tabId && !(typedBeforeTab && !drafts.has(tabId))) inputEl.value = drafts.get(tabId) ?? "";
   activeTabId = tabId;
+  tabOpened = true;
+  typedBeforeTab = false;
+  attachImageFiles(imagesBeforeTab.splice(0));
   todoDrawer.setActiveTab(tabId);
   workStageDrawer.setActiveTab(tabId);
   if (tabs.get(tabId)!.clearUnread() && todoTab.enabled) todoTab.render();
@@ -480,8 +500,7 @@ function showTodoTab(): void {
     todoShowPending = true;
     return;
   }
-  closeSurfacePopups();
-  closeUsagePanel();
+  closeSurfacePopups(null);
   if (activeTabId && tabs.has(activeTabId)) {
     saveLeavingTabState(activeTabId);
     todoReturnTabId = activeTabId;
@@ -611,6 +630,7 @@ export function refreshChrome(): void {
   convNextBtn.disabled = t === null;
   renderAuth(t);
   renderUsage(t?.usage ?? null, t?.contextUsage ?? null);
+  refreshUsagePanel();
   renderMode(t);
 }
 
@@ -622,15 +642,7 @@ function renderMode(t: Tab | null): void {
 }
 
 export function displayModelName(t: Tab | null): string | undefined {
-  const rows = t?.models ?? [];
-  if (fallbackUnresolved(t?.modelFallback)) return resolveModelDisplayName(rows, t.modelFallback.appliedModel);
-  const override = t?.modelOverride;
-  if (override) return resolveModelDisplayName(rows, override);
-  if (override === null) return resolveModelDisplayName(rows, findModelRow(rows, "default") ? "default" : t?.appliedModel ?? t?.auth?.model);
-  const raw = (t?.auth?.model ?? t?.appliedModel ?? t?.recordedModel ?? t?.configModel)?.trim();
-  if (!raw) return undefined;
-  if (raw === "default" && !findModelRow(rows, raw)) return undefined;
-  return resolveModelDisplayName(rows, raw);
+  return t === null ? undefined : resolveModelDisplayName(t.models, shownModelId(t));
 }
 
 export function renderAuth(t: Tab | null): void {
@@ -743,7 +755,7 @@ function scheduleAccountUsageReset(rows: AccountUsageRow[], now: number): void {
   if (!Number.isFinite(next)) return;
   accountUsageResetTimer = setTimeout(() => {
     accountUsageResetTimer = undefined;
-    if (!usagePanelEl.classList.contains("hidden")) renderUsagePanel();
+    refreshUsagePanel();
   }, Math.min(TIMER_DELAY_MAX_MS, Math.max(0, next - now)));
 }
 
@@ -833,7 +845,7 @@ function openUsagePanel(): void {
       if (!accountUsagePending) return;
       accountUsagePending = false;
       accountUsage = { seq: accountUsage?.seq ?? 0, fetchedAtMs: Date.now(), state: "failed", rows: [] };
-      if (!usagePanelEl.classList.contains("hidden")) renderUsagePanel();
+      refreshUsagePanel();
     }, ACCOUNT_USAGE_REPLY_WAIT_MS);
     accountUsageRequestId = `usage-${++accountUsageRequestSeq}`;
     vscode.postMessage({ type: "requestAccountUsage", requestId: accountUsageRequestId, ...(activeTabId ? { tabId: activeTabId } : {}) });
@@ -1651,19 +1663,22 @@ function coverageUnreachableBase(tabId: string): number {
 }
 
 function coverageBackfillHint(tabId: string): CoverageBackfillHint {
-  const pending = localEventDrops.get(tabId) ?? 0;
+  const missing = localEventDrops.get(tabId) ?? 0;
   const pager = historyPagers.get(tabId);
   const base = coverageUnreachableBase(tabId);
   const coord = resumeCoordinators.get(tabId);
   const settled =
     pager === undefined ? coord === undefined || coord.workPager === "exhausted" : pager.status === "exhausted";
   const stopped = pager?.status === "error";
-  const unreachable =
+  const undrawn = pager?.status === "exhausted" ? missing : 0;
+  const pending = missing - undrawn;
+  const unread =
     !settled && !stopped
       ? 0
       : pager?.phase === "transcript"
         ? pager.transcriptRemaining ?? base
         : base;
+  const unreachable = unread + undrawn;
   const host = hostCoverage(tabId);
   const restoreCapped =
     host !== undefined &&
@@ -1742,7 +1757,10 @@ function refreshLocalDropViews(tabId: string): void {
 
 function reduceLocalEventDrops(tabId: string, by: number): void {
   if (by <= 0) return;
-  const next = Math.max(0, (localEventDrops.get(tabId) ?? 0) - by);
+  setLocalEventDrops(tabId, Math.max(0, (localEventDrops.get(tabId) ?? 0) - by));
+}
+
+function setLocalEventDrops(tabId: string, next: number): void {
   localEventDrops.set(tabId, next);
   refreshLocalDropViews(tabId);
   const pager = historyPagers.get(tabId);
@@ -1771,8 +1789,21 @@ function onHistoryChunkResult(
   }
   pager.retried = false;
   const usedCursor = pager.cursor;
-  const result = prependWorklogPage(t, tabId, pager, page.items, "history");
-  if (result === undefined) return;
+  if (!takeWorklogPage(t, tabId, pager, page.items, "history")) return;
+  if (continueWorklogPaging(tabId, pager, usedCursor, page, page.coverage.remainingOlderCount)) return;
+  if (armTranscriptBackfill(tabId, pager, t.resumeSessionId)) {
+    showWorklogBackfillProgress(tabId, pager, localEventDrops.get(tabId) ?? 0);
+    requestHistoryChunk(tabId);
+    return;
+  }
+  pager.status = "exhausted";
+  finishWorklogBackfill(tabId);
+  refreshLocalDropViews(tabId);
+}
+
+function takeWorklogPage(t: Tab, tabId: string, pager: HistoryPager, items: HistoryChunkPagePayload["items"], label: string): boolean {
+  const result = prependWorklogPage(t, tabId, pager, items, label);
+  if (result === undefined) return false;
   if (result.failed > 0) {
     pager.renderFailedTotal = (pager.renderFailedTotal ?? 0) + result.failed;
     const text = worklogRenderFailureNote(pager.renderFailedTotal);
@@ -1783,18 +1814,10 @@ function onHistoryChunkResult(
     }
   }
   reduceLocalEventDrops(tabId, result.rendered + result.skipped);
-  reportWorklogPrependMismatch("history", result, tabId);
+  reportWorklogPrependMismatch(label, result, tabId);
   t.realignScrollAnchor("work");
-  pager.anchor = resolveContiguousHistoryAnchor(pager.anchor, page.items);
-  if (continueWorklogPaging(tabId, pager, usedCursor, page, page.coverage.remainingOlderCount)) return;
-  if (armTranscriptBackfill(tabId, pager, t.resumeSessionId)) {
-    showWorklogBackfillProgress(tabId, pager, localEventDrops.get(tabId) ?? 0);
-    requestHistoryChunk(tabId);
-    return;
-  }
-  pager.status = "exhausted";
-  finishWorklogBackfill(tabId);
-  refreshLocalDropViews(tabId);
+  pager.anchor = resolveContiguousHistoryAnchor(pager.anchor, items);
+  return true;
 }
 
 function prependWorklogPage(
@@ -1867,7 +1890,7 @@ function armTranscriptBackfill(tabId: string, pager: HistoryPager, resumeSession
   pager.lastRemainingOlder = undefined;
   pager.receivedTranscriptChunk = false;
   pager.transcriptRemaining = hostDropped;
-  localEventDrops.set(tabId, hostDropped);
+  localEventDrops.set(tabId, hostDropped + (pager.renderFailedTotal ?? 0));
   refreshLocalDropViews(tabId);
   pager.status = "idle";
   return true;
@@ -1919,18 +1942,12 @@ function onWorklogTranscriptResult(
     return;
   }
   if (page.items.length > 0) pager.receivedTranscriptChunk = true;
-  const result = prependWorklogPage(t, tabId, pager, page.items, "worklog transcript");
-  if (result === undefined) return;
-  reduceLocalEventDrops(tabId, result.rendered + result.skipped);
-  reportWorklogPrependMismatch("worklog transcript", result, tabId);
-  t.realignScrollAnchor("work");
-  pager.anchor = resolveContiguousHistoryAnchor(pager.anchor, page.items);
+  if (!takeWorklogPage(t, tabId, pager, page.items, "worklog transcript")) return;
   pager.transcriptRemaining = Math.max(0, page.coverage.remainingOlderCount);
   if (continueWorklogPaging(tabId, pager, usedCursor, page, page.coverage.remainingOlderCount | 0)) return;
-  localEventDrops.set(tabId, 0);
   pager.status = "exhausted";
   finishWorklogBackfill(tabId);
-  refreshLocalDropViews(tabId);
+  setLocalEventDrops(tabId, pager.renderFailedTotal ?? 0);
 }
 
 function requestHistoryChunk(tabId: string): void {
@@ -1987,7 +2004,7 @@ let initReceived = false;
 let readyRetries = 0;
 let initRetryTimer: ReturnType<typeof setTimeout> | undefined;
 
-function reportWebviewDiagnostic(kind: "error" | "ready-retry" | "first-paint", message: unknown): void {
+function reportWebviewDiagnostic(kind: "error" | "ready-retry" | "first-paint" | "input-lag", message: unknown): void {
   const detail = String(message).slice(0, 2000);
   vscode.postMessage({ type: "webviewDiagnostic", kind, message: detail || "unknown" });
 }
@@ -2019,7 +2036,19 @@ function withHeadOmitted(
   };
 }
 
+function runToEnd<T>(steps: Generator<void, T>): T {
+  let step = steps.next();
+  while (!step.done) step = steps.next();
+  return step.value;
+}
+
 function addTab(snap: TabSnapshot, scrollCarry?: ScrollCarry): Tab {
+  return runToEnd(addTabSteps(snap, scrollCarry));
+}
+
+function* addTabSteps(snap: TabSnapshot, scrollCarry?: ScrollCarry): Generator<void, Tab> {
+  const savedView = vscode.getState()?.views?.[snap.tabId];
+  const savedWorkView = vscode.getState()?.workViews?.[snap.tabId];
   hostDroppedAtInstall.set(snap.tabId, snap.state.workModel?.coverage.droppedEventCount ?? 0);
   if (snap.state.workModel === undefined) lastWorkModels.delete(snap.tabId);
   lastSemanticModels.delete(snap.tabId);
@@ -2057,10 +2086,10 @@ function addTab(snap: TabSnapshot, scrollCarry?: ScrollCarry): Tab {
     return model;
   };
 
-  const replaySnapshot = (): {
+  const replaySnapshot = function* (): Generator<void, {
     windowed: ReturnType<typeof windowEvents>;
     droppedNoticeEl: HTMLElement | undefined;
-  } => {
+  }> {
     const windowed = withHeadOmitted(windowEvents(snap.state.events, REPLAY_MAX), snap.state.headOmitted);
     let droppedNoticeEl: HTMLElement | undefined;
     if (windowed.droppedCount > 0) {
@@ -2069,8 +2098,12 @@ function addTab(snap: TabSnapshot, scrollCarry?: ScrollCarry): Tab {
     const model = installWorkModel(windowed.droppedCount);
     const events = windowed.events;
     t.noteModelObservations(snap.state.events);
-    for (const ev of events) t.handleEvent(ev);
+    for (const ev of events) {
+      t.handleEvent(ev);
+      yield;
+    }
     t.applyWorkModel(model);
+    yield;
     t.replaceBackgroundActivity(snap.state.backgroundActivity);
     t.auth = snap.state.auth;
     t.setModelFallback(snap.state.modelFallback);
@@ -2093,7 +2126,7 @@ function addTab(snap: TabSnapshot, scrollCarry?: ScrollCarry): Tab {
 
   if (hydration === undefined) {
     resumeCoordinators.delete(snap.tabId);
-    const { windowed, droppedNoticeEl } = replaySnapshot();
+    const { windowed, droppedNoticeEl } = yield* replaySnapshot();
     installPagers(windowed, droppedNoticeEl);
   } else if (hydration.phase === "loading") {
     const coord = getOrCreateCoordinator(snap.tabId, "loading");
@@ -2112,12 +2145,12 @@ function addTab(snap: TabSnapshot, scrollCarry?: ScrollCarry): Tab {
     coord.convPager = "failed";
     dropTabPagers(snap.tabId);
     t.renderResumePreview(hydration.previewMessages ?? []);
-    replaySnapshot();
+    yield* replaySnapshot();
     const reason = hydration.failureReason ?? "hydration-failed";
     showHydrationFailed(t, reason);
   } else {
     const coord = getOrCreateCoordinator(snap.tabId, "complete");
-    const { windowed, droppedNoticeEl } = replaySnapshot();
+    const { windowed, droppedNoticeEl } = yield* replaySnapshot();
     installPagers(windowed, droppedNoticeEl);
     if (convPagers.has(snap.tabId)) t.setConvLoadProgress({ phase: "preparing" });
     if (historyPagers.has(snap.tabId)) t.setWorkLoadProgress({ phase: "preparing" });
@@ -2131,13 +2164,11 @@ function addTab(snap: TabSnapshot, scrollCarry?: ScrollCarry): Tab {
   t.transcriptWriteLocked = snap.state.transcriptWriteLocked === true;
   t.syncAskChoiceLock();
   t.setTurnState(snap.state.turnState);
-  const savedView = vscode.getState()?.views?.[snap.tabId];
   if (savedView === "work") t.setViewMode("work", false, false);
   t.syncConvAttention();
-  t.resetReplayArtifacts();
   if (scrollCarry === undefined) t.resetScrollPosition();
+  yield;
   let restoringWorkView = true;
-  const savedWorkView = vscode.getState()?.workViews?.[snap.tabId];
   const overview = new WorkOverview(t.workEl, snap.tabId, {
     has: (toolUseId) => t.hasToolEvidence(toolUseId),
     navigate: (toolUseId) => t.navigateToToolEvidence(toolUseId),
@@ -2158,6 +2189,7 @@ function addTab(snap: TabSnapshot, scrollCarry?: ScrollCarry): Tab {
   overview.setYou(t.summaryYou.element);
   overview.setRecordProbe(() => hasSessionRecord(t));
   overview.mount();
+  yield;
   overview.update(displayWorkModel(snap.tabId, snap.state.workModel));
   lastSemanticModels.set(snap.tabId, { model: snap.state.semanticModel, view: snap.state.semanticView });
   overview.updateSemantic(displaySemanticModel(snap.tabId, snap.state.semanticModel), snap.state.semanticView);
@@ -2196,6 +2228,10 @@ function applyTabOrder(order: readonly string[]): void {
 }
 
 function rebuildTabInPlace(snap: TabSnapshot, preserveScroll: boolean): void {
+  runToEnd(rebuildTabSteps(snap, preserveScroll));
+}
+
+function* rebuildTabSteps(snap: TabSnapshot, preserveScroll: boolean): Generator<void, void> {
   const old = tabs.get(snap.tabId);
   if (!old) return;
   const order = [...tabs.keys()];
@@ -2204,12 +2240,27 @@ function rebuildTabInPlace(snap: TabSnapshot, preserveScroll: boolean): void {
   const scrollCarry = preserveScroll ? old.captureScrollCarry() : undefined;
   const unread = old.unreadCount;
   disposeTab(old);
-  const t = addTab(snap, scrollCarry);
+  logsEl.insertBefore(old.logEl, logNext);
+  let t: Tab;
+  try {
+    const steps = addTabSteps(snap, scrollCarry);
+    let step = steps.next();
+    const building = tabs.get(snap.tabId);
+    if (building) tabbarEl.insertBefore(building.tabBtn, btnNext);
+    if (!todoTab.shown) markActiveTabButtons(activeTabId);
+    building?.logEl.classList.remove("active");
+    setTabOrder(order.map((tabId) => tabs.get(tabId)!));
+    while (!step.done) {
+      yield;
+      step = steps.next();
+    }
+    t = step.value;
+  } finally {
+    old.logEl.remove();
+  }
   t.carryUnread(unread);
-  setTabOrder(order.map((tabId) => tabs.get(tabId)!));
-  tabbarEl.insertBefore(t.tabBtn, btnNext);
   logsEl.insertBefore(t.logEl, logNext);
-  if (activeTabId === snap.tabId) setActiveTab(snap.tabId, false);
+  if (activeTabId === snap.tabId) setActiveTab(snap.tabId, false, true);
   else if (!preserveScroll) persistState();
   drawerSlot.relayout();
 }
@@ -2245,8 +2296,8 @@ function discardTab(tabId: string): void {
   }
 }
 
-function openTabOrFirst(preferred: string | null): string | null {
-  return preferred && tabs.has(preferred) ? preferred : tabs.keys().next().value ?? null;
+function openTabOrFirst(...preferred: ReadonlyArray<string | null | undefined>): string | null {
+  return preferred.find((id): id is string => typeof id === "string" && tabs.has(id)) ?? tabs.keys().next().value ?? null;
 }
 
 function activateFirstUsableTab(preferred: string): void {
@@ -2265,8 +2316,25 @@ function activateFirstUsableTab(preferred: string): void {
 
 function initMessageBus(): void {
   window.addEventListener("message", (e: MessageEvent) => {
+    if (!stagedWork.hold(e.data)) receiveHostMessage(e.data);
+  });
+}
+
+const REPLIES_TO_TYPING: ReadonlySet<unknown> = new Set<HostToWebview["type"]>(["files", "pasteText"]);
+
+const stagedWork = createStagedWork({
+  passes: (message) => REPLIES_TO_TYPING.has((message as { type?: unknown } | null)?.type),
+  receive: (message) => receiveHostMessage(message),
+  failed: (error) => reportWebviewDiagnostic("error", `message handler failed: ${String(error)}`),
+  mustNotWait: () => document.hidden,
+  later: (run) => { setTimeout(run, 0); },
+  now: () => performance.now(),
+});
+finishBeforeUserActs(stagedWork, logsEl);
+
+function receiveHostMessage(raw: unknown): void {
+    const receivedAt = performance.now();
     try {
-    const raw = e.data;
     if (!isHostToWebview(raw)) {
       console.warn("[drop] invalid host message", (raw as { type?: unknown })?.type);
       return;
@@ -2314,9 +2382,10 @@ function initMessageBus(): void {
           todoTab.dropRestore();
           todoShowPending = false;
         }
-        const chosen = openTabOrFirst(hostChosen ?? activeTabId ?? todoReturnTabId);
+        const chosen = openTabOrFirst(hostChosen, activeTabId, msg.restoredFrontTabId, todoReturnTabId);
         if (chosen) {
-          const settled = composerDraftsAfterInit(Object.fromEntries(drafts), activeTabId, chosen, inputEl.value);
+          const typedInto = typedBeforeTab && (activeTabId === null || !tabs.has(activeTabId)) ? chosen : activeTabId;
+          const settled = composerDraftsAfterInit(Object.fromEntries(drafts), typedInto, chosen, inputEl.value);
           drafts.clear();
           for (const [tabId, text] of Object.entries(settled.drafts)) drafts.set(tabId, text);
           inputEl.value = settled.composer;
@@ -2503,6 +2572,10 @@ function initMessageBus(): void {
         if (tabs.has(msg.tab.tabId)) {
           rebuildTabInPlace(msg.tab, false);
           if (msg.activate && activeTabId === activeTabAfterInit) setActiveTab(msg.tab.tabId, false);
+          else if (msg.activate && todoTab.shown && todoReturnTabId === activeTabAfterInit) {
+            todoReturnTabId = msg.tab.tabId;
+            persistState();
+          }
         } else if (msg.replacement && todoTab.shown) {
           addTab(msg.tab);
           todoReturnTabId = msg.tab.tabId;
@@ -2529,6 +2602,10 @@ function initMessageBus(): void {
       }
       case "tabRenamed": {
         tabs.get(msg.tabId)?.rename(msg.title);
+        break;
+      }
+      case "handoffSourceTitle": {
+        tabs.get(msg.tabId)?.fillHandoffSourceTitle(msg.sourceSessionId, msg.title);
         break;
       }
       case "handoffStatus": {
@@ -2611,7 +2688,7 @@ function initMessageBus(): void {
         break;
       }
       case "pickedFiles": {
-        onPickedFiles(msg.reqId, msg.paths);
+        onPickedFiles(msg.tabId, msg.paths);
         break;
       }
       case "copyFilePathResult": {
@@ -2655,7 +2732,7 @@ function initMessageBus(): void {
         accountUsageRequestId = null;
         accountUsage = { seq: msg.seq, fetchedAtMs: msg.fetchedAtMs, state: msg.state, rows: msg.rows };
         settleAccountUsageRequest();
-        if (!usagePanelEl.classList.contains("hidden")) renderUsagePanel();
+        refreshUsagePanel();
         break;
       }
       case "editorContext": {
@@ -2700,7 +2777,7 @@ function initMessageBus(): void {
         break;
       case "tabCleared": {
         if (msg.replaced) dropApprovalDrafts(msg.tab.tabId);
-        rebuildTabInPlace(msg.tab, false);
+        stagedWork.start(rebuildTabSteps(msg.tab, false));
         break;
       }
       case "tabRestored": {
@@ -2715,7 +2792,10 @@ function initMessageBus(): void {
           drafts.delete(msg.tabId);
           attachmentsByTab.delete(msg.tabId);
           forgottenTabIds.add(msg.tabId);
-          if (activeTabId === msg.tabId) activeTabId = null;
+          if (activeTabId === msg.tabId) {
+            activeTabId = null;
+            closeSurfacePopups(null);
+          }
           if (todoReturnTabId === msg.tabId) todoReturnTabId = null;
           todoTab.syncAskTabs();
           persistState();
@@ -2732,8 +2812,9 @@ function initMessageBus(): void {
     }
     } catch (error) {
       reportWebviewDiagnostic("error", `message handler failed: ${String(error)}`);
+    } finally {
+      noteHostMessage(String((raw as { type?: unknown } | null)?.type), receivedAt);
     }
-  });
 }
 
 const attachmentsByTab = new Map<string, PendingAttachmentInfo[]>();
@@ -2785,6 +2866,7 @@ function attachmentElement(tabId: string, im: PendingAttachmentInfo, position: n
   img.onerror = settleAfterLayout;
   img.src = `data:${im.mediaType};base64,${im.data}`;
   img.alt = l10n.t("Attachment {0}", position);
+  img.draggable = false;
   attachLightboxHandlers(img, tabId, { inline: { mediaType: im.mediaType, data: im.data } });
   const rm = document.createElement("button");
   rm.className = "attachment-remove";
@@ -2820,26 +2902,79 @@ function addImageFile(file: File, mediaType: string, totals: PendingImageTotals)
     tabId,
     mediaType: mediaType as ImageAttachment["mediaType"],
     data,
-  }));
+  }), () => tabs.get(tabId)?.addBlock("system", l10n.t("The image could not be read.")));
   return undefined;
 }
 
-let pickFilesSeq = 0;
-let latestPickFilesReqId = -1;
-
 function openFilePicker(): void {
   if (!activeTabId) return;
-  const reqId = ++pickFilesSeq;
-  latestPickFilesReqId = reqId;
-  vscode.postMessage({ type: "pickFiles", reqId, tabId: activeTabId });
+  vscode.postMessage({ type: "pickFiles", tabId: activeTabId });
 }
 
-function onPickedFiles(reqId: number, paths: string[]): void {
-  if (reqId !== latestPickFilesReqId) return;
-  insertFilePaths(paths);
+function onPickedFiles(tabId: string, paths: string[]): void {
+  const tab = tabs.get(tabId);
+  if (!tab || paths.length === 0) return;
+  if (activeTabId === tabId) {
+    insertFilePaths(paths);
+    return;
+  }
+  const draft = drafts.get(tabId) ?? "";
+  drafts.set(tabId, draft + filePathsText(draft, paths, tab.cwd));
+  persistState();
+}
+
+const isAttachableImage = (type: string): boolean => ALLOWED_IMAGE_MEDIA_TYPES.includes(type as ImageAttachment["mediaType"]);
+
+function attachImageFiles(files: readonly File[]): void {
+  if (!tabOpened) {
+    imagesBeforeTab.push(...files);
+    return;
+  }
+  const tabId = activeTabId;
+  if (!tabId) return;
+  const rejections = new Set<ImageAttachRejection>();
+  const totals = pendingImageTotals(attachmentsOf(tabId));
+  for (const file of files) {
+    const rejection = addImageFile(file, file.type, totals);
+    if (rejection !== undefined) rejections.add(rejection);
+  }
+  for (const rejection of rejections) tabs.get(tabId)?.addBlock("system", imageAttachRejectionText(rejection));
+}
+
+function dropOnComposer(e: DragEvent): void {
+  const data = e.dataTransfer;
+  if (!data) return;
+  const { files: uris, skipped } = droppedUris(data.getData(VSCODE_URI_LIST_TYPE), data.getData("text/uri-list"));
+  const files = Array.from(data.files);
+  if (uris.length === 0 && skipped === 0 && files.length === 0) return;
+  e.preventDefault();
+  if (!activeTabId || renderedComposerLock !== null) return;
+  if (skipped > 0) activeTab()?.addBlock("system", droppedItemsSkippedText());
+  if (uris.length > 0) vscode.postMessage({ type: "dropFiles", tabId: activeTabId, uris: uris.slice(0, DROPPED_FILE_MAX_COUNT) });
+  if (uris.length > 0 || skipped > 0) return;
+  const images = files.filter((file) => isAttachableImage(file.type));
+  attachImageFiles(images);
+  if (images.length < files.length) {
+    activeTab()?.addBlock("system", l10n.t("Files dropped from outside VS Code can be attached only if they are PNG, JPEG, GIF or WebP images. Add other files with the + button."));
+  }
+}
+
+function initComposerDrop(): void {
+  const composer = document.getElementById("composer")!;
+  const markDragOver = dragOverMark(composer);
+  composer.addEventListener("dragover", (e) => {
+    const types = e.dataTransfer?.types ?? [];
+    if (!types.includes("Files") && !types.includes(VSCODE_URI_LIST_TYPE)) return;
+    e.preventDefault();
+    const open = renderedComposerLock === null;
+    e.dataTransfer!.dropEffect = open ? "copy" : "none";
+    markDragOver(open);
+  });
+  composer.addEventListener("drop", dropOnComposer);
 }
 
 function initComposer(): void {
+  initComposerDrop();
   actionBtn.onclick = () => {
     const t = activeTab();
     if (!t) return;
@@ -2863,18 +2998,13 @@ function initComposer(): void {
   inputEl.addEventListener("paste", (e) => {
     const items = e.clipboardData?.items;
     if (!items) return;
-    const rejections = new Set<ImageAttachRejection>();
-    const tabId = activeTabId;
-    const totals = pendingImageTotals(attachmentsOf(tabId));
-    for (const item of Array.from(items)) {
-      if (!ALLOWED_IMAGE_MEDIA_TYPES.includes(item.type as ImageAttachment["mediaType"])) continue;
-      const file = item.getAsFile();
-      if (!file) continue;
-      e.preventDefault();
-      const rejection = addImageFile(file, item.type, totals);
-      if (rejection !== undefined) rejections.add(rejection);
-    }
-    if (tabId) for (const rejection of rejections) tabs.get(tabId)?.addBlock("system", imageAttachRejectionText(rejection));
+    const files = Array.from(items)
+      .filter((item) => isAttachableImage(item.type))
+      .map((item) => item.getAsFile())
+      .filter((file): file is File => file !== null);
+    if (files.length === 0) return;
+    e.preventDefault();
+    attachImageFiles(files);
   });
 
   convPrevBtn.onclick = () => {
@@ -2888,8 +3018,10 @@ function initComposer(): void {
   attachBtn.onclick = () => openFilePicker();
 
   inputEl.addEventListener("input", () => {
+    if (!tabOpened) typedBeforeTab = true;
     autosizeComposer();
     persistState();
+    reportComposerDrafts(true);
   });
   newTabBtn.onclick = () => vscode.postMessage({ type: "newTab" });
   handoffBtn.onclick = () => {
@@ -3374,5 +3506,6 @@ for (const [name, step] of [
     reportWebviewDiagnostic("error", `init ${name} failed: ${String(error)}`);
   }
 }
+watchStartupInputLag((line) => reportWebviewDiagnostic("input-lag", line));
 sendReady();
 window.__laisoraBootstrap?.complete();

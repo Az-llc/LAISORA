@@ -9,7 +9,7 @@ import { goalLabel } from "./ask-view";
 import { todoAgentLabel, todoAgentText } from "./todo-links";
 import { measuredSumNote } from "./term";
 import { FAILURE_GLYPH, MARKS, foldGlyph } from "./marks";
-import { buttonElement, setDisclosure, textElement as node } from "./element";
+import { buttonElement, closeOnBackdropClick, setDisclosure, textElement as node } from "./element";
 
 type PlanLaneLabel = (lane: PlanLane) => HTMLElement | null;
 
@@ -74,7 +74,7 @@ export class PlanPanel {
       this.bar.setAttribute("aria-expanded", "false");
       this.returnFocus?.focus();
     });
-    this.dialog.addEventListener("click", event => { if (event.target === this.dialog) this.close(); });
+    closeOnBackdropClick(this.dialog, this.dialog, () => this.close());
     this.dialog.addEventListener("cancel", event => { event.preventDefault(); this.close(); });
     this.barLoader.append(createLoader(12));
     this.bar.type = "button";

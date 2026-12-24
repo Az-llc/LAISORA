@@ -27,6 +27,7 @@ export interface ConversationMessage {
   model?: string;
   restoredApproval?: RestoredApprovalCard;
   remote?: true;
+  interrupted?: true;
 }
 
 export interface ConversationChunkRequest {

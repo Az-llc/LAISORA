@@ -1,6 +1,7 @@
 import * as l10n from "@vscode/l10n";
 import { DISPLAY_NAME_MAX, displayNameLength, normalizeDisplayName } from "../display-name";
-import { buttonElement, element, labellingElement, switchTrack } from "./element";
+import { CLOSE_GLYPH } from "./close-button";
+import { buttonElement, element, labellingElement, setTitleAndAriaLabel, switchTrack } from "./element";
 
 let rowSerial = 0;
 
@@ -56,6 +57,28 @@ export function settingsButton(className: string, text: string, id: string, disa
   button.id = id;
   button.disabled = disabled;
   return button;
+}
+
+export type ChipFocus = { id: string; control: "earlier" | "remove" } | "choice" | null;
+
+export function focusAfterRemove(list: readonly string[], index: number): ChipFocus {
+  const next = list[index + 1] ?? list[index - 1];
+  return next === undefined ? "choice" : { id: next, control: "remove" };
+}
+
+export function chipButton(glyph: string, label: string, disabled: boolean): HTMLButtonElement {
+  const button = setTitleAndAriaLabel(buttonElement("settings-segment", glyph), label);
+  button.disabled = disabled;
+  return button;
+}
+
+export function chipRemoveButton(label: string, disabled: boolean): HTMLButtonElement {
+  return chipButton(CLOSE_GLYPH, l10n.t("Remove {0}", label), disabled);
+}
+
+export function focusIfUnheld(target: HTMLElement | undefined): void {
+  const held = document.activeElement !== null && document.activeElement !== document.body;
+  if (target && !held && !(target as HTMLButtonElement).disabled && !target.closest("[hidden]")) target.focus();
 }
 
 export function switchButton(id: string): HTMLButtonElement {

@@ -63,6 +63,7 @@ import {
   UNOBSERVED_TIME,
 } from "./protocol";
 import type { ResumeHydration, HydrationJournalEntry, HydrationVerdict } from "./resume-hydration";
+import type { ParentParseClaim } from "./session-transcript";
 import type { SessionFactsAccumulator } from "./session-facts";
 import { SessionGuardrail } from "./session-guardrail";
 import { displayTitleFromSummary } from "./session-list";
@@ -189,6 +190,7 @@ export class Session {
   restoredWritesLost?: { sessionId: string; notice: WritesLostShown | undefined };
   resuming = false;
   hydration: ResumeHydration | null = null;
+  resumeParseClaim: ParentParseClaim | undefined;
   hydrationCoverageUnconfirmed = false;
   resumeFilePath: string | undefined;
   effortOverride: "low" | "medium" | "high" | "xhigh" | "max" | undefined;

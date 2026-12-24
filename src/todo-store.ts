@@ -1,12 +1,12 @@
 import { randomBytes } from "node:crypto";
 import { mkdirSync, watch } from "node:fs";
-import { link, mkdir, open, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { link, mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { processAlive } from "./process-alive";
 import { errorCode, retryTransient } from "./transient-fs";
 import { isNonNegativeSafeInteger } from "./number-guards";
 import { IMAGE_EXTENSIONS } from "./image-extensions";
-import { applyTodoOperation, emptyTodoDocument, parseTodoDocument, parseTodoChangeId, todoDocumentJson, todoGenerations, pruneDeletedItems, liveImageNames, TODO_IMAGE_FILE, todoImageRefs, type TodoAuthor, type TodoImageRef, type TodoImageMediaType, type TodoDocument, type TodoOperation, type TodoOperationResult } from "./todo-model";
+import { applyTodoOperation, emptyTodoDocument, parseTodoDocument, parseTodoChangeId, todoDocumentJson, todoGenerations, pruneDeletedItems, liveImageNames, withLiveOwners, type TodoWindowMark, TODO_CONVERSATION_LIVE_MS, TODO_IMAGE_FILE, todoImageRefs, type TodoAuthor, type TodoImageRef, type TodoImageMediaType, type TodoDocument, type TodoOperation, type TodoOperationResult } from "./todo-model";
 
 export const TODO_KEPT_REVISIONS = 20;
 export const TODO_WRITE_WINDOW = 200;
@@ -17,6 +17,7 @@ const TODO_UNCOMMITTED_FILE_MS = 10 * 60_000;
 const REVISION_FILE = /^todo\.(\d+)\.json$/;
 const TEMP_FILE = /^todo\.json\.(\d+)\.[0-9a-f]+\.tmp$/;
 const HOLD_FILE = /^todo\.hold\.(\d+)\.[0-9a-f]+\.json$/;
+const WINDOW_FILE = /^todo\.window\.([0-9a-f-]+)$/;
 const TODO_IMPORTED_REVISION_MAX = 2 ** 40;
 
 export const todoRevisionFile = (revision: number) => `todo.${revision}.json`;
@@ -24,12 +25,21 @@ const ownedFileTag = () => `${process.pid}.${randomBytes(6).toString("hex")}`;
 const todoTempFile = () => `todo.json.${ownedFileTag()}.tmp`;
 const todoHoldFile = () => `todo.hold.${ownedFileTag()}.json`;
 
+const windowFile = (owner: string) => `todo.window.${owner}`;
+
 const newGenerationId = () => randomBytes(8).toString("hex");
 
 function parsedHold(text: string): string[] | undefined {
   try {
     const value: unknown = JSON.parse(text);
     return Array.isArray(value) && value.every(entry => typeof entry === "string") ? value : undefined;
+  } catch { return undefined; }
+}
+
+function parsedWindowMark(text: string): TodoWindowMark | undefined {
+  try {
+    const value = JSON.parse(text) as Partial<TodoWindowMark> | null;
+    return isNonNegativeSafeInteger(value?.at) && Array.isArray(value?.sessions) ? { at: value.at, sessions: value.sessions } : undefined;
   } catch { return undefined; }
 }
 
@@ -57,12 +67,47 @@ export class TodoStore {
   private readonly corruptLogged = new Set<number>();
   private readonly heldLogged = new Set<number>();
   private readonly imageRefs = new Map<number, readonly TodoImageRef[]>();
+  private parsed: { readonly key: string; readonly document: Promise<TodoDocument> } | undefined;
 
   constructor(readonly directory: string, private readonly log: (message: string) => void = () => {}) {}
 
   async read(): Promise<TodoDocument> {
     const document = await this.load();
-    return { ...document, items: pruneDeletedItems(document.items, Date.now()) };
+    return { ...document, items: withLiveOwners(pruneDeletedItems(document.items, Date.now()), await this.liveWindows()) };
+  }
+
+  async keepWindow(owner: string, sessions: readonly string[]): Promise<void> {
+    const mark: TodoWindowMark = { at: Date.now(), sessions };
+    await this.replaceFile(windowFile(owner), JSON.stringify(mark)).catch(error => this.log(`[todo] could not write ${windowFile(owner)}: ${String(error)}`));
+  }
+
+  async releaseWindow(owner: string): Promise<void> {
+    await rm(join(this.directory, windowFile(owner)), { force: true }).catch(error => this.log(`[todo] could not remove ${windowFile(owner)}: ${String(error)}`));
+  }
+
+  private async replaceFile(name: string, text: string): Promise<void> {
+    const temp = join(this.directory, todoTempFile());
+    try {
+      await retryTransient(() => writeFile(temp, text));
+      await retryTransient(() => rename(temp, join(this.directory, name)));
+    } catch (error) {
+      await rm(temp, { force: true }).catch(() => undefined);
+      throw error;
+    }
+  }
+
+  private async liveWindows(): Promise<Map<string, TodoWindowMark>> {
+    const marks = new Map<string, TodoWindowMark>();
+    for (const name of await readdir(this.directory).catch(() => [] as string[])) {
+      const owner = WINDOW_FILE.exec(name)?.[1];
+      const mark = owner === undefined ? undefined : await this.windowMark(name);
+      if (owner !== undefined && mark !== undefined) marks.set(owner, mark);
+    }
+    return marks;
+  }
+
+  private async windowMark(name: string): Promise<TodoWindowMark | undefined> {
+    return retryTransient(() => readFile(join(this.directory, name), "utf8")).then(parsedWindowMark, () => undefined);
   }
 
   async apply(operation: TodoOperation, author: TodoAuthor): Promise<TodoOperationResult> {
@@ -83,16 +128,12 @@ export class TodoStore {
   }
 
   async holdImages(names: readonly string[]): Promise<() => Promise<void>> {
-    const hold = join(this.directory, todoHoldFile());
-    const temp = join(this.directory, todoTempFile());
+    const holdName = todoHoldFile();
+    const hold = join(this.directory, holdName);
     try {
       await mkdir(this.directory, { recursive: true });
-      await retryTransient(() => writeFile(temp, JSON.stringify(names)));
-      await retryTransient(() => rename(temp, hold));
-    } catch (error) {
-      await rm(temp, { force: true }).catch(() => undefined);
-      throw new TodoStoreError("io", error);
-    }
+      await this.replaceFile(holdName, JSON.stringify(names));
+    } catch (error) { throw new TodoStoreError("io", error); }
     return () => rm(hold, { force: true }).catch(error => this.log(`[todo] could not remove ${hold}: ${String(error)}`));
   }
 
@@ -179,19 +220,10 @@ export class TodoStore {
       if (revisions.length === 0) return emptyTodoDocument();
       let vanished = false;
       for (const revision of revisions) {
-        let text: string;
-        try { text = await retryTransient(() => readFile(join(this.directory, todoRevisionFile(revision)), "utf8")); }
+        try { return { ...await this.parsedRevision(revision), revision: revisions[0] }; }
         catch (error) {
           if (errorCode(error) === "ENOENT") { vanished = true; break; }
-          throw new TodoStoreError("io", error);
-        }
-        try {
-          return { ...parseTodoDocument(text, count => {
-            if (!this.heldLogged.has(revision)) this.log(`[todo] ${todoRevisionFile(revision)}: ${count} unreadable value(s) kept in the file and left out of the view`);
-            this.heldLogged.add(revision);
-          }), revision: revisions[0] };
-        }
-        catch {
+          if (error instanceof TodoStoreError) throw error;
           if (!this.corruptLogged.has(revision)) this.log(`[todo] ${todoRevisionFile(revision)} could not be read; using an earlier revision`);
           this.corruptLogged.add(revision);
         }
@@ -199,6 +231,22 @@ export class TodoStore {
       if (!vanished) throw new TodoStoreError("corrupt");
     }
     throw new TodoStoreError("io");
+  }
+
+  // Callers share the returned document and must not change it in place.
+  private async parsedRevision(revision: number): Promise<TodoDocument> {
+    const file = join(this.directory, todoRevisionFile(revision));
+    const io = (error: unknown): never => { throw errorCode(error) === "ENOENT" ? error : new TodoStoreError("io", error); };
+    const info = await retryTransient(() => stat(file)).catch(io);
+    const key = [revision, info.ino, info.size, info.mtimeMs].join(":");
+    if (this.parsed?.key === key) return this.parsed.document;
+    const document = retryTransient(() => readFile(file)).catch(io).then(bytes => parseTodoDocument(bytes.toString("utf8"), count => {
+      if (!this.heldLogged.has(revision)) this.log(`[todo] ${todoRevisionFile(revision)}: ${count} unreadable value(s) kept in the file and left out of the view`);
+      this.heldLogged.add(revision);
+    }));
+    const entry = this.parsed = { key, document };
+    document.catch(() => { if (this.parsed === entry) this.parsed = undefined; });
+    return document;
   }
 
   private async publish(document: TodoDocument): Promise<boolean> {
@@ -302,7 +350,7 @@ export class TodoStore {
     for (const name of names) {
       const revision = REVISION_FILE.exec(name);
       const temp = TEMP_FILE.exec(name) ?? HOLD_FILE.exec(name);
-      const stale = revision ? Number(revision[1]) <= written - TODO_KEPT_REVISIONS : temp ? !processAlive(Number(temp[1])) : false;
+      const stale = WINDOW_FILE.test(name) ? Date.now() - ((await this.windowMark(name))?.at ?? 0) >= TODO_CONVERSATION_LIVE_MS : revision ? Number(revision[1]) <= written - TODO_KEPT_REVISIONS : temp ? !processAlive(Number(temp[1])) : false;
       if (stale) await rm(join(this.directory, name), { force: true }).catch(error => this.log(`[todo] could not remove ${name}: ${String(error)}`));
     }
   }

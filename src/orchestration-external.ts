@@ -23,7 +23,7 @@ import { trackSettled } from "./track-settled";
 export { tokenUsage, parseAgyModels, parseCodexModels } from "./orchestration-executors";
 export type { TokenUsage } from "./orchestration-executors";
 export const WINDOWS_COMMAND_LINE_UTF16_LIMIT = 32767;
-export const EXTERNAL_COMMAND_LINE_EXCEEDED = "R-ORC-12: task prompt exceeds the executor command-line limit";
+export const EXTERNAL_COMMAND_LINE_EXCEEDED = "R-ORC-0012: task prompt exceeds the executor command-line limit";
 export interface ExternalRunRecord {
   readonly kind: "external";
   readonly toolUseId?: string;
@@ -180,17 +180,40 @@ export function decodeAgentRunRecord(raw: unknown): AgentRunRecord | undefined {
   return Object.freeze({ ...r, usage: tokenUsage(r.usage) }) as unknown as AgentRunRecord;
 }
 
+interface RunRecordLines {
+  readonly raws: readonly unknown[];
+  readonly unparseableLines: number;
+}
+
+const runRecordReads = new Map<string, Promise<RunRecordLines>>();
+
+// Tabs restored together ask at the same moment; the size keeps a reader from joining a read that began before a later append.
+async function runRecordLines(file: string): Promise<RunRecordLines> {
+  const id = `${file}|${(await stat(file)).size}`;
+  let read = runRecordReads.get(id);
+  if (read === undefined) {
+    read = readFile(file, "utf8").then(text => {
+      const raws: unknown[] = [];
+      let unparseableLines = 0;
+      for (const line of text.split("\n").slice(0, -1)) {
+        if (!line.trim()) continue;
+        try { raws.push(JSON.parse(line)); } catch { unparseableLines++; }
+      }
+      return { raws, unparseableLines };
+    }).finally(() => runRecordReads.delete(id));
+    runRecordReads.set(id, read);
+  }
+  return read;
+}
+
 export async function readRunRecords(directory: string, select: (raw: Record<string, unknown>) => boolean = () => true,
   countsUnreadable: (raw: Record<string, unknown>) => boolean = select) {
-  let text: string;
-  try { text = await readFile(runRecordsFile(directory), "utf8"); }
+  let lines: RunRecordLines;
+  try { lines = await runRecordLines(runRecordsFile(directory)); }
   catch (error) { return { runs: [] as OrchestrationRunRecord[], unreadableLines: 0, readError: (error as NodeJS.ErrnoException).code !== "ENOENT" }; }
   const runs: OrchestrationRunRecord[] = [];
-  let unreadableLines = 0;
-  for (const line of text.split("\n").slice(0, -1)) {
-    if (!line.trim()) continue;
-    let raw: unknown;
-    try { raw = JSON.parse(line); } catch { unreadableLines++; continue; }
+  let unreadableLines = lines.unparseableLines;
+  for (const raw of lines.raws) {
     if (!raw || typeof raw !== "object" || !select(raw as Record<string, unknown>)) continue;
     const run = decodeExternalRunRecord(raw) ?? decodeAgentRunRecord(raw);
     if (run) runs.push(run); else if (countsUnreadable(raw as Record<string, unknown>)) unreadableLines++;
@@ -242,14 +265,14 @@ export function externalDescription(rows: readonly ExternalRow[]): string {
 }
 
 export function externalPrompt(executor: ExternalRow["executor"], input: ExternalInput, role?: string): string {
-  if (input.files?.some((file) => !isAbsolute(file))) throw new Error("R-ORC-12: files must be absolute paths");
+  if (input.files?.some((file) => !isAbsolute(file))) throw new Error("R-ORC-0012: files must be absolute paths");
   const { preamble: readOnlyPreamble, workerPreamble } = EXECUTORS[executor];
   const preamble = isEditingRole(role) ? workerPreamble : readOnlyPreamble;
   return `${preamble}\nAllowed absolute file paths:\n${(input.files ?? []).map((file) => JSON.stringify(file)).join("\n")}\nDiff:\n${input.diff ?? ""}\nTask:\n${input.prompt}`;
 }
 
 export function externalArgv(row: ExternalRow, cwd: string, minutes: number, prompt: string, outside?: readonly string[]): string[] {
-  if (!isExternalRows([row]) || !isExternalTimeout(minutes) || !isAbsolute(cwd)) throw new Error("R-ORC-12: invalid executor settings");
+  if (!isExternalRows([row]) || !isExternalTimeout(minutes) || !isAbsolute(cwd)) throw new Error("R-ORC-0012: invalid executor settings");
   return EXECUTORS[row.executor].argv!(row.model, row.effort, cwd, minutes, prompt, row.role, outside);
 }
 export function parseExternalOutput(executor: ExternalRow["executor"], output: string, exitCode: number | null, stderr?: string): { outcome: ExternalRunRecord["outcome"]; answer: string; reason?: string; usage?: TokenUsage } {
@@ -268,7 +291,7 @@ export async function killExternalTree(pid: number, spawnChild: ExternalSpawn = 
 export function externalLaunch(executable: string, args: string[], env: NodeJS.ProcessEnv, platform = process.platform) {
   if (platform !== "win32" || !executable.toLowerCase().endsWith(".cmd")) return { executable, args, env };
   const script = readFileSync(executable, "utf8").match(/"%(?:dp0%|~dp0)[\\/]([^"\r\n]+\.(?:[cm]?js))"/i)?.[1];
-  if (!script) throw new Error("R-ORC-12: unsupported executable shim");
+  if (!script) throw new Error("R-ORC-0012: unsupported executable shim");
   const entry = resolve(dirname(executable), script.replace(/\\/g, "/"));
   accessSync(entry, constants.F_OK);
   return extensionNodeLaunch(entry, args, env);
@@ -346,10 +369,10 @@ async function capture(executable: string, args: string[], cwd: string | undefin
         try {
           if (!child.pid) throw new Error("external executor process id unavailable");
           await (deps.killTree ?? killExternalTree)(child.pid);
-          finish(null, status, status === "timeout" ? "R-ORC-11: external executor timed out." : EXTERNAL_STOPPED);
+          finish(null, status, status === "timeout" ? "R-ORC-0011: external executor timed out." : EXTERNAL_STOPPED);
         } catch (error) {
           finish(null, status === "timeout" ? "timeout" : "failed", runFailureReason(
-            status === "timeout" ? "R-ORC-11: external executor timed out; process tree termination failed" : "R-ORC-13: external executor stop failed; process tree termination failed", error));
+            status === "timeout" ? "R-ORC-0011: external executor timed out; process tree termination failed" : "R-ORC-0013: external executor stop failed; process tree termination failed", error));
         }
       })();
     };
@@ -357,12 +380,12 @@ async function capture(executable: string, args: string[], cwd: string | undefin
     if (deps.signal?.aborted) { finish(null, "stopped", EXTERNAL_STOPPED); return; }
     try {
       child = spawnExternalChild(executable, args, env, deps, "ignore", cwd);
-    } catch (error) { captureSpawnCode(error); finish(null, "failed", runFailureReason("R-ORC-13: external executor launch failed", error)); return; }
+    } catch (error) { captureSpawnCode(error); finish(null, "failed", runFailureReason("R-ORC-0013: external executor launch failed", error)); return; }
     child.stdout?.setEncoding("utf8");
     child.stdout?.on("data", (data) => { output = (output + data.toString()).slice(0, maxOutput); });
     child.stderr?.setEncoding("utf8");
     child.stderr?.on("data", (data) => { stderr = (stderr + data.toString()).slice(-EXTERNAL_STDERR_TAIL_MAX); });
-    child.once("error", (error) => { if (!terminating) { captureSpawnCode(error); finish(null, "failed", runFailureReason("R-ORC-13: external executor process failed", error)); } });
+    child.once("error", (error) => { if (!terminating) { captureSpawnCode(error); finish(null, "failed", runFailureReason("R-ORC-0013: external executor process failed", error)); } });
     child.once("exit", (code) => {
       if (terminating || settled) return;
       exited = true;
@@ -427,7 +450,7 @@ async function captureModelRpc(executable: string, env: NodeJS.ProcessEnv, limit
       const failedList = (reason: string) => finishList({ state: "failed", reason });
       const failedFor = (error: unknown, failure: string) => failedList(modelListFailureReason(error, failure));
       const sendList = (message: object) => {
-        if (!child?.stdin?.writable) throw new Error("R-ORC-12: model-list stdin unavailable");
+        if (!child?.stdin?.writable) throw new Error("R-ORC-0012: model-list stdin unavailable");
         child.stdin.write(`${JSON.stringify(message)}\n`, (error) => { if (error) failedList("model-list-write-failed"); });
       };
       try {
@@ -452,7 +475,7 @@ async function captureModelRpc(executable: string, env: NodeJS.ProcessEnv, limit
               buffer = buffer.slice(newline + 1);
               if (!line.trim()) continue;
               const response = JSON.parse(line);
-              if (!response || typeof response !== "object") throw new Error("R-ORC-12: invalid response");
+              if (!response || typeof response !== "object") throw new Error("R-ORC-0012: invalid response");
               if (response.id !== requestId) continue;
               if (response.error || !response.result) { failedList("model-list-rpc-failed"); return; }
               if (requestId === 1) {
@@ -515,11 +538,11 @@ async function configuredWorktree(common: string): Promise<string | undefined> {
 export async function resolveExternalCwd(conversationCwd: string, requested: string | undefined,
   worktrees = registeredWorktrees, commonDir = gitCommonDir): Promise<string> {
   if (requested !== undefined && (typeof requested !== "string" || !requested.trim())) {
-    throw new Error("R-ORC-35: cwd must be a non-empty path.");
+    throw new Error("R-ORC-0035: cwd must be a non-empty path.");
   }
   const candidate = realPathOrNearestSync(resolve(conversationCwd, requested ?? "."));
   const root = realPathOrNearestSync(conversationCwd);
-  if (!candidate || !root) throw new Error("R-ORC-35: cwd real path could not be resolved.");
+  if (!candidate || !root) throw new Error("R-ORC-0035: cwd real path could not be resolved.");
   if (pathIsInside(root, candidate)) return candidate;
   for (const registered of await worktrees(root)) {
     const real = realPathOrNearestSync(registered);
@@ -540,7 +563,7 @@ export async function resolveExternalCwd(conversationCwd: string, requested: str
       if (real && pathIsInside(real, candidate)) return candidate;
     }
   }
-  throw new Error("R-ORC-35: cwd is outside the conversation directory, its registered git worktrees, and worktrees of repositories inside it.");
+  throw new Error("R-ORC-0035: cwd is outside the conversation directory, its registered git worktrees, and worktrees of repositories inside it.");
 }
 
 async function controlGit(args: string[], cwd: string): Promise<string | undefined> {
@@ -949,8 +972,8 @@ export function remainingRunTimeoutMs(totalMs: number, waitedMs: number): number
   return Math.max(1, totalMs - Math.max(0, waitedMs));
 }
 
-const EXTERNAL_STOPPED = "R-ORC-13: external executor stopped.";
-export const EXTERNAL_UPDATE_WAIT_TIMEOUT = "R-ORC-13: external executor timed out while its CLI was being updated.";
+const EXTERNAL_STOPPED = "R-ORC-0013: external executor stopped.";
+export const EXTERNAL_UPDATE_WAIT_TIMEOUT = "R-ORC-0013: external executor timed out while its CLI was being updated.";
 
 function pause(update: Promise<void> | undefined, signal: AbortSignal | undefined, deadline: number): Promise<void> {
   return new Promise((resolveWait) => {
@@ -997,7 +1020,7 @@ export async function runExternal(...args: Parameters<typeof runExternalUntracke
 
 async function runExternalUntracked(row: ExternalRow, input: ExternalInput, options: { cwd: string; configDir?: string; timeoutMinutes: number; apiKeyPolicy?: ApiKeyPolicy }, deps: ExternalDependencies = {}) {
   const started = Date.now();
-  let parsed: ReturnType<typeof parseExternalOutput> = { outcome: "failed", answer: "R-ORC-13: external executor not found." };
+  let parsed: ReturnType<typeof parseExternalOutput> = { outcome: "failed", answer: "R-ORC-0013: external executor not found." };
   let args: string[];
   let cwd: string | undefined;
   let attestation: CodexAttestation | undefined;
@@ -1008,8 +1031,8 @@ async function runExternalUntracked(row: ExternalRow, input: ExternalInput, opti
   try {
     cwd = await resolveExternalCwd(options.cwd, input.cwd, deps.worktrees, deps.commonDir);
   } catch (error) {
-    parsed = { outcome: "refused", answer: error instanceof Error && error.message.startsWith("R-ORC-35:")
-      ? error.message : "R-ORC-35: registered git worktrees could not be read." };
+    parsed = { outcome: "refused", answer: error instanceof Error && error.message.startsWith("R-ORC-0035:")
+      ? error.message : "R-ORC-0035: registered git worktrees could not be read." };
     return completedRun();
   }
   if (deps.signal?.aborted) return stoppedRun();
@@ -1028,8 +1051,8 @@ async function runExternalUntracked(row: ExternalRow, input: ExternalInput, opti
     args = externalArgv(row, cwd, options.timeoutMinutes, base, outside);
   } catch (error) {
     parsed = { outcome: "failed", answer: error instanceof Error && [
-        EXTERNAL_COMMAND_LINE_EXCEEDED, EXTERNAL_OUTSIDE_TOO_LONG, EXTERNAL_OUTSIDE_UNKNOWN, "R-ORC-12: files must be absolute paths", "R-ORC-12: invalid executor settings", "R-ORC-12: unsupported executable shim",
-      ].includes(error.message) ? error.message : runFailureReason("R-ORC-12: invalid external executor input or settings.", error) };
+        EXTERNAL_COMMAND_LINE_EXCEEDED, EXTERNAL_OUTSIDE_TOO_LONG, EXTERNAL_OUTSIDE_UNKNOWN, "R-ORC-0012: files must be absolute paths", "R-ORC-0012: invalid executor settings", "R-ORC-0012: unsupported executable shim",
+      ].includes(error.message) ? error.message : runFailureReason("R-ORC-0012: invalid external executor input or settings.", error) };
     return completedRun();
   }
   if (deps.signal?.aborted) return stoppedRun();
@@ -1044,7 +1067,7 @@ async function runExternalUntracked(row: ExternalRow, input: ExternalInput, opti
         : result.reason ? { outcome: "failed", answer: result.reason } : parseExternalOutput(row.executor, result.output, result.code, result.stderr);
     } else return completedRun();
   } catch (error) {
-    parsed = { outcome: "failed", answer: runFailureReason("R-ORC-13: external executor failed.", error) };
+    parsed = { outcome: "failed", answer: runFailureReason("R-ORC-0013: external executor failed.", error) };
   } finally {
     if (snapshot) {
       controlWarning = await compareControlFiles(snapshot).catch(() => "control-file snapshot incomplete.");

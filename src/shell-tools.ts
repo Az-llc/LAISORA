@@ -582,6 +582,10 @@ export function programName(word: string): string {
   return base.replace(/\.(exe|cmd|bat)$/i, "").toLowerCase();
 }
 
+export const PYTHON_PROGRAM_SOURCE = String.raw`py(?:thon(?:\d+(?:\.\d+)*)?)?w?`;
+const PYTHON_PROGRAM_RE = new RegExp(`^${PYTHON_PROGRAM_SOURCE}$`, "i");
+export const isPythonProgram = (program: string): boolean => PYTHON_PROGRAM_RE.test(program);
+
 export const SHELL_CONDITION_WORD_LIST = ["if", "then", "else", "elif", "elseif", "do", "while", "until", "!"] as const;
 const SHELL_CONDITION_WORDS: ReadonlySet<string> = new Set(SHELL_CONDITION_WORD_LIST);
 const POWERSHELL_VARIABLE_RE = /^\$[A-Za-z_][\w:]*$/;
@@ -621,10 +625,13 @@ const TRANSPARENT_WRAPPERS: ReadonlyMap<string, WrapperSyntax> = new Map([
     "-w", "--no-wrap", "-r", "--no-rerun", "-x", "--exec"], values: ["-n", "--interval", "-q", "--equexit", "-s", "--shotsdir"], shell: true, direct: ["-x", "--exec"] }],
 ]);
 
+export const isTransparentWrapper = (word: string): boolean => TRANSPARENT_WRAPPERS.has(programName(word));
+
 export interface SegmentProgram {
   readonly index: number;
   readonly writes: readonly string[];
   readonly unclassified: boolean;
+  readonly probableIndex?: number;
   readonly script?: number;
 }
 
@@ -645,8 +652,13 @@ export function segmentProgram(segment: Pick<ShellSegment, "words" | "quoted">):
     if (bare(index) && (POWERSHELL_ATTACHED_ASSIGNMENT_RE.test(words[index]) || POWERSHELL_CAST_RE.test(words[index]))) { index++; continue; }
     const syntax = TRANSPARENT_WRAPPERS.get(programName(word));
     if (!syntax) return { index, writes, unclassified: false };
-    const unclassified = { index, writes, unclassified: true };
+    const wrapperAt = index;
     let next = index + 1, direct = false;
+    const unclassified = (): SegmentProgram => {
+      if (!syntax.operand) return { index: wrapperAt, writes, unclassified: true };
+      while (words[next]?.startsWith("-")) next++;
+      return { index: wrapperAt, writes, unclassified: true, probableIndex: next + 1 };
+    };
     while (next < words.length) {
       const option = words[next];
       direct ||= syntax.direct?.includes(option) ?? false;
@@ -657,9 +669,9 @@ export function segmentProgram(segment: Pick<ShellSegment, "words" | "quoted">):
       const name = option.startsWith("--") ? option.split("=", 1)[0] : option.slice(0, 2);
       const attached = name === option ? undefined : option.slice(name.length + (option.startsWith("--") ? 1 : 0));
       const writing = syntax.writes?.includes(name) ?? false;
-      if (!writing && !syntax.values.includes(name)) return unclassified;
+      if (!writing && !syntax.values.includes(name)) return unclassified();
       const value = attached ?? words[next + 1];
-      if (value === undefined) return unclassified;
+      if (value === undefined) return unclassified();
       if (writing) writes.push(value);
       next += attached === undefined ? 2 : 1;
     }

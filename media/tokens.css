@@ -39,7 +39,7 @@
   --conv-gutter: var(--l-space-11);
 }
 
-/* R-RFM-04: only reply body text follows --reply-font-scale (src/webview/reply-format.ts#installReplyFormat). */
+/* R-RFM-0004: only reply body text follows --reply-font-scale (src/webview/reply-format.ts#installReplyFormat). */
 :root, .assistant-seg, .block.assistant, .block.assistant > :is(.turn-label, .conv-clipped-more, .conv-clipped-error) {
   --l-code: calc(12px * var(--l-type-scale));
   --l-title: calc(18px * var(--l-type-scale));

@@ -6,6 +6,7 @@ import { RENAME_TITLE_MAX, type ApiKeyPolicy } from "./protocol";
 import { resolveClaudeCodeExecutable } from "./claudeCliResolver";
 import * as l10n from "@vscode/l10n";
 import { isObjectRecord } from "./object-record";
+import { clipText } from "./text-clip";
 
 function buildRecordPrompt(instructions: readonly string[], digest: string): string {
   return [
@@ -37,7 +38,7 @@ export function sanitizeSessionName(value: string): string {
 }
 
 export function buildSessionDigest(userTexts: readonly string[], toolCallCount: number, agentCount: number): string {
-  const clip = (t: string): string => (t.length > 400 ? `${t.slice(0, 399)}…` : t);
+  const clip = (t: string): string => clipText(t, 400);
   const head = userTexts.slice(0, 4).map(clip);
   const tail = userTexts.length > 8 ? userTexts.slice(-4).map(clip) : userTexts.slice(4).map(clip);
   const lines: string[] = [];

@@ -1,3 +1,4 @@
+import { noteForegroundActivity } from "./background-pace";
 import * as vscode from "vscode";
 import * as l10n from "@vscode/l10n";
 
@@ -19,11 +20,13 @@ import { output } from "./host-context";
 import { handleInspectorMessage } from "./inspector-wiring";
 import { handleSessionFileMessage } from "./session-list-wiring";
 import { handleTodoMessage, openTodoConversation, setTodoDrawerFocus, todoFromReply } from "./todo-surface";
-import { isWebviewToHost, rejectedSend, rejectedTodoEditId, SEND_TEXT_MAX_LEN } from "./protocol";
+import { isWebviewToHost, rejectedSend, rejectedTodoEditId, SEND_TEXT_MAX_LEN, type WebviewToHost } from "./protocol";
 import { editAskMarks } from "./ask-marks";
 import type { SessionStore } from "./store-surfaces";
 
 const openingElicitations = new Set<string>();
+
+const USER_ACTIONS: ReadonlySet<WebviewToHost["type"]> = new Set(["send", "attachImage", "removeAttachment", "composerDrafts", "newTab", "closeTab", "clearTab", "queryFiles", "pickFiles", "dropFiles", "todoEdit"]);
 
 export async function handleWebviewMessage(
   st: SessionStore,
@@ -53,6 +56,7 @@ export async function handleWebviewMessage(
     output.appendLine(`[drop] message for unknown tab: ${msg.type} ${msg.tabId}`);
     return;
   }
+  if (USER_ACTIONS.has(msg.type) || msg.type === "activeTab" && msg.user === true) noteForegroundActivity();
   if (msg.type === "activeTab" && msg.user === true || msg.type === "send" || msg.type === "newTab" || msg.type === "composerFocus" && msg.focused) st.noteInteraction(sender);
   try {
     switch (msg.type) {
@@ -103,6 +107,7 @@ export async function handleWebviewMessage(
         break;
       case "queryFiles":
       case "pickFiles":
+      case "dropFiles":
       case "openFile":
       case "copyFilePath":
       case "exportTab":

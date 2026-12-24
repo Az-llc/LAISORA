@@ -45,7 +45,7 @@ export async function listClaudeModels(cwd: string, log: (message: string) => vo
   let listedResult: Extract<ExternalModelsState, { state: "ok" }> | undefined;
   const failed = (error: unknown): ExternalModelsState => {
     const reason = failureReason ?? modelListFailureReason(error);
-    log(`R-ORC-25: Claude ${reason}`);
+    log(`R-ORC-0025: Claude ${reason}`);
     return { state: "failed", reason };
   };
   let stopForFailure: (result: ExternalModelsState) => void;
@@ -58,14 +58,14 @@ export async function listClaudeModels(cwd: string, log: (message: string) => vo
           : event.kind === "account_error" ? event.reason : undefined;
         if (reason && !failureReason) {
           failureReason = reason;
-          log(`R-ORC-39: Claude ${reason}`);
+          log(`R-ORC-0039: Claude ${reason}`);
           stopForFailure({ state: "failed", reason });
         }
       }, log: () => {} });
   } catch (error) { return failed(error); }
   let disposing: Promise<void> | undefined;
   const dispose = (): Promise<void> => {
-    disposing ??= conv.dispose().catch((error: unknown) => { log(`R-ORC-25: Claude dispose ${runFailureReason("dispose-failed", error)}`); });
+    disposing ??= conv.dispose().catch((error: unknown) => { log(`R-ORC-0025: Claude dispose ${runFailureReason("dispose-failed", error)}`); });
     return disposing;
   };
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -78,7 +78,7 @@ export async function listClaudeModels(cwd: string, log: (message: string) => vo
           if (failureReason) return { state: "failed", reason: failureReason };
           const result = claudeAliasModels(await conv.supportedModels());
           if (failureReason) return { state: "failed", reason: failureReason };
-          if (result.state === "failed") log(`R-ORC-25: Claude ${result.reason}`);
+          if (result.state === "failed") log(`R-ORC-0025: Claude ${result.reason}`);
           else if (result.state === "ok") {
             listedResult = result;
             for (const alias of ["opus", "sonnet"]) {
@@ -97,7 +97,7 @@ export async function listClaudeModels(cwd: string, log: (message: string) => vo
       })(),
       new Promise<ExternalModelsState>((resolve) => {
         timer = setTimeout(() => {
-          log("R-ORC-25: Claude timeout");
+          log("R-ORC-0025: Claude timeout");
           void dispose().then(() => resolve(listedResult ?? { state: "failed", reason: MODEL_LIST_REASON.timeout }));
         }, timeoutMs);
       }),

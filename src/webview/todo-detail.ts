@@ -66,7 +66,7 @@ import {
 import { todoMoveSteps } from "./todo-organize";
 import { localDateKey, todoRootGroup } from "./todo-rows";
 import { MARKS } from "./marks";
-import { element as todoEl, focusAtEnd, labelledElement, markDropSide, menuTrigger, textInput, togglePressed } from "./element";
+import { closeOnBackdropClick, dragOverMark, element as todoEl, focusAtEnd, labelledElement, markDropSide, menuTrigger, textInput, togglePressed } from "./element";
 import { todoGroupLabel } from "../todo-labels";
 
 export interface TodoGroupPlaces {
@@ -106,6 +106,12 @@ const FOLDABLE: ReadonlySet<TodoDetailSection> = new Set(["note", "memo", "docs"
 const isImageType = (type: string): type is TodoImageMediaType => type in IMAGE_EXTENSIONS;
 const MEMO_REST: readonly WorkMemoSection[] = ["decisions", "open", "files"];
 const firstLine = (text: string) => text.split("\n").find(line => line.trim()) ?? "";
+export function memoSectionsCutAbove(item: Pick<TodoDetailItem, "state" | "workMemo">): WorkMemoSection[] {
+  const text = (section: WorkMemoSection) => item.workMemo[section]?.text ?? "";
+  if (item.state === "done") return text("next") ? ["next"] : [];
+  return (["current", "next"] as const).filter(section => text(section).includes("\n"));
+}
+
 const IMAGE_CACHE_MAX = 50;
 const FOCUSABLE = "button:not([disabled]), input:not([disabled]):not([type=\"file\"]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex=\"-1\"])";
 
@@ -147,10 +153,8 @@ export class TodoDetail {
   constructor(private readonly host: TodoDetailHost) {
     this.root = todoEl("div", "todo-dlg-wrap");
     this.root.hidden = true;
-    this.root.addEventListener("pointerdown", (e) => {
-      if (e.target === this.root) this.hide();
-    });
     this.dialog = todoEl("div", "todo-dlg");
+    closeOnBackdropClick(this.root, this.dialog, () => this.hide());
     this.dialog.setAttribute("role", "dialog");
     this.dialog.setAttribute("aria-modal", "true");
     this.dialog.setAttribute("aria-label", l10n.t("Item details"));
@@ -165,18 +169,15 @@ export class TodoDetail {
       e.preventDefault();
       for (const file of files) if (file) this.addImage(file);
     });
+    const markDragOver = dragOverMark(this.dialog);
     this.dialog.addEventListener("dragover", (e) => {
       if (!e.dataTransfer?.types.includes("Files")) return;
       e.preventDefault();
-      this.dialog.classList.add("drag-over");
-    });
-    this.dialog.addEventListener("dragleave", (e) => {
-      if (e.target === this.dialog) this.dialog.classList.remove("drag-over");
+      markDragOver(true);
     });
     this.dialog.addEventListener("drop", (e) => {
       if (!e.dataTransfer?.types.includes("Files")) return;
       e.preventDefault();
-      this.dialog.classList.remove("drag-over");
       for (const file of Array.from(e.dataTransfer.files)) if (isImageType(file.type)) this.addImage(file);
     });
     this.typing = new TodoTypingGuard(this.dialog, () => this.render());
@@ -403,7 +404,7 @@ export class TodoDetail {
       if (item.guesses?.priority) priority.append(todoGuessMark(item.guesses.priority));
       add(priority);
     }
-    const dates = todoDateEl(item, localDateKey(new Date()), "todo-dlg-dates");
+    const dates = todoDateEl(item, todoFinishedIds(this.host.items()).has(item.id), localDateKey(new Date()), "todo-dlg-dates");
     if (dates.childElementCount > 0) {
       if (item.guesses?.due) dates.append(todoGuessMark(item.guesses.due));
       add(dates);
@@ -575,8 +576,7 @@ export class TodoDetail {
         break;
       case "memo": {
         if (item.memoStaleSince !== undefined) body.append(this.staleNote(item.memoStaleSince));
-        const multi = (["current", "next"] as const).filter(section => (item.workMemo[section]?.text ?? "").includes("\n"));
-        for (const section of [...multi, ...MEMO_REST]) {
+        for (const section of [...memoSectionsCutAbove(item), ...MEMO_REST]) {
           const memo = item.workMemo[section];
           const row = todoEl("div", "todo-mr");
           const value = todoEl("div", "todo-mv");
@@ -591,6 +591,7 @@ export class TodoDetail {
         body.append(todoEl("p", "todo-kids-line", this.kidsLine(kids)));
         const list = todoEl("ul", "todo-kids");
         const today = localDateKey(new Date());
+        const finished = todoFinishedIds(this.host.items());
         for (const kid of kids) {
           const row = todoEl("li", `todo-kid st-${kid.state}`);
           const color = this.host.colorOf(kid.id);
@@ -598,7 +599,7 @@ export class TodoDetail {
           const open = todoButton("todo-kid-t", "", () => this.show(kid.id), l10n.t("Open the details"));
           open.append(todoEl("span", "todo-dlg-num", this.host.numberOf(kid.id)), document.createTextNode(kid.title));
           const talk = todoTalkMark(kid.talk, this.host.waiting(kid.id));
-          const due = todoDateEl(kid, today, "todo-kid-due");
+          const due = todoDateEl(kid, finished.has(kid.id), today, "todo-kid-due");
           row.append(this.stateButton(kid.id, kid.state), open, ...(talk ? [talk] : []), due);
           list.append(row);
         }

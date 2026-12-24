@@ -388,7 +388,7 @@ export class TodoRowRenderer {
   }
 
   private dueEl(row: TodoRowView): HTMLElement {
-    const due = todoDateEl(row, localDateKey(new Date()), "todo-due");
+    const due = todoDateEl(row, row.state === "done" || row.held, localDateKey(new Date()), "todo-due");
     if (due.childElementCount > 0) {
       due.title = [row.start !== undefined ? l10n.t("Start {0}", formatTodoDay(row.start, "full")) : null, row.due !== undefined ? l10n.t("Due {0}", formatTodoDay(row.due, "full")) : null]
         .filter(Boolean).join("\n");

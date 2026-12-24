@@ -122,7 +122,7 @@ function migrationFailureText(failure: NonNullable<MigrationImportResult["error"
           : l10n.t("The archiver that creates and reads ZIP files was not found: {0}", error.detail);
       case "notMigration": return l10n.t("This file is not a LAISORA migration ZIP.");
       case "exists": return l10n.t("A file already exists at {0}.", error.detail);
-      case "brokenLink": return l10n.t("A link under the Claude config folder points to a missing folder or back into a folder that contains it: {0}. Fix or remove that link and export again.", error.detail);
+      case "brokenLink": return l10n.t("A link under the Claude config folder points to a missing file or folder, or back into a folder that contains it: {0}. Fix or remove that link and export again.", error.detail);
       default: return l10n.t("The archiver failed: {0}", error.detail);
     }
   }

@@ -220,6 +220,8 @@ export interface TodoGuess {
 }
 
 export type TodoGuessField = "due" | "priority";
+const TODO_GUESS_FIELDS: readonly string[] = ["due", "priority"] satisfies readonly TodoGuessField[];
+const isTodoGuessField = (field: string): field is TodoGuessField => TODO_GUESS_FIELDS.includes(field);
 export type TodoGuesses = Readonly<Partial<Record<TodoGuessField, TodoGuess>>>;
 
 export interface TodoStart {
@@ -419,7 +421,7 @@ export type TodoOperation =
   | { kind: "linkConversation"; id: string; sessionId: string; owner?: string; tab?: string }
   | { kind: "claimStart"; id: string; owner: string; token: string }
   | { kind: "releaseStart"; id: string; token: string }
-  | { kind: "touchConversation"; sessionId: string; owner: string }
+  | { kind: "touchConversations"; sessionIds: readonly string[]; owner: string }
   | { kind: "releaseConversation"; sessionId: string; owner: string }
   | { kind: "releaseOwner"; owner: string }
   | { kind: "relinkConversation"; from: string; to: string }
@@ -444,6 +446,7 @@ type TodoStepOperation =
   | { kind: "putDoc"; id: string; doc: TodoDoc }
   | { kind: "setGroupEntry"; current: string | null; to: TodoGroupRecord | null }
   | { kind: "setTemplate"; current: string | null; to: TodoTemplate | null }
+  | { kind: "revertUnbound"; change: TodoUnboundChange }
   | { kind: "restoreItemGroup"; id: string; group: string | null }
   | (TodoUpdateOperation & { readonly restoreGuess: { readonly field: TodoGuessField; readonly guess: TodoGuess } });
 
@@ -677,7 +680,7 @@ type LogExtra = { readonly guess?: TodoGuess; readonly cascade?: true; readonly 
 type ChangeLog = (itemId: string, field: string, before: unknown, after: unknown, extra?: LogExtra) => void;
 
 const requestedLog = (log: ChangeLog): ChangeLog => (itemId, field, before, after, extra) => log(itemId, field, before, after, { ...extra, basis: extra?.basis ?? "requested" });
-type StepMeta = { readonly groups: readonly TodoGroup[]; readonly templates: readonly TodoTemplate[]; readonly history?: readonly TodoChange[]; readonly reverting?: true };
+type StepMeta = { readonly groups: readonly TodoGroup[]; readonly templates: readonly TodoTemplate[]; readonly unbound: readonly string[]; readonly history?: readonly TodoChange[]; readonly reverting?: true };
 type StepResult =
   | { readonly ok: true; readonly items: TodoItem[]; readonly itemId: string; readonly reevaluate: Array<string | null>; readonly memoKept?: readonly MemoKept[]; readonly unlogged?: true; readonly meta?: StepMeta }
   | TodoOperationFailure;
@@ -1015,9 +1018,10 @@ export function todoFilesFolder(files: readonly string[]): string | undefined {
 function withFolder(groups: readonly TodoGroup[], name: string | null, folder: TodoGroupFolder): TodoGroup[] {
   const key = todoFolderKey(folder.path);
   return groups.map(group => {
-    const rest = (group.folders ?? []).filter(entry => todoFolderKey(entry.path) !== key);
-    const folders = group.name === name ? [...rest, folder] : rest;
-    return folders.length === (group.folders ?? []).length && group.name !== name ? group : withFolders(group, folders);
+    const held = group.folders ?? [];
+    const isBound = (entry: TodoGroupFolder) => todoFolderKey(entry.path) === key;
+    if (group.name === name) return withFolders(group, held.some(isBound) ? held.map(entry => isBound(entry) ? folder : entry) : [...held, folder]);
+    return held.some(isBound) ? withFolders(group, held.filter(entry => !isBound(entry))) : group;
   });
 }
 
@@ -1041,6 +1045,32 @@ const bindingsOf = (group: TodoGroup): TodoBindings => ({ group: group.name, fol
 function sameBindings(a: Pick<TodoBindings, "folders" | "aliases">, b: Pick<TodoBindings, "folders" | "aliases">): boolean {
   return a.folders.length === b.folders.length && a.folders.every((folder, index) => folder.path === b.folders[index].path)
     && a.aliases.length === b.aliases.length && a.aliases.every((alias, index) => alias.words === b.aliases[index].words && alias.parentId === b.aliases[index].parentId);
+}
+
+function logBindings(was: readonly TodoGroup[], next: readonly TodoGroup[], log: ChangeLog, itemId = "", extra?: LogExtra): boolean {
+  const changed = next.flatMap((entry, index) => sameBindings(bindingsOf(was[index]), bindingsOf(entry)) ? [] : [[bindingsOf(was[index]), bindingsOf(entry)]]);
+  for (const [before, after] of changed) log(itemId, "groupBindings", before, after, extra);
+  return changed.length > 0;
+}
+
+export type TodoUnboundChange = { readonly added: readonly string[]; readonly removed: readonly string[] };
+
+const holdsFolder = (paths: readonly string[], path: string): boolean => paths.some(entry => todoFolderKey(entry) === todoFolderKey(path));
+
+export function todoUnboundChange(change: Pick<TodoChange, "field" | "before" | "after">): TodoUnboundChange | undefined {
+  if (change.field !== "unboundFolders" || !Array.isArray(change.before) || !Array.isArray(change.after)) return undefined;
+  const [before, after] = [change.before, change.after].map(list => (list as unknown[]).filter((path): path is string => typeof path === "string"));
+  return { added: after.filter(path => !holdsFolder(before, path)), removed: before.filter(path => !holdsFolder(after, path)) };
+}
+
+function withoutUnboundChange(unbound: readonly string[], { added, removed }: TodoUnboundChange): string[] {
+  return [...unbound.filter(path => !holdsFolder(added, path)), ...removed.filter(path => !holdsFolder(unbound, path))];
+}
+
+function logUnbound(was: readonly string[], next: readonly string[], log: ChangeLog, itemId = "", extra?: LogExtra): boolean {
+  const changed = was.length !== next.length || next.some((path, index) => path !== was[index]);
+  if (changed) log(itemId, "unboundFolders", was, next, extra);
+  return changed;
 }
 
 function withFolders(group: TodoGroup, folders: readonly TodoGroupFolder[]): TodoGroup {
@@ -1069,7 +1099,7 @@ function learnBindings(groups: readonly TodoGroup[], before: readonly TodoItem[]
     const path = item.placedFrom;
     const key = path === undefined ? "" : todoFolderKey(path);
     const holdsOther = (folder: string) => next.some(entry => entry.name !== group && (entry.folders ?? []).some(bound => todoFolderKey(bound.path) !== key && todoFolderWithin(bound.path, folder)));
-    if (path !== undefined && group !== former && !holdsOther(path) && !blocked.some(entry => todoFolderKey(entry) === key)) {
+    if (path !== undefined && group !== former && !holdsOther(path) && !holdsFolder(blocked, path)) {
       const bound = next.find(entry => (entry.folders ?? []).some(folder => todoFolderKey(folder.path) === key));
       if (bound && bound.name !== group) {
         next = withFolder(next, null, { path });
@@ -1078,8 +1108,8 @@ function learnBindings(groups: readonly TodoGroup[], before: readonly TodoItem[]
         next = withFolder(next, group, { path });
       }
     }
-    next.forEach((entry, index) => { if (entry !== was[index]) log(id, "groupBindings", bindingsOf(was[index]), bindingsOf(entry), { cascade: true }); });
-    if (blocked !== wasBlocked) log(id, "unboundFolders", wasBlocked, blocked, { cascade: true });
+    logBindings(was, next, log, id, { cascade: true });
+    logUnbound(wasBlocked, blocked, log, id, { cascade: true });
   }
   return { groups: next, unbound: blocked };
 }
@@ -1091,12 +1121,11 @@ function forgetLearned(groups: readonly TodoGroup[], unbound: readonly string[],
   const aliasKey = (alias: TodoGroupAlias) => todoNameKey(alias.words);
   for (const change of [...learned].reverse()) {
     const before = isRecord(change.before) ? change.before : undefined, after = isRecord(change.after) ? change.after : undefined;
-    if (change.field === "unboundFolders" && Array.isArray(change.before) && Array.isArray(change.after)) {
+    const unboundChange = todoUnboundChange(change);
+    if (unboundChange) {
       const was = blocked;
-      const added = (change.after as unknown[]).filter((path): path is string => typeof path === "string" && !(change.before as unknown[]).includes(path));
-      const removed = (change.before as unknown[]).filter((path): path is string => typeof path === "string" && !(change.after as unknown[]).includes(path));
-      blocked = [...blocked.filter(path => !added.some(entry => todoFolderKey(entry) === todoFolderKey(path))), ...removed.filter(path => !blocked.some(entry => todoFolderKey(entry) === todoFolderKey(path)))];
-      if (blocked.length !== was.length || blocked.some((path, index) => path !== was[index])) log(change.itemId, "unboundFolders", was, blocked, { cascade: true });
+      blocked = withoutUnboundChange(was, unboundChange);
+      logUnbound(was, blocked, log, change.itemId, { cascade: true });
       continue;
     }
     if (change.field !== "groupBindings" || typeof before?.group !== "string" || !isGroupBindings(before) || !isGroupBindings(after)) continue;
@@ -1260,8 +1289,13 @@ function step(items: TodoItem[], operation: TodoStepOperation, author: TodoAutho
       if (path === undefined) return { ok: false, error: "invalid-name" };
       if (!meta.groups.some(entry => entry.name === operation.name)) return { ok: false, error: "not-found" };
       const groups = withFolder(meta.groups, operation.name, { path });
-      groups.forEach((entry, index) => { if (entry !== meta.groups[index]) log("", "groupBindings", bindingsOf(meta.groups[index]), bindingsOf(entry)); });
-      return groups.every((entry, index) => entry === meta.groups[index]) ? unchanged("") : setGroups(groups);
+      const unbound = meta.unbound.filter(entry => !holdsFolder([path], entry));
+      const bound = logBindings(meta.groups, groups, log), unblocked = logUnbound(meta.unbound, unbound, log);
+      return bound || unblocked ? { ok: true, items, itemId: "", reevaluate: [], meta: { ...meta, groups, unbound } } : unchanged("");
+    }
+    case "revertUnbound": {
+      const unbound = withoutUnboundChange(meta.unbound, operation.change);
+      return logUnbound(meta.unbound, unbound, log) ? { ok: true, items, itemId: "", reevaluate: [], meta: { ...meta, unbound } } : unchanged("");
     }
     case "groupFolderRemove":
     case "groupAliasRemove":
@@ -1271,9 +1305,8 @@ function step(items: TodoItem[], operation: TodoStepOperation, author: TodoAutho
       const next = operation.kind === "setGroupBindings" ? withAliases(withFolders(group, operation.folders), operation.aliases)
         : operation.kind === "groupFolderRemove" ? withFolders(group, (group.folders ?? []).filter(folder => todoFolderKey(folder.path) !== todoFolderKey(operation.path)))
         : withAliases(group, (group.aliases ?? []).filter(alias => todoNameKey(alias.words) !== todoNameKey(operation.words)));
-      if (sameBindings(bindingsOf(group), bindingsOf(next))) return unchanged("");
-      log("", "groupBindings", bindingsOf(group), bindingsOf(next));
-      return setGroups(meta.groups.map(entry => entry === group ? next : entry));
+      const groups = meta.groups.map(entry => entry === group ? next : entry);
+      return logBindings(meta.groups, groups, log) ? setGroups(groups) : unchanged("");
     }
     case "groupRename":
     case "groupColor":
@@ -1383,7 +1416,7 @@ function step(items: TodoItem[], operation: TodoStepOperation, author: TodoAutho
       let touched = false;
       const set = (field: TodoTextField, value: string | null | undefined) => {
         if (value === undefined || (updated[field] || null) === (value || null)) return;
-        const guess = author === "human" && (field === "due" || field === "priority") ? updated.guesses?.[field] : undefined;
+        const guess = isTodoGuessField(field) ? updated.guesses?.[field] : undefined;
         log(item.id, field, updated[field] || null, value || null, { ...(guess ? { guess } : {}),
           ...(author === "claude" && (field === "group" || operation.basis === "requested") ? { basis: operation.basis ?? "named" } : {}) });
         touched = true;
@@ -1557,17 +1590,29 @@ function step(items: TodoItem[], operation: TodoStepOperation, author: TodoAutho
       const claim: TodoStartClaim = { owner: operation.owner, token: operation.token, at: now };
       return { ok: true, itemId: item.id, reevaluate: [], unlogged: true, items: items.map(entry => entry.id === item.id ? { ...entry, pendingStart: claim } : entry) };
     }
-    case "touchConversation":
+    case "touchConversations": {
+      const fresh = (link: TodoConversationLink) => link.owner === operation.owner && link.seenAt !== undefined && now - link.seenAt < TODO_CONVERSATION_SEEN_REFRESH_MS / 2;
+      const touched = new Map<string, Set<string>>();
+      for (const sessionId of operation.sessionIds) {
+        const item = linkedTodoItem(items, sessionId);
+        const link = item?.conversations?.find(entry => entry.sessionId === sessionId);
+        if (item && link && !fresh(link)) touched.set(item.id, (touched.get(item.id) ?? new Set()).add(sessionId));
+      }
+      const [first] = touched.keys();
+      if (first === undefined) return unchanged("");
+      return { ok: true, itemId: first, reevaluate: [], unlogged: true, items: items.map(entry => {
+        const sessions = touched.get(entry.id);
+        return sessions === undefined ? entry : withLinks(entry, entry.conversations!.map(link => sessions.has(link.sessionId) ? { ...link, owner: operation.owner, seenAt: now } : link));
+      }) };
+    }
     case "releaseConversation": {
       const item = linkedTodoItem(items, operation.sessionId);
       const link = item?.conversations?.find(entry => entry.sessionId === operation.sessionId);
       if (!item || !link) return unchanged("");
-      if (operation.kind === "releaseConversation" ? link.owner !== operation.owner
-        : link.owner === operation.owner && link.seenAt !== undefined && now - link.seenAt < TODO_CONVERSATION_SEEN_REFRESH_MS / 2) return unchanged(item.id);
+      if (link.owner !== operation.owner) return unchanged(item.id);
       const { owner: _owner, seenAt: _seen, ...bare } = link;
-      const next: TodoConversationLink = operation.kind === "releaseConversation" ? bare : { ...bare, owner: operation.owner, seenAt: now };
       return { ok: true, itemId: item.id, reevaluate: [], unlogged: true, items: items.map(entry => entry.id !== item.id ? entry
-        : withLinks(entry, entry.conversations!.map(other => other.sessionId === operation.sessionId ? next : other))) };
+        : withLinks(entry, entry.conversations!.map(other => other.sessionId === operation.sessionId ? bare : other))) };
     }
     case "releaseOwner": {
       const owned = (entry: TodoItem) => entry.conversations?.some(link => link.owner === operation.owner) === true;
@@ -2203,6 +2248,22 @@ export function conversationLiveElsewhere(link: TodoConversationLink, owner: str
   return link.owner !== undefined && link.owner !== owner && link.seenAt !== undefined && now - link.seenAt < TODO_CONVERSATION_LIVE_MS;
 }
 
+export interface TodoWindowMark {
+  readonly at: number;
+  readonly sessions: readonly string[];
+}
+
+export function withLiveOwners(items: readonly TodoItem[], marks: ReadonlyMap<string, TodoWindowMark>): readonly TodoItem[] {
+  const markOf = (link: TodoConversationLink) => {
+    const mark = link.owner === undefined ? undefined : marks.get(link.owner);
+    return mark?.sessions.includes(link.sessionId) ? mark : undefined;
+  };
+  const later = (link: TodoConversationLink) => (markOf(link)?.at ?? 0) > (link.seenAt ?? 0);
+  if (marks.size === 0 || !items.some(item => item.conversations?.some(later))) return items;
+  return items.map(item => item.conversations?.some(later)
+    ? { ...item, conversations: item.conversations.map(link => later(link) ? { ...link, seenAt: markOf(link)!.at } : link) } : item);
+}
+
 function withLinks(item: TodoItem, links: readonly TodoConversationLink[]): TodoItem {
   const { conversations: _previous, ...rest } = item;
   return links.length ? { ...rest, conversations: links.slice(-TODO_CONVERSATION_LINKS_MAX) } : rest;
@@ -2437,6 +2498,10 @@ function inverseOperation(change: TodoChange): TodoStepOperation | undefined {
     return before && typeof before.group === "string" && isGroupBindings(before)
       ? { kind: "setGroupBindings", group: before.group, folders: before.folders, aliases: before.aliases } : undefined;
   }
+  if (change.field === "unboundFolders") {
+    const unbound = todoUnboundChange(change);
+    return unbound ? { kind: "revertUnbound", change: unbound } : undefined;
+  }
   if (change.field === "templates") {
     const to = isTodoTemplate(change.before) ? change.before : null;
     const current = isTodoTemplate(change.after) ? change.after.id : null;
@@ -2453,7 +2518,7 @@ function inverseOperation(change: TodoChange): TodoStepOperation | undefined {
     if (change.field === "title" && value === null) return undefined;
     const update = { kind: "update", id, [change.field]: change.field === "userMemo" ? value ?? "" : value } as TodoUpdateOperation;
     const guess = change.guess;
-    return (change.field === "due" || change.field === "priority") && isRecord(guess) && typeof guess.value === "string" && typeof guess.reason === "string"
+    return isTodoGuessField(change.field) && isRecord(guess) && typeof guess.value === "string" && typeof guess.reason === "string"
       ? { ...update, restoreGuess: { field: change.field, guess: { value: guess.value, reason: guess.reason } } } : update;
   }
   switch (change.field) {
@@ -2477,6 +2542,10 @@ function matchesMetaAfter(meta: StepMeta, change: TodoChange): boolean {
     const group = meta.groups.find(entry => entry.name === after?.group);
     return group !== undefined && isGroupBindings(after) && sameBindings(bindingsOf(group), after);
   }
+  if (change.field === "unboundFolders") {
+    const unbound = todoUnboundChange(change);
+    return unbound !== undefined && unbound.added.every(path => holdsFolder(meta.unbound, path)) && !unbound.removed.some(path => holdsFolder(meta.unbound, path));
+  }
   if (change.field === "groups") {
     const after = isGroupRecord(change.after) ? change.after : null;
     if (!after) return isGroupRecord(change.before) && !meta.groups.some(group => group.name === (change.before as TodoGroupRecord).name);
@@ -2490,11 +2559,13 @@ function matchesMetaAfter(meta: StepMeta, change: TodoChange): boolean {
 }
 
 function metaKeys(change: TodoChange): Set<string> {
+  const unbound = todoUnboundChange(change);
+  if (unbound) return new Set([...unbound.added, ...unbound.removed].map(todoFolderKey));
   const keyOf = (value: unknown) => isGroupRecord(value) ? value.name : isTodoTemplate(value) ? value.id : isRecord(value) && typeof value.group === "string" ? value.group : undefined;
   return new Set([keyOf(change.before), keyOf(change.after)].filter((key): key is string => key !== undefined));
 }
 
-const isMetaChange = (change: Pick<TodoChange, "field">) => change.field === "groups" || change.field === "templates" || change.field === "groupBindings";
+const isMetaChange = (change: Pick<TodoChange, "field">) => change.field === "groups" || change.field === "templates" || change.field === "groupBindings" || change.field === "unboundFolders";
 
 function matchesAfter(item: TodoItem, change: TodoChange): boolean {
   const after = isRecord(change.after) ? change.after : undefined;
@@ -2533,7 +2604,7 @@ function isReverted(changes: readonly TodoChange[], index: number): boolean {
   return false;
 }
 
-export type TodoRevertDocument = Pick<TodoDocument, "items" | "changes"> & Partial<Pick<TodoDocument, "groups" | "templates" | "groupColors">>;
+export type TodoRevertDocument = Pick<TodoDocument, "items" | "changes"> & Partial<Pick<TodoDocument, "groups" | "templates" | "groupColors" | "unboundFolders">>;
 
 function createdGroupOf(change: TodoChange): string | undefined {
   return change.field === "groups" && !isGroupRecord(change.before) && isGroupRecord(change.after) ? change.after.name : undefined;
@@ -2576,7 +2647,7 @@ export function revertBlock(document: TodoRevertDocument, change: TodoChange, mo
   const revertsClaude = (entry: TodoChange) => entry.revertOf !== undefined && document.changes.find(target => target.id === entry.revertOf)?.author === "claude";
   const byOther = (entry: TodoChange) => entry.author === other && !(mode === "claude" && revertsClaude(entry));
   if (isMetaChange(change)) {
-    if (!matchesMetaAfter({ groups: todoGroupsOf(document), templates: todoTemplatesOf(document) }, change)) return "superseded";
+    if (!matchesMetaAfter({ groups: todoGroupsOf(document), templates: todoTemplatesOf(document), unbound: document.unboundFolders ?? [] }, change)) return "superseded";
     const keys = metaKeys(change);
     if (later.some(entry => entry.field === change.field && [...metaKeys(entry)].some(key => keys.has(key)) && byOther(entry))) return "superseded";
     const created = createdGroupOf(change);
@@ -2717,7 +2788,7 @@ export function applyTodoOperation(document: TodoDocument, operation: TodoOperat
   const reevaluate: Array<string | null> = [];
   let skipped = 0;
   let unlogged = false;
-  let meta: StepMeta = { groups: todoGroupsOf(document), templates: todoTemplatesOf(document), history: document.changes };
+  let meta: StepMeta = { groups: todoGroupsOf(document), templates: todoTemplatesOf(document), unbound: document.unboundFolders ?? [], history: document.changes };
 
   if (author === "claude" && todoClaudeNeverWrites(operation)) return { ok: false, error: "author-not-allowed" };
   if (operation.kind === "acknowledge") {
@@ -2774,7 +2845,7 @@ export function applyTodoOperation(document: TodoDocument, operation: TodoOperat
     const found = revertTargets(document.changes, todoGenerations(document), operation, author);
     if (typeof found === "string") return { ok: false, error: found };
     if (!Array.isArray(found)) return found;
-    const current = { items, changes: document.changes, groups: meta.groups, templates: meta.templates };
+    const current = { items, changes: document.changes, groups: meta.groups, templates: meta.templates, unboundFolders: meta.unbound };
     const purged = (change: TodoChange) => change.itemId !== "" && !items.some(item => item.id === change.itemId);
     const deletesGroup = found.some(change => change.field === "groups" && isGroupRecord(change.before) && change.after === null);
     const targets = operation.mode === "undo" && deletesGroup && found.some(change => !purged(change))
@@ -2845,7 +2916,7 @@ export function applyTodoOperation(document: TodoDocument, operation: TodoOperat
   for (const change of cascaded.changed) changes.push({ at: now, author, itemId: change.id, field: "state", before: change.before, after: change.after, cascade: true });
   let groups = [...meta.groups];
   for (const name of itemGroupNames(cascaded.items)) if (!groups.some(group => group.name === name)) groups = withNewGroup(groups, name, logTo());
-  let unbound = [...(document.unboundFolders ?? [])];
+  let unbound = [...meta.unbound];
   if (reverted) {
     const revisions = new Set([...reverted].map(id => parseTodoChangeId(id).revision));
     const learned = document.changes.filter(change => change.cascade && revisions.has(parseTodoChangeId(change.id).revision) && (change.field === "groupBindings" || change.field === "unboundFolders"));
@@ -2853,7 +2924,6 @@ export function applyTodoOperation(document: TodoDocument, operation: TodoOperat
   } else if (author === "human" && TODO_LEARNING_KINDS.has(operation.kind)) {
     ({ groups, unbound } = learnBindings(groups, items, cascaded.items, changes, unbound, logTo()));
   }
-  if (operation.kind === "groupFolderAdd") unbound = unbound.filter(path => todoFolderKey(path) !== todoFolderKey(operation.path));
   if (changes.length === 0 && !unlogged) return { ok: true, document, itemId, changed: false };
   const revision = document.revision + 1;
   const logged = changes.map((change, index) => ({ ...change, id: todoChangeId(revision, index) }));

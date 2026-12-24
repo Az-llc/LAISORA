@@ -116,6 +116,7 @@ export interface PersistedOpenTab {
   cwd: string;
   title?: string;
   order: number;
+  lastShown?: true;
 }
 
 export function restoreTabsOnStartupEnabled(): boolean {
@@ -137,6 +138,7 @@ function openTabEntries(): PersistedOpenTab[] {
       cwd: s.cwd,
       title: s.title,
       order: entries.length,
+      ...(s.tabId === store?.lastShownTabId ? { lastShown: true as const } : {}),
     });
   }
   return entries;
@@ -147,17 +149,29 @@ function openTabsMemento(): vscode.Memento | undefined {
 }
 
 let lastPersistedOpenTabs: string | undefined;
+let lastTodoOpenTabs: string | undefined;
 function openTabsPersistFailed(error: unknown): void {
   lastPersistedOpenTabs = undefined;
   output.appendLine(`[history] Could not save the open tab list: ${String(error)}`);
 }
 
+function withoutLastShown({ lastShown: _lastShown, ...entry }: PersistedOpenTab): PersistedOpenTab {
+  return entry;
+}
+
 export function persistOpenTabs(): Promise<void> {
   try {
-    const entries = withHeldForkTabs(openTabEntries(), heldForkTabs);
+    const live = openTabEntries();
+    const merged = withHeldForkTabs(live, heldForkTabs);
+    const shownLive = live.find((entry) => entry.lastShown === true);
+    const entries = shownLive === undefined ? merged : merged.map((entry) => entry.sessionId === shownLive.sessionId ? entry : withoutLastShown(entry));
     const serialized = JSON.stringify(entries);
     if (serialized === lastPersistedOpenTabs) return Promise.resolve();
-    postTodoSnapshot();
+    const forTodo = JSON.stringify(entries.map(withoutLastShown));
+    if (forTodo !== lastTodoOpenTabs) {
+      lastTodoOpenTabs = forTodo;
+      postTodoSnapshot();
+    }
     const update = openTabsMemento()?.update(OPEN_TABS_KEY, entries);
     if (!update) return Promise.resolve();
     lastPersistedOpenTabs = serialized;
@@ -184,6 +198,7 @@ export function readPersistedOpenTabs(): PersistedOpenTab[] {
       cwd: typeof r.cwd === "string" ? r.cwd : "",
       ...(typeof r.title === "string" ? { title: r.title } : {}),
       order: typeof r.order === "number" && Number.isFinite(r.order) ? r.order : entries.length,
+      ...(r.lastShown === true ? { lastShown: true as const } : {}),
     });
   }
   return entries.sort((a, b) => a.order - b.order);
@@ -535,24 +550,26 @@ function sessionInfoSdk(): Pick<typeof ClaudeCodeSdk, "getSessionInfo"> {
 
 async function sessionInfoOf(
   sessionId: string,
-  onError?: (err: unknown) => void
+  onError?: (err: unknown) => void,
+  likelyDir?: string
 ): Promise<ClaudeCodeSdk.SDKSessionInfo | undefined> {
   try {
     const sdk = sessionInfoSdk();
-    return await sdk.getSessionInfo(sessionId);
+    const near = likelyDir === undefined ? undefined : await sdk.getSessionInfo(sessionId, { dir: likelyDir });
+    return near ?? await sdk.getSessionInfo(sessionId);
   } catch (err) {
     onError?.(err);
     return undefined;
   }
 }
 
-export async function sessionSummaryOf(sessionId: string): Promise<string | undefined> {
-  const info = await sessionInfoOf(sessionId);
+export async function sessionSummaryOf(sessionId: string, likelyDir?: string): Promise<string | undefined> {
+  const info = await sessionInfoOf(sessionId, undefined, likelyDir);
   return typeof info?.summary === "string" ? info.summary : undefined;
 }
 
-export async function sessionDisplayTitleOf(sessionId: string): Promise<string | undefined> {
-  const summary = await sessionSummaryOf(sessionId);
+export async function sessionDisplayTitleOf(sessionId: string, likelyDir?: string): Promise<string | undefined> {
+  const summary = await sessionSummaryOf(sessionId, likelyDir);
   return summary === undefined ? undefined : displayTitleFromSummary(summary, sessionId);
 }
 

@@ -47,8 +47,18 @@ export function parseLaisoraInput(recorded: string): { input: LaisoraInput; text
   return { input, text: trimmed.slice(head[0].length) };
 }
 
+export function laisoraInputOf(recorded: string): LaisoraInput | undefined {
+  return parseLaisoraInput(recorded)?.input ?? (recorded.trimStart().startsWith(USAGE_LIMIT_RESET_NOTICE) ? { kind: "resume" } : undefined);
+}
+
 export function isLaisoraInputText(recorded: string): boolean {
-  return parseLaisoraInput(recorded) !== undefined || recorded.trimStart().startsWith(USAGE_LIMIT_RESET_NOTICE);
+  return laisoraInputOf(recorded) !== undefined;
+}
+
+export function autoResumeLine(state: "fired" | "exhausted"): string {
+  return state === "fired"
+    ? l10n.t("Resumed automatically because the usage limit reset.")
+    : l10n.t("Automatic resume stopped after three consecutive usage-limit retries.");
 }
 
 export function laisoraInputLine(input: LaisoraInput): string | undefined {

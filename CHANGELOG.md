@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.25.0
+
+- **Drop files on the message box.** Hold Shift and drop: images are attached, and files, folders and
+  editor tabs from VS Code are added as references. From outside VS Code, only images can be attached
+  this way.
+- **Restarting is smoother.** LAISORA opens on the conversation you viewed last and fills it first. You
+  can type while the other conversations are still loading, and what you enter before a tab opens is kept.
+- When Claude asks you to decide, a short comparison table comes first and the card follows it.
+- Reopened conversations and older history now show the same as live ones: interrupted turns, edited
+  files, reply footers, model changes, questions and approvals.
+- "Show more" at the end of the chat no longer jumps to the bottom, and the model menu highlights the
+  model in use.
+- A conversation that Claude ended says so instead of showing a raw error.
+- The placement guard reads more command forms, including robocopy, and approval cards mask cookie and
+  session values.
+- Prices for Claude Opus 5.6 and Sonnet 5.6 are included in the cost comparison.
+- Many smaller fixes to the ToDo list, the usage panel and resumed conversations.
+- Updated the Claude Agent SDK to 0.3.357 (Claude Code 2.1.357).
+
 ## 1.24.0
 
 - **Headings you can skim.** The reply shape can now have Claude write each heading as a short tag

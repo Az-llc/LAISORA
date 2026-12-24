@@ -9,8 +9,8 @@ import { composerFileReference } from "../composer-file-reference";
 import type { FileSuggestRow } from "../protocol";
 import { fileLinkHostPlatform } from "../markdown-ast";
 
-export function composerReferenceText(absolutePath: string): string {
-  return composerFileReference(absolutePath, activeTab()?.cwd ?? "", fileLinkHostPlatform());
+export function composerReferenceText(absolutePath: string, cwd = activeTab()?.cwd ?? ""): string {
+  return composerFileReference(absolutePath, cwd, fileLinkHostPlatform());
 }
 
 type SuggestKind = "command" | "file";
@@ -99,10 +99,15 @@ function replaceInputRange(start: number, end: number, replacement: string): voi
   inputEl.focus();
 }
 
+export function filePathsText(before: string, paths: readonly string[], cwd?: string): string {
+  const gap = before === "" || /\s$/.test(before) ? "" : " ";
+  return gap + paths.map((path) => `@${composerReferenceText(path, cwd)} `).join("");
+}
+
 export function insertFilePaths(paths: readonly string[]): void {
   if (paths.length === 0) return;
   const caret = inputEl.selectionStart ?? inputEl.value.length;
-  replaceInputRange(caret, caret, paths.map((path) => `@${composerReferenceText(path)} `).join(""));
+  replaceInputRange(caret, caret, filePathsText(inputEl.value.slice(0, caret), paths));
 }
 
 function updateCommandSuggest(triggerIndex: number, query: string): void {

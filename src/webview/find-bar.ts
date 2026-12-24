@@ -69,19 +69,19 @@ function showCurrentMatch(index: number, scroll: boolean): void {
   updateCount(currentIndex + 1, currentMarks.length);
 }
 
+function dropPendingSearch(): boolean {
+  if (debounceTimer === undefined) return false;
+  clearTimeout(debounceTimer);
+  debounceTimer = undefined;
+  return true;
+}
+
 function flushPendingSearch(): void {
-  if (debounceTimer !== undefined) {
-    clearTimeout(debounceTimer);
-    debounceTimer = undefined;
-    runSearch(findInputEl.value);
-  }
+  if (dropPendingSearch()) runSearch(findInputEl.value);
 }
 
 export function runSearch(query: string, preserveIndex = false, anchor: "start" | "end" = "start", scroll = true): void {
-  if (debounceTimer !== undefined) {
-    clearTimeout(debounceTimer);
-    debounceTimer = undefined;
-  }
+  dropPendingSearch();
   const previousIndex = suspended?.index ?? currentIndex;
   const previousTotal = suspended?.total ?? currentMarks.length;
   clearHighlights();
@@ -138,6 +138,7 @@ export function openFindBar(): void {
 }
 
 export function closeFindBar(restoreFocus = true): void {
+  dropPendingSearch();
   if (findBarEl.classList.contains("hidden") && currentMarks.length === 0) return;
   findBarEl.classList.add("hidden");
   clearHighlights();
@@ -150,6 +151,7 @@ export function closeFindBar(restoreFocus = true): void {
 }
 
 export function findNext(dir: 1 | -1): void {
+  flushPendingSearch();
   if (currentMarks.length === 0) return;
   currentMarks[currentIndex].forEach((mark) => mark.classList.remove("find-match-current"));
   showCurrentMatch((currentIndex + dir + currentMarks.length) % currentMarks.length, true);
@@ -165,7 +167,7 @@ export function initFindBar(): void {
   onBeforeReshape(suspendHighlights);
 
   findInputEl.addEventListener("input", () => {
-    if (debounceTimer !== undefined) clearTimeout(debounceTimer);
+    dropPendingSearch();
     debounceTimer = setTimeout(() => {
       debounceTimer = undefined;
       runSearch(findInputEl.value);
@@ -175,7 +177,6 @@ export function initFindBar(): void {
   findInputEl.addEventListener("keydown", (e) => {
     if (e.key === "Enter") {
       e.preventDefault();
-      flushPendingSearch();
       findNext(e.shiftKey ? -1 : 1);
     } else if (e.key === "Escape") {
       e.preventDefault();
@@ -183,13 +184,7 @@ export function initFindBar(): void {
     }
   });
 
-  findPrevBtn.addEventListener("click", () => {
-    flushPendingSearch();
-    findNext(-1);
-  });
-  findNextBtn.addEventListener("click", () => {
-    flushPendingSearch();
-    findNext(1);
-  });
+  findPrevBtn.addEventListener("click", () => findNext(-1));
+  findNextBtn.addEventListener("click", () => findNext(1));
   findCloseBtn.addEventListener("click", () => closeFindBar());
 }
